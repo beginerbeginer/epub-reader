@@ -65,16 +65,98 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 
 - ZIPの先頭に、圧縮しない `mimetype`（内容 `application/epub+zip`、余分なフィールドなし）を置く。
 - 正常本として作るもの（F-03〜F-10、F-12〜F-14）は、生成後に EPUBCheck で検査し、エラー0件であることを確かめる。拒否用の本（F-11）は、意図した不正だけを含むことを、生成スクリプトの単体試験で確かめる。
-- 段落には `id="p-<章>-<段落>"` を付け、期待値（段落ID、同語の出現順、期待する原文範囲）を生成スクリプトと同じ場所のJSONに書き出す。試験はこのJSONを正解として使う。
+- 段落には `id="p-<章>-<段落>"` を付ける。章と段落は、どちらも1から数え、0で埋めない。段落の番号は章の中の通し番号で、見出し・図・脚注をはさんでも数え直さない。
+- 期待値（段落ID、段落の原文、同語の出現順、期待する原文範囲、目次）は、EPUBと同じフォルダに `<ID>.expected.json` として書き出す（F-03 なら `F-03.expected.json`）。試験はこのJSONを正解として使う。位置（`start`・`end`）は、その段落の本文テキスト（`textContent`）の中の、UTF-16 の符号単位での位置で、`end` は含まない。詳細設計§10の検索結果の位置と同じ単位である。JSONの中身は§3.4。
 - 生成は決定的にする（同じ入力から同じバイト列）。時刻・乱数・実行する場所の設定（タイムゾーンなど）に左右されない。
+- 生成の入り口は `tests/fixtures/build/main.ts`（`node tests/fixtures/build/main.ts [--out <フォルダ>]`）。出力先の既定は `tests/fixtures/generated/`。本ごとに `<ID>.epub` と `<ID>.expected.json` を書き、書いた本の一覧を `manifest.json`（`{ "fixtures": [{ "id", "epub", "expected" }] }`。ファイル名は出力先からの相対）に書く。ほかの試験や検査は、フォルダの中身をあさらずに、この一覧を読む。出力先のフォルダにあるほかのファイルは、消さない。
 - ZIPは `tests/fixtures/build/zip.ts` が書く。項目は圧縮しない（stored）。日時は 1980-01-01 00:00:00（DOS形式で表せる最小の値）に固定し、余分なフィールド・データ記述子・コメントを付けない。deflate の出力は zlib の版やCPUの命令で変わることがあり、同じ入力から同じバイト列にならないためである。圧縮つきのZIPは、IDPFサンプル（F-01・F-02）で確かめる。
 - ZIPを書く部品は、既存のライブラリを使わずに自前で書く。日時や属性を固定できること、`../` や絶対パスのような不正な項目名もそのまま書けること（F-11・F-15）が要るためである。書いた結果は、試験の中の独立した読み手（`tests/fixtures/build/readers.ts`。ZIP・PNG・CRC-32。別の道具が作ったものでも確かめてある）と、EPUBCheck（M0-07c）で確かめる。
 - PNG（本文の図、表紙）は `tests/fixtures/build/png.ts` が書く。圧縮しない zlib ブロックだけで書き、余分なチャンク（時刻など）を付けない。理由はZIPと同じ。
 - EPUBは `tests/fixtures/build/epub.ts` が組み立てる。`dcterms:modified` は固定値 `2026-01-01T00:00:00Z`、識別子は本の名前から作る UUID v5（`urn:uuid:…`）にする。パッケージ文書は `EPUB/package.opf`、資源は `EPUB/` の下に置く。
+- 本文（XHTML）と目次（`nav.xhtml`）は、`tests/fixtures/build/xhtml.ts` が文字列で組み立てる。本ごとの中身は、IDからハイフンを除いて小文字にした名前のファイル（F-03 は `f03.ts`）が決める。XMLを読み書きするライブラリは入れない（パッケージ文書と同じ理由。EPUBCheck が仕様への適合を確かめる）。試験は、生成したXHTMLを、別に書いた読み手（`tests/fixtures/build/xhtml-readers.ts`）で読み、期待値のJSONと突き合わせる。
 
 ### 3.3 手持ちの本の試験（任意）
 
 `tests/local-only/` に置く。環境変数 `READER_LOCAL_BOOKS` に本のフォルダを指定したときだけ実行し、CIでは実行しない。結果は合否に使わない。著作物をリポジトリに入れないこと。
+
+### 3.4 F-03（横書き合成本）の中身と、期待値のJSON
+
+M0-07 で作る最小版。ほかの合成本（F-04 以降）を足すときも、同じ決まりに従う。
+
+| 項目 | 内容 |
+|---|---|
+| 書誌 | タイトル `横書き合成本 F-03`、著者 `試験用の著者`、言語 `ja`。識別子は、本の名前 `F-03` から決まる UUID v5（`urn:uuid:…`）。表紙の画像は `images/cover.png`（90×120） |
+| 章 | 3章（`text/ch1.xhtml`〜`text/ch3.xhtml`）。段落数は24・30・24で、画面1つに収まらない長さにする。見出しは `<h1 id="ch-<章>">`、段落は `<p id="p-<章>-<段落>">` |
+| 節つき目次 | 目次（`nav.xhtml`）は2階層。第2章に3つの節（`<h2 id="sec-<章>-<節>">`）があり、目次は各節の見出しを指す。第1章・第3章に節はない |
+| 同語の反復 | 語は `灯台`。本全体で5件：第1章の第2段落に2件（同じ段落の1番目と2番目）、第2章に1件、第3章の第1段落の先頭に1件、第3章の最後の段落の末尾に1件。段落の先頭・末尾に置くのは、範囲の端の扱いを確かめるため。見出し・目次・脚注・図の説明には、この語を入れない |
+| 脚注 | 第1章の第3段落に、同じ文書の末尾にある脚注（`<aside epub:type="footnote" id="fn-1">`）への参照（`epub:type="noteref"`、表示は `[1]`） |
+| 外部リンク | 第3章の第2段落に、`https://example.com/f-03/external` へのリンク |
+| 画像 | 第2章の図（`<figure id="fig-1">`、`images/figure-1.png`、120×60）。代替テキストと説明を付ける |
+| 本文 | 段落の冒頭に `第<章>章・第<段落>段落。` を付け（画面を見て、どの段落かがわかるように）、あとに決まった文を並べる。ただし、段落の先頭に同語を置く第3章の第1段落だけは、冒頭の文を付けない |
+| 文字 | すべて基本多言語面の文字で、NFKC で変わらないもの。全角英数・半角カナ・濁点の結合などの表記ゆれは入れない（F-08 の役目）。段落の本文には、空白・改行・制御文字を入れない（描画で空白が畳まれても、本文の位置が変わらないようにする） |
+| 書式 | 横書き（`writing-mode` を指定しない）。CSS は `css/book.css` で、色を指定しない。3つの章は、どれもこの CSS を `<link rel="stylesheet" type="text/css" href="../css/book.css"/>` で読み込む |
+
+期待値のJSON（`F-03.expected.json`）は、次の形にする。
+
+```json
+{
+  "id": "F-03",
+  "identifier": "urn:uuid:…",
+  "title": "横書き合成本 F-03",
+  "language": "ja",
+  "creators": ["試験用の著者"],
+  "cover": { "href": "images/cover.png", "width": 90, "height": 120 },
+  "chapters": [
+    {
+      "number": 1,
+      "href": "text/ch1.xhtml",
+      "title": "第1章 港の朝",
+      "headingId": "ch-1",
+      "paragraphs": [{ "id": "p-1-1", "text": "…" }],
+      "sections": [{ "id": "sec-2-1", "title": "2.1 砂浜", "firstParagraphId": "p-2-5" }]
+    }
+  ],
+  "toc": [
+    { "title": "第1章 港の朝", "href": "text/ch1.xhtml", "paragraphId": "p-1-1", "children": [] }
+  ],
+  "repeatedWord": {
+    "word": "灯台",
+    "occurrences": [{ "ordinal": 1, "paragraphId": "p-1-2", "start": 17, "end": 19, "text": "灯台" }]
+  },
+  "footnote": {
+    "paragraphId": "p-1-3",
+    "referenceId": "fnref-1",
+    "noteId": "fn-1",
+    "label": "[1]",
+    "text": "…"
+  },
+  "externalLink": {
+    "paragraphId": "p-3-2",
+    "href": "https://example.com/f-03/external",
+    "text": "外部のページ"
+  },
+  "figure": {
+    "id": "fig-1",
+    "href": "images/figure-1.png",
+    "alt": "…",
+    "caption": "…",
+    "width": 120,
+    "height": 60,
+    "afterParagraphId": "p-2-10"
+  }
+}
+```
+
+| キー | 意味 |
+|---|---|
+| `href`（`cover`・`chapters`・`toc`・`figure`） | パッケージ文書（`EPUB/package.opf`）からの相対の場所。ZIPの中では `EPUB/` の下にある。目次の `href` は、節なら `#<見出しのid>` が付く |
+| `chapters[].paragraphs[].text` | 段落の本文テキスト。脚注の参照（`[1]`）やリンクの文字も含み、タグ・整形の空白は含まない |
+| `chapters[].sections[].firstParagraphId` | その節の見出しのすぐ後ろの段落。目次から節へ移動したあと、画面内に入るはずの段落 |
+| `toc[].paragraphId` | その目次項目へ移動したとき、画面内に入るはずの最初の段落。章は章の最初の段落、節は節の最初の段落 |
+| `repeatedWord.occurrences[]` | 本全体を読む順に並べた、重ならない出現。`ordinal` は1から数える。`start`・`end` は、`paragraphId` の段落の本文テキストの中の位置 |
+| `figure.afterParagraphId` | 図は、この段落の直後にある |
+
+JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、EPUBの中の段落・目次・リンク・画像と1つずつ突き合わせて確かめる。
 
 ## 4. 受け入れ基準の割り当て
 
