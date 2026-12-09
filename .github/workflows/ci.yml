@@ -1,4 +1,4 @@
-# CI（docs/10-setup-build.md §5、テスト計画書§9）。ワークフローが守る約束は §5.1（W-01〜W-07）で、
+# CI（docs/10-setup-build.md §5、テスト計画書§9）。ワークフローが守る約束は §5.1（W-01〜W-08）で、
 # scripts/workflow-rules.test.ts が検査する。
 name: CI
 
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Linux で動かす層（テスト計画書§9.2）。macOS の層（UI・画像比較・エンジン契約・E2E）は M0-05b で足す。
+  # Linux で動かす層（テスト計画書§9.2）。macOS の層は、下の macos ジョブ。
   # まだ無いスクリプト（pnpm fixtures、check:trace、package）は呼ばない（W-05）。できたタスクで足す
   linux:
     runs-on: ubuntu-24.04
@@ -54,3 +54,63 @@ jobs:
       - run: pnpm test:scripts
       - run: pnpm test:unit
       - run: pnpm test:main
+
+  # macOS で動かす層（テスト計画書§9.2）：UI・画像比較・エンジン契約・実 Electron。
+  # T1 は案A（GitHub の macOS 実行環境）に決めた。リポジトリが公開なので、標準のランナーは無料。
+  # 自分の Mac を実行環境にする案は、フォークからの PR のコードが自分の Mac で動きうるため採らなかった。
+  # 基準画像は、この環境で作り、この環境で比べる。ラベルを変えるときは、基準画像を作り直す専用の PR を出す
+  # （テスト計画書§5.2）。macos-latest は使わない（2026年6月に macos-15 から macos-26 へ移った。W-01）。
+  # linux ジョブの完了は待たない。並べて動かしたほうが、全体の待ち時間が短い
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Playwright のブラウザ（Chromium だけ。docs/10 §2 の手順4）。キャッシュは Playwright の版が変わると
+      # 使えなくなるので、ロックファイルのハッシュをキーにする。キャッシュがあっても install は、あれば何もしない
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm exec playwright install chromium
+
+      # Electron のバイナリは、初めて起動するときに取得される。E2E の起動の待ち時間に取得が混ざらないよう、
+      # 先に取っておく（docs/10 §2.1）
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm exec install-electron
+
+      - run: pnpm test:ui
+      - run: pnpm test:vrt
+      - run: pnpm test:engine
+      # 実 Electron の試験は、パッケージ前のビルド（out/）を起動する（docs/10 §4.3）。
+      # pnpm package・test:package は、スクリプトができたタスクで足す
+      - run: pnpm build
+      - run: pnpm test:e2e
+
+      # 失敗したときだけ、HTML のレポートと、試験の出力（画像比較の期待・実際・差分の3枚を含む）を残す
+      # （テスト計画書§5.2 の3）。通ったときは、保存しない
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 14

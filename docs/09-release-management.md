@@ -124,7 +124,7 @@ git push origin v0.1.0
 |---|---|
 | 配布物 | 自分のMacで使う `.app`（アドホック署名、dmgなし。環境構築§4）。配布はしない |
 | GitHub Releaseへの添付 | 【要決定 RL-1】`.app` のzipを添付するか、タグと変更履歴だけにするか。推奨：最初はタグと変更履歴だけ |
-| 自動化 | 【仮案】タグのpushを契機に、版の一致を検査し、下書き（draft）のGitHub Releaseを作るワークフローを用意する。公開は利用者が行う。macOSで `.app` を作る場合は、テスト計画書のT1（macOS実行環境の決定）に依存する |
+| 自動化 | 【仮案】タグのpushを契機に、版の一致を検査し、下書き（draft）のGitHub Releaseを作るワークフローを用意する。公開は利用者が行う。macOSで `.app` を作る場合は、GitHubのmacOS実行環境（テスト計画書§9.2、T1で案Aに決定）で行う |
 | 版の検査 | `scripts/check-version.ts`：`package.json`、`CHANGELOG.md` の先頭の版、タグ名が一致するか。CIとリリースPRで実行する |
 
 ## 9. 保護の設定（GitHubの設定）

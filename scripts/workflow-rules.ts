@@ -1,6 +1,6 @@
 import { parse } from 'yaml';
 
-// GitHub Actions のワークフロー（.github/workflows/*.yml）が守る約束 W-01〜W-07 の検査。
+// GitHub Actions のワークフロー（.github/workflows/*.yml）が守る約束 W-01〜W-08 の検査。
 // 約束の一覧と理由は docs/10-setup-build.md §5.1。試験は scripts/workflow-rules.test.ts。
 //
 // actionlint のような外部のツールは使わない。Go の実行ファイルの取得が要り、版の固定とサプライチェーンの
@@ -40,6 +40,13 @@ const usesLine = /^\s*(?:-\s+)?uses:\s*(\S+?)(?:\s+#\s*(.*?))?\s*$/;
 
 function unquote(text: string): string {
   return text.replace(/^(['"])(.*)\1$/, '$2');
+}
+
+// macOS の標準ランナーで Apple Silicon（arm64）なのは、macos-14 以降の「macos-<主版>」だけ。
+// -intel は Intel、-large は Intel の大きなランナー、-xlarge は有料の大きなランナー。macos-13 以前は Intel
+function isAppleSiliconStandard(label: string): boolean {
+  const major = /^macos-(\d+)$/.exec(label)?.[1];
+  return major !== undefined && Number(major) >= 14;
 }
 
 function triggersOf(doc: Mapping): string[] {
@@ -138,6 +145,12 @@ export function checkWorkflow(
         'W-01',
         `${where}.runs-on`,
         `${runsOn} は版つきの名前ではない（ubuntu-24.04 のように書く）`,
+      );
+    } else if (runsOn.startsWith('macos') && !isAppleSiliconStandard(runsOn)) {
+      add(
+        'W-08',
+        `${where}.runs-on`,
+        `${runsOn} は Apple Silicon の標準ランナーではない（macos-26 のように書く）`,
       );
     }
 
