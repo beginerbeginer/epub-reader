@@ -63,6 +63,8 @@ jobs:
       - run: pnpm test:main
       # 要件定義書の AC 一覧と、対応表（docs/12）の食い違いの検査（テスト計画書§10）
       - run: pnpm check:trace
+      # package.json の version・CHANGELOG.md の見出し・版の並びの食い違いの検査（リリース管理設計書§8.1）
+      - run: pnpm check:version
       # 試験用EPUBを生成し、EPUBCheck で検査する（正常本はエラー0件、壊した本は想定したエラー）
       - run: pnpm fixtures
 
