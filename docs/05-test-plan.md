@@ -34,6 +34,8 @@
 | 配布物 | PKG | `codesign`、`@electron/fuses` | `tests/package/` | パッケージ済み `.app` の署名とヒューズ | macOS だけ |
 | 性能 | PERF | Playwright `_electron`＋計測 | `tests/perf/` | 基本設計§8.2の測定（Q7確定までは記録だけ） | macOS だけ |
 
+各層の、JSTQB のテストレベルとテストタイプは、用語集§7.2。報告・PR・コミットでは、その呼び方を使う。層を足したら、用語集の表にも足す（食い違いは、`scripts/glossary-jstqb.test.ts` が見つける）。
+
 UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依存する。Electron同梱のChromiumとPlaywrightのChromiumは版が異なるため、最終的な見た目は実Electronでも代表画面を確かめる（E2Eの中で S-01・S-02 の縦書き・横書きを各1枚）【推測】。
 
 ## 3. 試験データ
