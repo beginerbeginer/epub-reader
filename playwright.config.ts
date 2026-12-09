@@ -7,7 +7,7 @@ const webUrl = 'http://127.0.0.1:5173';
 //  - ui：Vite 開発サーバー上の Chromium（メモリ保存）
 //  - vrt：画像比較。ui と同じ場所の *.vrt.spec.ts。描画の条件はテスト計画書§5.1
 //  - engine：エンジン契約。Chromium の中で foliate-js のアダプタを動かす
-//  - e2e：実Electron（パッケージ前のビルド。先に pnpm build）
+//  - e2e：実Electron（パッケージ前の試験用ビルド out-e2e/。先に pnpm build:e2e。起動は tests/e2e/support/reader-app.ts）
 export default defineConfig({
   testDir: './tests',
   fullyParallel: false,
@@ -73,6 +73,11 @@ export default defineConfig({
       testDir: './tests/engine',
       use: { ...devices['Desktop Chrome'], baseURL: webUrl },
     },
-    { name: 'e2e', testDir: './tests/e2e' },
+    {
+      name: 'e2e',
+      testDir: './tests/e2e',
+      // 実Electronの起動は、macOS の CI で、初回は数秒かかる。1つの試験で、アプリを3つ起動するものもある
+      timeout: 90_000,
+    },
   ],
 });

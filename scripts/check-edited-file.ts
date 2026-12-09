@@ -58,6 +58,7 @@ const SKIPPED_DIRECTORIES: readonly string[] = [
   '.git',
   'node_modules',
   'out',
+  'out-e2e',
   'dist',
   'vendor',
   'tools',

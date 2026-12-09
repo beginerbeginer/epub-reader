@@ -1,6 +1,7 @@
 # 依存・ビルドの出力
 node_modules/
 out/
+out-e2e/
 dist/
 
 # 試験の生成物（HTMLのレポート、網羅率、生成した試験用EPUB）。リポジトリには入れない

@@ -1408,6 +1408,7 @@ describe('apply-foliate-patches.ts', () => {
       ['dev', 'electron-vite dev'],
       ['dev:web', 'vite --config vite.web.config.ts'],
       ['build', 'electron-vite build'],
+      ['build:e2e', 'electron-vite build --mode e2e'],
     ] as const;
     for (const [name, command] of guarded) {
       test(`${name} は、patches:apply のあとに ${command} を動かす`, () => {

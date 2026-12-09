@@ -1,6 +1,7 @@
 # 生成物・依存
 node_modules/
 out/
+out-e2e/
 dist/
 test-results/
 playwright-report/

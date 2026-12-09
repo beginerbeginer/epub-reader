@@ -30,13 +30,22 @@
 | UI | UI | Playwright（Chromium）＋Vite開発サーバー | `tests/ui/` | 画面の状態、キー操作、フォーカス、アクセシビリティ（メモリ保存） | macOS |
 | 画像比較 | VRT | Playwright `toHaveScreenshot` | `tests/ui/`（`*.vrt.spec.ts`） | UI設計書§9.1の対象 | macOS（Apple Silicon）だけ |
 | エンジン契約 | EC | Playwright（Chromium） | `tests/engine/` | foliate-jsアダプタ：CFIの往復、注釈の位置、検索範囲、縦書きの配置、本文のスクリプト遮断 | macOS |
-| 実Electron | E2E | Playwright `_electron` | `tests/e2e/` | パッケージ前のビルド：取り込み→閲覧→注釈→終了→再開→復元、障害からの復旧、通信・権限の遮断 | macOS だけ |
+| 実Electron | E2E | Playwright `_electron` | `tests/e2e/` | パッケージ前の試験用ビルド（`out-e2e/`。§2.1）：取り込み→閲覧→注釈→終了→再開→復元、障害からの復旧、通信・権限の遮断 | macOS だけ |
 | 配布物 | PKG | `codesign`、`@electron/fuses` | `tests/package/` | パッケージ済み `.app` の署名とヒューズ | macOS だけ |
 | 性能 | PERF | Playwright `_electron`＋計測 | `tests/perf/` | 基本設計§8.2の測定（Q7確定までは記録だけ） | macOS だけ |
 
 各層の、JSTQB のテストレベルとテストタイプは、用語集§7.2。報告・PR・コミットでは、その呼び方を使う。層を足したら、用語集の表にも足す（食い違いは、`scripts/glossary-jstqb.test.ts` が見つける）。
 
 UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依存する。Electron同梱のChromiumとPlaywrightのChromiumは版が異なるため、最終的な見た目は実Electronでも代表画面を確かめる（E2Eの中で S-01・S-02 の縦書き・横書きを各1枚）【推測】。
+
+### 2.1 実Electronの試験が起動するビルド
+
+実Electronの試験（E2E。性能の PERF も同じ）は、本番とは別の試験用ビルド（`pnpm build:e2e`。出力は `out-e2e/`）を起動する。本番のビルド（`pnpm build`、`out/`）には、試験用の仕掛けが入らない。仕組みは詳細設計§7.1、置き換えの決まりは詳細設計§15。
+
+- 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。
+- 試験用ビルドが無いとき（`out-e2e/main/index.js` が無い）は、補助が「先に `pnpm build:e2e` を動かす」と示して、落ちる。
+- 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。
+- 技術スパイク SP-07a が、この仕組みの成立を確かめる（`tests/e2e/sp07a-electron-automation.spec.ts`。記録は `docs/spikes/SP-07a.md`）。
 
 ## 3. 試験データ
 
@@ -255,7 +264,7 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 
 ### 7.1 仕組み
 
-試験用ビルドだけで有効になる環境変数 `READER_TEST_CRASH_AT=<地点名>` を用意する。mainは、その地点に来たら `process.exit` に相当する方法で即座に終了する【推測：`process.abort()` か `SIGKILL` を自分に送るかは実装時に決める。どちらでも後処理が走らないこと】。本番ビルドでは、ビルド時の定数でこの処理を取り除く。
+試験用ビルドだけで有効になる環境変数 `READER_TEST_CRASH_AT=<地点名>` を用意する。mainは、その地点に来たら `process.exit` に相当する方法で即座に終了する【推測：`process.abort()` か `SIGKILL` を自分に送るかは実装時に決める。どちらでも後処理が走らないこと】。本番ビルドでは、ビルド時の定数（`__READER_TEST_HOOKS__`。詳細設計§7.1）でこの処理を取り除く。
 
 | 地点名 | 場所 |
 |---|---|
@@ -296,7 +305,7 @@ mainのファイル書き込みを包む関数に、試験用の失敗注入（`
 
 - 登録：`.claude/settings.json` の `hooks.PostToolUse`。道具が `Edit` か `Write` のとき、`scripts/check-edited-file.ts` を動かす（時間切れは120秒。設定の中身は環境構築・ビルド手順書§3.3）。
 - 入力：フックの標準入力に渡される JSON の `tool_input.file_path`（編集したファイルの絶対パス）。手で試すときは、`pnpm check:file <パス>`（`node scripts/check-edited-file.ts --file <パス>`）。
-- 対象：リポジトリの中のファイル。`.git/`、`node_modules/`、`out/`、`dist/`、`vendor/`、`tools/`、`coverage/`、`test-results/`、`playwright-report/`、`tests/fixtures/generated/` の中のファイルと、存在しないファイル（消したファイル）には、何もしない。
+- 対象：リポジトリの中のファイル。`.git/`、`node_modules/`、`out/`、`out-e2e/`、`dist/`、`vendor/`、`tools/`、`coverage/`、`test-results/`、`playwright-report/`、`tests/fixtures/generated/` の中のファイルと、存在しないファイル（消したファイル）には、何もしない。
 - 検査：すべてのファイルに Prettier（`--check`）。TypeScript・JavaScript のファイルには、さらに ESLint（警告も0件）。TypeScript のファイルには、さらに型検査（そのファイルを含む `tsconfig.node.json` と `tsconfig.web.json` の、`tsc --noEmit`。`src/shared` のように、両方に含まれるときは両方）。並べて動かし、1つが失敗しても、残りも動かす。
 - 結果：すべて通れば、何も出さず、終了コード0。問題があれば、検査ごとに、標準エラーへ書いて、終了コード2（Claude Code は、標準エラーを Claude に返す）。フックそのものが動かないとき（標準入力が読めない、`node_modules` がない、など）は、終了コード1（利用者にだけ見える。編集は止めない）。
 - 型検査は、プロジェクト全体を見る。型を変えて、呼ぶ側が壊れたときに、その場で気づけるよう、ほかのファイルの診断も示す。ただし、Claude の文脈を埋めないよう、編集したファイルの診断を先に、20件まで、ほかのファイルの診断は、5件までにする（残りは件数）。
