@@ -120,17 +120,19 @@ flowchart LR
 
 ### 3.2 規則の強制
 
-D-01〜D-06 は、ESLint 標準の `no-restricted-imports`・`no-restricted-syntax`・`no-restricted-globals` で検査し、違反は `pnpm lint` とCIで失敗にする（M0-03b で確定）。規則は `scripts/dependency-rules.ts`、試験は `scripts/dependency-rules.test.ts`（違反する見本と守る見本、抜け道の再現、設定への組み込みの確認）。
+D-01〜D-06 は、自前のESLint規則 `epub-reader/layer-imports`（import の行き先の層を検査）と、標準の `no-restricted-globals`（DOM・Node.js の全域変数の禁止）で検査し、違反は `pnpm lint` とCIで失敗にする（M0-03b で確定）。規則は `scripts/dependency-rules.ts`、試験は `scripts/dependency-rules.test.ts`（違反する見本と守る見本、抜け道の再現、設定への組み込みの確認）。
 
 | 項目 | 内容 |
 |---|---|
-| 採った方式 | import の指定文字列（相対パス）で層を見分ける。ゾーン（`domain`、`application`、`ui`・`state`、`adapters`、`main`、`preload`、`shared`）ごとに、禁止する指定をまとめて渡す |
-| 静的な import 以外の経路 | `no-restricted-imports` は `import()` を検査しない。そこで、同じ禁止範囲を正規表現にして `no-restricted-syntax` の `ImportExpression` で検査する。指定が文字列リテラルでない動的 import（`import(name)`、テンプレートリテラル）は、行き先を検査できないので、規則の対象ゾーンでは禁止する |
-| 取りこぼしの防止 | どのゾーンにも当たらない場所（`adapters` 直下のファイル、新しく作ったディレクトリ）でも、`src/**` には D-04、`src/renderer/**` には D-04・D-05 を効かせる。広いゾーンを先に、狭いゾーンを後に置き、後のゾーンが優先される。ESLint は同じファイルに複数のブロックが当たると規則の設定を合成せず置き換えるため、各ゾーンが必要な検査をすべて持つ |
-| 採らなかった方式 | `eslint-plugin-boundaries` 7.4.5。型情報なしの仮ファイルと実ファイルの両方で試したが、違反を検出できず、動きを読み切れなかった。時間を区切って標準の規則に切り替えた。再挑戦するなら、設定の書き方（`boundaries/dependencies` の方針）を公式の資料で確かめてから |
+| 行き先の決め方 | import の指定文字列を、import 元のファイルからの相対パスとして解決し、リポジトリのルートからのパスで層（`shared`、`domain`、`application`、`adapters`、`adapters/foliate`、`state`、`ui`、それ以外の `renderer`、`main`、`preload`、`vendor`）を決める。外部パッケージは、Node.js の組み込み、`electron`、`react`・`react-dom`、`foliate-js`（`vendor` と同じ扱い）、その他に分ける |
+| 許可リストと禁止リスト | `domain` と `application` は許可リスト（自層と、`domain` は `shared`、`application` は `domain`・`shared` だけ。ports は `application` の中）。許可リストにない場所は、新しいディレクトリやエントリーポイント（`src/renderer/main.tsx`）、`styles` を含めて、既定で禁止になる。それ以外の層は禁止リスト（決めた層だけを禁止） |
+| 検査する書き方 | `import`、`import type`、`export ... from`、`export * from`、動的 `import('...')`、型の import 式（`typeof import('...')`、`import('...').Type`）、`import x = require('...')`、`require('...')`。1か所のハンドラーで集める |
+| 検査できない書き方は禁止 | 指定が文字列リテラルでない `import(name)`・`require(name)`・テンプレートリテラルと、`import.meta.glob` は、行き先を検査できないので `src/**` で禁止する |
+| 取りこぼしの防止 | どのゾーンにも当たらない場所（新しく作ったディレクトリ）でも、`src/**` には D-04、`src/renderer/**` には D-04・D-05 を効かせる。広いゾーンを先に、狭いゾーンを後に置き、後のゾーンが優先される。ESLint は同じファイルに複数のブロックが当たると規則の設定を合成せず置き換えるため、各ゾーンが必要な検査をすべて持つ |
+| 採らなかった方式 | (1) 標準の `no-restricted-imports` の gitignore 形式の指定。文字列の見た目で判定するので、相対パスの深さが分からず許可リストを書けない。`import()` や型の import 式は別の仕組みが要り、書き方が増えるたびに抜け道が見つかった。(2) `eslint-plugin-boundaries` 7.4.5。型情報なしの仮ファイルと実ファイルの両方で試したが、違反を検出できず、動きを読み切れなかった。再挑戦するなら、設定の書き方（`boundaries/dependencies` の方針）を公式の資料で確かめてから。(3) `eslint-plugin-import` 系の `no-restricted-paths`。パスの解決のためにリゾルバーなどの依存が増える。必要な解決は `path.resolve` だけなので、自前の規則にした。(4) TypeScript のモジュール解決で行き先を決める方式。型情報つきの検査になり遅い |
 | 表にない検査 | 図にあって表にない辺のうち、プロセスをまたぐもの（renderer→main・preload、preload→main・renderer、main→preload、shared→main・preload・renderer）を禁止にした。層の内側の辺（ui→domain など）は禁止にしていない |
-| DOM・Node.js の全域変数 | `domain`・`application`・`shared` で `window`、`document`、`process` などの使用を禁止する（D-01、D-06。application は D-02 の趣旨から）。`globalThis`・`self`・`global` を経由すると、名前を書かずに同じものを取り出せてしまうため、これらの使用自体も禁止する |
-| 限界 | パス別名（alias）を導入すると、指定文字列で層を見分けられなくなる。導入するときは、規則と試験を見直す。`require()` による読み込みは、`domain`・`application`・`shared` では全域変数の禁止で防ぐが、`ui`・`state`・`adapters`・`main`・`preload` では検査していない（ESM で書く前提）。型のレベルでの強制（DOMもNode.jsも型に無い tsconfig で `shared`・`domain`・`application` を検査する）は、未実施の強化案 |
+| DOM・Node.js の全域変数 | `domain`・`application`・`shared` で、DOM にだけある全域変数（`window`、`document`、`DOMParser`、`MutationObserver` など）と Node.js にだけある全域変数（`process`、`Buffer`、`require` など）の使用を禁止する（D-01、D-06。application は D-02 の趣旨から）。一覧は、手で並べず `globals` パッケージの `browser` と `node` の差から作る（手で並べた一覧は `DOMParser` を取りこぼした）。ブラウザーと Node.js の両方にあるもの（`URL`、`TextEncoder`、`structuredClone`、`console`、`setTimeout` など）は禁止しない。`globalThis`・`self`・`global` を経由すると、名前を書かずに同じものを取り出せてしまうため、これらの使用自体も禁止する |
+| 限界 | パス別名（alias）と、ファイルの実在の確認（`index.ts` の補完、拡張子の補完）は扱わない。別名を導入するときは、規則と試験を見直す。三スラッシュ指令（`/// <reference path>`）と、`eval`・`new Function` による読み込みは検査しない。型のレベルでの強制（DOMもNode.jsも型に無い tsconfig で `shared`・`domain`・`application` を検査する）は、未実施の強化案 |
 
 ### 3.3 foliate-js の扱い
 

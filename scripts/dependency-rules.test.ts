@@ -479,6 +479,217 @@ describe('静的な import 以外の抜け道', () => {
   ]);
 });
 
+// Codex の2回目の指摘への対応：DOM 固有の全域変数、型の import 式、許可先の限定。
+describe('DOM 固有の全域変数', () => {
+  violates('D-01', [
+    {
+      title: 'domain で DOMParser',
+      file: domain,
+      code: "export const x = new DOMParser().parseFromString('', 'text/html');\n",
+    },
+    {
+      title: 'domain で MutationObserver',
+      file: domain,
+      code: 'export const x = new MutationObserver(() => undefined);\n',
+    },
+    {
+      title: 'domain で requestAnimationFrame',
+      file: domain,
+      code: 'export const x = requestAnimationFrame(() => undefined);\n',
+    },
+  ]);
+  violates('D-02', [
+    {
+      title: 'application で DOMParser',
+      file: application,
+      code: "export const x = new DOMParser().parseFromString('', 'text/html');\n",
+    },
+    {
+      title: 'application で getComputedStyle',
+      file: application,
+      code: 'export const x = getComputedStyle;\n',
+    },
+  ]);
+  violates('D-06', [
+    {
+      title: 'shared で DOMParser',
+      file: shared,
+      code: "export const x = new DOMParser().parseFromString('', 'text/html');\n",
+    },
+    {
+      title: 'shared で setImmediate（Node.js 固有）',
+      file: shared,
+      code: 'export const x = setImmediate(() => undefined);\n',
+    },
+  ]);
+  complies([
+    {
+      title: 'domain で URL・TextEncoder・structuredClone（ブラウザーと Node.js の両方にある）',
+      file: domain,
+      code: "export const x = [new URL('https://example.com'), new TextEncoder(), structuredClone({})];\n",
+    },
+    {
+      title: 'domain で同名の変数を自分で宣言する',
+      file: domain,
+      code: 'export function f(name: string) {\n  const status = name;\n  return { name, status };\n}\n',
+    },
+  ]);
+});
+
+describe('型の import 式・require・import.meta.glob', () => {
+  violates('D-05', [
+    {
+      title: 'ui の typeof import（main）',
+      file: ui,
+      code: "export type Main = typeof import('../../main/index');\n",
+    },
+    {
+      title: 'ui の import(...).型（preload）',
+      file: ui,
+      code: "export type P = import('../../preload/index').Api;\n",
+    },
+  ]);
+  violates('D-01', [
+    {
+      title: 'domain の型の import 式（adapters）',
+      file: domain,
+      code: "export type A = import('../adapters/memory/storage').A;\n",
+    },
+    {
+      title: 'domain の import x = require(...)',
+      file: domain,
+      code: "import a = require('../adapters/memory/storage');\nexport const x = a;\n",
+    },
+    {
+      title: 'domain の require(...)',
+      file: domain,
+      code: "export const x = require('../adapters/memory/storage');\n",
+    },
+  ]);
+  violates('D-03', [
+    {
+      title: 'state の typeof import（adapters）',
+      file: state,
+      code: "export type S = typeof import('../adapters/electron/storage');\n",
+    },
+    {
+      title: 'ui の require(...)（adapters）',
+      file: ui,
+      code: "export const x = require('../adapters/memory/storage');\n",
+    },
+    {
+      title: 'ui の import.meta.glob',
+      file: ui,
+      code: "export const x = import.meta.glob('../adapters/*.ts');\n",
+    },
+  ]);
+  violates('D-04', [
+    {
+      title: 'ui の typeof import（vendor/foliate-js）',
+      file: ui,
+      code: "export type V = typeof import('../../../vendor/foliate-js/view.js');\n",
+    },
+    {
+      title: 'ui の import x = require(foliate-js)',
+      file: ui,
+      code: "import v = require('foliate-js/view.js');\nexport const x = v;\n",
+    },
+  ]);
+  violates('D-06', [
+    {
+      title: 'shared の型の import 式（node:fs）',
+      file: shared,
+      code: "export type P = import('node:fs').PathLike;\n",
+    },
+  ]);
+  complies([
+    {
+      title: 'ui の typeof import（application）',
+      file: ui,
+      code: "export type X = typeof import('../application/services/library');\n",
+    },
+    {
+      title: 'domain の型の import 式（shared）',
+      file: domain,
+      code: "export type B = import('../../shared/types/book').Book;\n",
+    },
+    {
+      title: 'ui の import x = require(application)',
+      file: ui,
+      code: "import a = require('../application/services/library');\nexport const x = a;\n",
+    },
+  ]);
+});
+
+describe('domain・application は自層と許可先だけを import する（許可先の限定）', () => {
+  violates('D-01', [
+    {
+      title: 'domain から renderer のエントリーポイント',
+      file: domain,
+      code: "import '../main.tsx';\n",
+    },
+    {
+      title: 'domain から新しいディレクトリ',
+      file: domain,
+      code: "import { a } from '../unknown/x';\nexport const x = a;\n",
+    },
+    {
+      title: 'domain から styles',
+      file: domain,
+      code: "import '../styles/theme.css';\n",
+    },
+    {
+      title: 'domain から src の外',
+      file: domain,
+      code: "import { a } from '../../../scripts/x';\nexport const x = a;\n",
+    },
+    {
+      title: 'domain の深い階層から renderer のエントリーポイント',
+      file: 'src/renderer/domain/search/normalize.ts',
+      code: "import '../../main.tsx';\n",
+    },
+  ]);
+  violates('D-02', [
+    {
+      title: 'application から renderer のエントリーポイント',
+      file: application,
+      code: "import '../../main.tsx';\n",
+    },
+    {
+      title: 'application から styles',
+      file: application,
+      code: "import '../../styles/theme.css';\n",
+    },
+    {
+      title: 'application から新しいディレクトリ',
+      file: application,
+      code: "import { a } from '../../unknown/x';\nexport const x = a;\n",
+    },
+  ]);
+  complies([
+    {
+      title: 'domain から自層（層のディレクトリ名を経由）',
+      file: domain,
+      code: "import { a } from '../domain/search/normalize';\nexport const x = a;\n",
+    },
+    {
+      title: 'domain の深い階層から親のディレクトリ',
+      file: 'src/renderer/domain/search/normalize.ts',
+      code: "import { a } from '../ordering';\nexport const x = a;\n",
+    },
+    {
+      title: 'domain の深い階層から shared',
+      file: 'src/renderer/domain/search/normalize.ts',
+      code: "import type { Book } from '../../../shared/types/book';\nexport type X = Book;\n",
+    },
+    {
+      title: 'application の深い階層から domain',
+      file: 'src/renderer/application/services/deep/x.ts',
+      code: "import { a } from '../../../domain/ordering';\nexport const x = a;\n",
+    },
+  ]);
+});
+
 // 規則を作っても eslint.config.js に繋ぎ忘れると、pnpm lint では何も検査されない。
 // 実際の設定で、各層のファイルに規則が効いていることを確かめる。
 describe('eslint.config.js に組み込まれている', () => {
@@ -488,18 +699,39 @@ describe('eslint.config.js に組み込まれている', () => {
     ['D-03', ui],
     ['D-03', state],
     ['D-04', adapter],
+    ['D-04', 'src/renderer/adapters/index.ts'],
+    ['D-04', 'src/renderer/unknown/x.ts'],
+    ['D-05', foliateAdapter],
     ['D-05', main],
     ['D-05', preload],
     ['D-06', shared],
   ];
+
+  async function rulesFor(file: string) {
+    const eslint = new ESLint({ cwd: root });
+    const config = (await eslint.calculateConfigForFile(file)) as {
+      rules?: Record<string, unknown>;
+    };
+    return config.rules ?? {};
+  }
+
   for (const [rule, file] of targets) {
-    test(`${rule}: ${file} に no-restricted-imports が効く`, async () => {
-      const eslint = new ESLint({ cwd: root });
-      const config = (await eslint.calculateConfigForFile(file)) as {
-        rules?: Record<string, unknown>;
-      };
-      const setting = JSON.stringify(config.rules?.['no-restricted-imports']);
+    test(`${rule}: ${file} に import の検査が効く`, async () => {
+      const setting = JSON.stringify((await rulesFor(file))['epub-reader/layer-imports']);
       assert.ok(setting.includes(rule), `${file} の設定に ${rule} が無い：${setting}`);
+    });
+  }
+
+  // DOM・Node.js の全域変数の禁止は、import の検査とは別の規則なので、別に確かめる。
+  for (const [rule, file] of [
+    ['D-01', domain],
+    ['D-02', application],
+    ['D-06', shared],
+  ] as const) {
+    test(`${rule}: ${file} に全域変数の検査が効く`, async () => {
+      const setting = JSON.stringify((await rulesFor(file))['no-restricted-globals']);
+      assert.ok(setting.includes(rule), `${file} の設定に ${rule} が無い：${setting}`);
+      assert.ok(setting.includes('DOMParser'), `${file} で DOMParser を禁止していない`);
     });
   }
 });
