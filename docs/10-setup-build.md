@@ -227,6 +227,7 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 | `pnpm install` がビルドスクリプトの未許可で失敗する | `pnpm-workspace.yaml` の `allowBuilds` に追加するか拒否するかを決める。理由を書いて追加する |
 | `vendor/foliate-js` が空 | `git submodule update --init --recursive`（パッチがあるときは、`pnpm dev`・`pnpm build` もこれを案内して止まる） |
 | `pnpm dev`・`pnpm build` が「パッチ … が、vendor/foliate-js に当たりません」で止まる | foliate-js のコミットを上げたか、パッチを変えたか確かめる。名前を示されたパッチを作り直す（§6.3）。手前のパッチは当て済みなので、直して動かし直せば、続きから進む |
+| `pnpm dev`・`pnpm build` が「vendor/foliate-js の状態が、…どの段階とも一致しません」で止まる | `vendor/foliate-js` に、パッチ以外の変更が残っているか、当てたあとでパッチを変えたか、手前のパッチが当たっていないのにあとのパッチだけが当たっている。示されたファイルを `git -C vendor/foliate-js diff` で確かめ、捨ててよければ `git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）で捨てて、動かし直す。何も当てずに止まるので、手の変更は消えていない |
 | `pnpm dev`・`pnpm build` が「パッチに不備があります」で止まる | 示された名前と記録（`理由:`、`試験:`）を直す。書き方は詳細設計§3.3。何も当てていないので、直して動かし直す |
 | Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。`out/main/index.js` を起動する |
 | 画像比較が手元では通り、CIで落ちる（またはその逆） | 基準画像はCIの環境で作る決まり（テスト計画書§5.2）。手元で作った基準画像をコミットしていないか確かめる |
