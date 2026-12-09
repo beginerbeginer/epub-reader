@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   # Linux で動かす層（テスト計画書§9.2）。macOS の層は、下の macos ジョブ。
-  # まだ無いスクリプト（check:trace、package）は呼ばない（W-05）。できたタスクで足す
+  # まだ無いスクリプト（package）は呼ばない（W-05）。できたタスクで足す
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -61,6 +61,8 @@ jobs:
       - run: pnpm test:scripts
       - run: pnpm test:unit
       - run: pnpm test:main
+      # 要件定義書の AC 一覧と、対応表（docs/12）の食い違いの検査（テスト計画書§10）
+      - run: pnpm check:trace
       # 試験用EPUBを生成し、EPUBCheck で検査する（正常本はエラー0件、壊した本は想定したエラー）
       - run: pnpm fixtures
 

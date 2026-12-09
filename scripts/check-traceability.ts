@@ -1,0 +1,456 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+
+// 要件定義書と、要件・設計・テストの対応表（docs/12-traceability.md）の、食い違いの検査（docs/05 §10）。
+// 使い方：node scripts/check-traceability.ts [--root <リポジトリの根>]（pnpm check:trace。CI の Linux ジョブ）
+// 試験は scripts/check-traceability.test.ts。
+//
+// 読む表は、次の3つだけ。
+// - 要件定義書§10（受け入れ基準）の、AC の一覧
+// - 対応表§4（受け入れ基準から見た一覧）の、AC ごとの段階と層
+// - 対応表§1・§2（機能要件・非機能要件）の、要件ごとの AC
+// 突き合わせるのは、AC の番号の過不足と、段階・層の書き方。どれかの表が読めなければ、合格と見なさず失敗にする。
+//
+// あえてやらなかったこと：
+// - Markdown を、パーサ（remark など）で読まない。表の行を `|` で分けるだけにした。読む表は、この2つの文書の、
+//   決まった形の表だけで、依存を足すほうが重い。表の形が変われば、読めない表として失敗するので、
+//   見落とすことはない。
+// - AC の番号を、文中の言及（`AC-13` という文字）から探さない。番号は、表の行だけから読む。文中まで拾うと、
+//   変更履歴の「AC-01〜23を補正し」のような文が、AC の一覧に混ざる。
+// - 対応表§4の「要件」の列と、要件定義書の「対応要件」の列は、突き合わせない。書き方が違う（範囲の「〜」など）。
+//   要件の行が挙げる AC（§1・§2）と、要件定義書の AC 一覧の突き合わせで、足りるとした。
+// - 食い違いを、最初の1件で止めない。直す人が、何度も動かさずに済むように、すべて示す。
+// - 自動で直さない。どちらの文書が正しいかは、人が決める。
+
+/** 試験の層（テスト計画書§2）。 */
+export const LAYERS = ['UT', 'PT', 'MT', 'UI', 'VRT', 'EC', 'E2E', 'PKG', 'PERF'] as const;
+export type Layer = (typeof LAYERS)[number];
+
+/** 段階（要件定義書§3.3）。順に進む。 */
+export const STAGES = ['R1', 'R2', 'R3'] as const;
+export type Stage = (typeof STAGES)[number];
+
+function isLayer(value: string): value is Layer {
+  return (LAYERS as readonly string[]).includes(value);
+}
+
+function isStage(value: string): value is Stage {
+  return (STAGES as readonly string[]).includes(value);
+}
+
+const AC_ID = /^AC-\d{2}$/;
+const AC_ID_HINT = 'AC-NN の形。NN は2桁';
+
+// ---------------------------------------------------------------------------------------------
+// Markdown の表
+// ---------------------------------------------------------------------------------------------
+
+/** 表の行を、セルに分ける。表の行でなければ undefined。セルの中に `|` は書かない前提。 */
+function splitRow(line: string): string[] | undefined {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) {
+    return undefined;
+  }
+  return trimmed
+    .slice(1, -1)
+    .split('|')
+    .map((cell) => cell.trim());
+}
+
+function isSeparator(cells: readonly string[]): boolean {
+  return cells.every((cell) => /^:?-+:?$/.test(cell));
+}
+
+/**
+ * 見出し（`## ` で始まる行）が条件に合う節の、中身の行。次の `## ` の前まで。
+ * isHeading には、見出しの `## ` を除いた文字を渡す。`### ` の見出しは、節の見出しにも、節の終わりにも数えない。
+ */
+function sectionLines(text: string, isHeading: (title: string) => boolean): string[] | undefined {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex(
+    (line) => line.startsWith('## ') && isHeading(line.slice('## '.length).trim()),
+  );
+  if (start === -1) {
+    return undefined;
+  }
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line.startsWith('## '));
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+interface Row {
+  readonly cells: readonly string[];
+  /** 元の行。問題を示すときに使う。 */
+  readonly line: string;
+}
+
+interface Table {
+  readonly header: readonly string[];
+  readonly rows: readonly Row[];
+}
+
+/** 節の中の、見出しの1列目が headerFirstCell である表を、すべて読む。表の外の行は、読み飛ばす。 */
+function readTables(lines: readonly string[], headerFirstCell: string): Table[] {
+  const tables: { header: string[]; rows: Row[] }[] = [];
+  let current: { header: string[]; rows: Row[] } | undefined;
+  for (const line of lines) {
+    const cells = splitRow(line);
+    if (cells === undefined) {
+      current = undefined;
+      continue;
+    }
+    if (isSeparator(cells)) {
+      continue;
+    }
+    if (cells[0] === headerFirstCell) {
+      current = { header: cells, rows: [] };
+      tables.push(current);
+      continue;
+    }
+    current?.rows.push({ cells, line: line.trim() });
+  }
+  return tables;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 要件定義書：AC の一覧
+// ---------------------------------------------------------------------------------------------
+
+export interface Requirements {
+  /** 要件定義書§10に書かれた AC の番号。表の順。 */
+  readonly ids: readonly string[];
+  readonly problems: readonly string[];
+}
+
+/** 要件定義書の、受け入れ基準の節（§10）の表から、AC の番号を読む。 */
+export function parseRequirements(text: string): Requirements {
+  const lines = sectionLines(text, (title) => title.includes('受け入れ基準'));
+  if (lines === undefined) {
+    return {
+      ids: [],
+      problems: [
+        '要件定義書：受け入れ基準の節（見出しに「受け入れ基準」を含む「## 」の行）が見つかりません',
+      ],
+    };
+  }
+  const rows = readTables(lines, 'ID').flatMap((table) => table.rows);
+  if (rows.length === 0) {
+    return { ids: [], problems: ['要件定義書：受け入れ基準の節に、AC の行が1件もありません'] };
+  }
+  const ids: string[] = [];
+  const problems: string[] = [];
+  const duplicated = new Set<string>();
+  for (const { cells } of rows) {
+    const id = cells[0] ?? '';
+    if (!AC_ID.test(id)) {
+      problems.push(`要件定義書：AC の番号「${id}」の書き方が違います（${AC_ID_HINT}）`);
+    } else if (!ids.includes(id)) {
+      ids.push(id);
+    } else if (!duplicated.has(id)) {
+      duplicated.add(id);
+      problems.push(`要件定義書：${id} が2回以上あります`);
+    }
+  }
+  return { ids, problems };
+}
+
+// ---------------------------------------------------------------------------------------------
+// 対応表
+// ---------------------------------------------------------------------------------------------
+
+/** 対応表§4の、AC の行。 */
+export interface AcRow {
+  readonly id: string;
+  readonly stages: readonly Stage[];
+  readonly layers: readonly Layer[];
+}
+
+/** 対応表§1・§2の、要件の行。 */
+export interface RequirementRow {
+  readonly id: string;
+  /** その要件が挙げる AC の番号（書かれたまま。要件定義書にあるかは、あとで突き合わせる）。 */
+  readonly acs: readonly string[];
+}
+
+export interface Traceability {
+  readonly acRows: readonly AcRow[];
+  readonly requirementRows: readonly RequirementRow[];
+  readonly problems: readonly string[];
+}
+
+/** 「R1」「R2・R3」「R1〜R3」を、段階の並びにする。読めなければ undefined。 */
+function parseStages(cell: string): Stage[] | undefined {
+  const range = cell.split('〜');
+  if (range.length === 2) {
+    const from = STAGES.findIndex((stage) => stage === range[0]);
+    const to = STAGES.findIndex((stage) => stage === range[1]);
+    // 終わりが読めない（to が -1）ときも、to < from になるので、ここで弾かれる
+    return from === -1 || to < from ? undefined : STAGES.slice(from, to + 1);
+  }
+  const parts = cell.split('・');
+  const stages = parts.filter(isStage);
+  return stages.length === parts.length ? stages : undefined;
+}
+
+/** 「E2E」「UT・PT」を、層の並びにする。読めなければ undefined。 */
+function parseLayers(cell: string): Layer[] | undefined {
+  const parts = cell.split('・');
+  const layers = parts.filter(isLayer);
+  return layers.length === parts.length ? layers : undefined;
+}
+
+function parseAcRows(text: string, problems: string[]): AcRow[] {
+  const lines = sectionLines(text, (title) => title.includes('受け入れ基準から見た一覧'));
+  if (lines === undefined) {
+    problems.push(
+      '対応表：受け入れ基準から見た一覧（見出しに「受け入れ基準から見た一覧」を含む「## 」の行）が見つかりません',
+    );
+    return [];
+  }
+  const tables = readTables(lines, 'AC');
+  if (tables.every((table) => table.rows.length === 0)) {
+    problems.push('対応表：§4に、AC の行が1件もありません');
+    return [];
+  }
+  const acRows: AcRow[] = [];
+  const duplicated = new Set<string>();
+  for (const { header, rows } of tables) {
+    for (const { cells, line } of rows) {
+      if (cells.length !== header.length) {
+        problems.push(
+          `対応表：§4の行の列の数が、見出し（${String(header.length)}列）と違います：${line}`,
+        );
+        continue;
+      }
+      const id = cells[0] ?? '';
+      if (!AC_ID.test(id)) {
+        problems.push(`対応表：§4の AC の番号「${id}」の書き方が違います（${AC_ID_HINT}）`);
+        continue;
+      }
+      const stageCell = cells[2] ?? '';
+      const stages = parseStages(stageCell);
+      if (stages === undefined) {
+        problems.push(
+          `対応表：§4の ${id} の段階「${stageCell}」が読めません（${STAGES.join('、')}。「R2・R3」「R1〜R3」の書き方もできます）`,
+        );
+      }
+      const layerCell = cells[3] ?? '';
+      const layers = parseLayers(layerCell);
+      if (layers === undefined) {
+        problems.push(
+          `対応表：§4の ${id} の層「${layerCell}」が読めません（${LAYERS.join('、')}）`,
+        );
+      }
+      if (stages === undefined || layers === undefined) {
+        continue;
+      }
+      if (acRows.some((row) => row.id === id)) {
+        if (!duplicated.has(id)) {
+          duplicated.add(id);
+          problems.push(`対応表：§4に ${id} が2回以上あります`);
+        }
+        continue;
+      }
+      acRows.push({ id, stages, layers });
+    }
+  }
+  return acRows;
+}
+
+/** 「AC-01」「AC-01, 31」「AC-21, 27、SEC-02」から、AC の番号を取り出す。「,」でつないだ番号は、AC の続き。 */
+function acReferences(cell: string): string[] {
+  const found: string[] = [];
+  for (const match of cell.matchAll(/AC-(\d+)((?:,\s*\d+)*)/g)) {
+    found.push(`AC-${match[1] ?? ''}`);
+    for (const continued of (match[2] ?? '').matchAll(/\d+/g)) {
+      found.push(`AC-${continued[0]}`);
+    }
+  }
+  return found;
+}
+
+function parseRequirementRows(text: string, problems: string[]): RequirementRow[] {
+  // 「非機能要件」は、「機能要件」の文字を含む。見出しは、番号（「1. 」）を除いて、名前で始まるものだけを選ぶ。
+  const sections: { readonly name: string; readonly isHeading: (title: string) => boolean }[] = [
+    { name: '機能要件', isHeading: (title) => /^(?:\d+\.\s*)?機能要件/.test(title) },
+    { name: '非機能要件', isHeading: (title) => /^(?:\d+\.\s*)?非機能要件/.test(title) },
+  ];
+  const requirementRows: RequirementRow[] = [];
+  for (const { name, isHeading } of sections) {
+    const lines = sectionLines(text, isHeading);
+    if (lines === undefined) {
+      problems.push(
+        `対応表：${name}の節（番号を除いて「${name}」で始まる「## 」の見出し）が見つかりません`,
+      );
+      continue;
+    }
+    for (const { header, rows } of readTables(lines, '要件')) {
+      const acColumn = header.findIndex((cell) => cell === 'AC' || cell === 'AC・試験ID');
+      if (acColumn === -1) {
+        problems.push(
+          '対応表：§1・§2の要件の表に、AC の列（見出しが「AC」または「AC・試験ID」）がありません',
+        );
+        continue;
+      }
+      for (const { cells, line } of rows) {
+        if (cells.length !== header.length) {
+          problems.push(
+            `対応表：§1・§2の要件の行の列の数が、見出し（${String(header.length)}列）と違います：${line}`,
+          );
+          continue;
+        }
+        const id = (cells[0] ?? '').split(/\s+/)[0] ?? '';
+        requirementRows.push({ id, acs: acReferences(cells[acColumn] ?? '') });
+      }
+    }
+  }
+  if (requirementRows.length === 0 && problems.length === 0) {
+    problems.push('対応表：§1・§2に、要件の行が1件もありません');
+  }
+  return requirementRows;
+}
+
+/** 対応表から、§4の AC の行と、§1・§2の要件の行を読む。 */
+export function parseTraceability(text: string): Traceability {
+  const problems: string[] = [];
+  // 文書の順（§1・§2、§4）に読む
+  const requirementRows = parseRequirementRows(text, problems);
+  const acRows = parseAcRows(text, problems);
+  return { acRows, requirementRows, problems };
+}
+
+// ---------------------------------------------------------------------------------------------
+// 突き合わせ
+// ---------------------------------------------------------------------------------------------
+
+export interface CheckResult {
+  readonly problems: readonly string[];
+  readonly acCount: number;
+  readonly requirementCount: number;
+}
+
+/**
+ * 要件定義書と対応表を突き合わせる。問題は、すべて返す。順序は、要件定義書の読み取り、対応表の読み取り、
+ * 突き合わせ（§4の過不足、要件の行の AC）。読めなかった表に関わる突き合わせは、しない
+ * （読めた側のすべてを「ない」と言う、大量の問題で、本当の問題が埋もれるため）。
+ */
+export function checkDocuments(documents: {
+  readonly requirements: string;
+  readonly traceability: string;
+}): CheckResult {
+  const requirements = parseRequirements(documents.requirements);
+  const traceability = parseTraceability(documents.traceability);
+  const problems = [...requirements.problems, ...traceability.problems];
+  const known = new Set(requirements.ids);
+
+  if (requirements.ids.length > 0 && traceability.acRows.length > 0) {
+    const listed = new Set(traceability.acRows.map((row) => row.id));
+    for (const id of requirements.ids.filter((id) => !listed.has(id))) {
+      problems.push(`${id} が、要件定義書にあるのに、対応表§4にありません`);
+    }
+    for (const { id } of traceability.acRows.filter((row) => !known.has(row.id))) {
+      problems.push(`${id} が、対応表§4にあるのに、要件定義書にありません`);
+    }
+  }
+
+  if (requirements.ids.length > 0 && traceability.requirementRows.length > 0) {
+    for (const row of traceability.requirementRows) {
+      for (const ac of row.acs.filter((ac) => !known.has(ac))) {
+        problems.push(`要件 ${row.id} が挙げる ${ac} が、要件定義書にありません`);
+      }
+    }
+    const cited = new Set(traceability.requirementRows.flatMap((row) => row.acs));
+    for (const id of requirements.ids.filter((id) => !cited.has(id))) {
+      problems.push(`${id} を挙げている要件が、対応表の§1・§2にありません`);
+    }
+  }
+
+  return {
+    problems,
+    acCount: requirements.ids.length,
+    requirementCount: traceability.requirementRows.length,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// コマンド
+// ---------------------------------------------------------------------------------------------
+
+/** 外との接点。試験では、決まった文書を返すものに差し替える。 */
+export interface Environment {
+  /** リポジトリの根。--root がなければ、ここを見る。 */
+  readonly root: string;
+  /** ファイルの中身。なければ undefined。 */
+  readonly readText: (path: string) => string | undefined;
+  readonly log: (message: string) => void;
+  readonly error: (message: string) => void;
+}
+
+export const REAL_ENVIRONMENT: Environment = {
+  root: resolve(import.meta.dirname, '..'),
+  readText: (path) => (existsSync(path) ? readFileSync(path, 'utf8') : undefined),
+  log: (message) => {
+    console.log(message);
+  },
+  error: (message) => {
+    console.error(message);
+  },
+};
+
+export interface Options {
+  readonly root: string;
+}
+
+/** コマンドの引数を読む。--root は、絶対のパスにする。 */
+export function parseOptions(args: readonly string[], defaultRoot: string): Options {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    options: { root: { type: 'string' } },
+    allowPositionals: true,
+  });
+  if (positionals.length > 0) {
+    throw new Error(`余分な引数があります：${positionals.join(' ')}`);
+  }
+  return { root: values.root === undefined ? defaultRoot : resolve(values.root) };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** 終了コードを返す。0 は、食い違いがない。 */
+export function main(args: readonly string[], environment: Environment = REAL_ENVIRONMENT): number {
+  try {
+    const options = parseOptions(args, environment.root);
+    const requirementsPath = join(options.root, 'docs', '01-requirements.md');
+    const traceabilityPath = join(options.root, 'docs', '12-traceability.md');
+    const requirements = environment.readText(requirementsPath);
+    if (requirements === undefined) {
+      throw new Error(`要件定義書（${requirementsPath}）がありません`);
+    }
+    const traceability = environment.readText(traceabilityPath);
+    if (traceability === undefined) {
+      throw new Error(`対応表（${traceabilityPath}）がありません`);
+    }
+    const result = checkDocuments({ requirements, traceability });
+    if (result.problems.length > 0) {
+      for (const problem of result.problems) {
+        environment.error(`✘ ${problem}`);
+      }
+      environment.error(`エラー：食い違いが ${String(result.problems.length)} 件あります`);
+      return 1;
+    }
+    environment.log(
+      `追跡の検査：AC ${String(result.acCount)} 件、要件の行 ${String(result.requirementCount)} 行。食い違いはありません`,
+    );
+    return 0;
+  } catch (error) {
+    environment.error(`エラー：${messageOf(error)}`);
+    return 1;
+  }
+}
+
+if (import.meta.main) {
+  process.exitCode = main(process.argv.slice(2));
+}
