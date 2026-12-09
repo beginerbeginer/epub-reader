@@ -76,6 +76,8 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | 実Electronの試験 | `pnpm build && pnpm test:e2e` |
 | すべての試験 | `pnpm test:all` |
 
+`pnpm dev:web` は Vite をそのまま起動する（設定は `vite.web.config.ts`、ポートは 5173 に固定）。`electron-vite dev --rendererOnly` は、mainとpreloadのビルドを省くだけで Electron を起動するため使わない。Playwright の `ui`・`vrt`・`engine`・`e2e` は、どれを選んでもこの開発サーバーを自分で起動する。手元では起動済みのものを使い回し、CIでは毎回起動する。
+
 ### 3.1 データフォルダ
 
 | 場面 | 場所 |

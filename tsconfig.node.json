@@ -8,6 +8,7 @@
     "electron.vite.config.ts",
     "playwright.config.ts",
     "vitest.config.ts",
+    "vite.web.config.ts",
     "src/shared",
     "src/main",
     "src/preload",
