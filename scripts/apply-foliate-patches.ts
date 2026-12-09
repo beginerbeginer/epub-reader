@@ -10,7 +10,8 @@
 //   4. 当て済みのパッチを見分ける。固定したコミットに、パッチを先頭から順に、一時的な索引（別のファイル）の上だけで
 //      当てて、各段階（パッチを k 個当てた状態）の、あるべき姿を作る。作業ツリーのうち、パッチが触るファイルの
 //      中身（git が記録する形のハッシュ）と実行権限を、各段階と比べて、一致する一番先の段階までを、当て済みとして
-//      飛ばす。どの段階とも一致しなければ、何も当てずに失敗する（パッチ以外の変更があるか、当てたあとでパッチを変えた）
+//      飛ばす。どの段階とも一致しなければ、何も当てずに失敗する（パッチ以外の変更があるか、当てたあとでパッチを変えた）。
+//      git が記録するのはファイルとリンクだけなので、フォルダは、そのパスにファイルが無いのと同じに数える
 //   5. 残りのパッチを、順に、git apply で当てる。当たらないパッチで止まる
 //
 // あえてやらないこと：
@@ -46,6 +47,7 @@ import {
   readlinkSync,
   rmSync,
   statSync,
+  type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -269,6 +271,26 @@ function simulateStages(vendor: string, patches: readonly string[]): Stage[] {
 }
 
 /**
+ * パスの状態を、リンクを辿らずに読む。何も無ければ undefined。
+ * 親が通常ファイルのとき（foo がファイルのときの foo/bar）は、ENOENT でなく ENOTDIR になる。
+ * lstatSync の throwIfNoEntry: false は ENOENT しか抑えないので、ここで両方を「何も無い」にする
+ */
+function lstatIfExists(file: string): Stats | undefined {
+  try {
+    return lstatSync(file);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/**
  * 作業ツリーにある、ファイル1つの状態。git が記録するのと同じ形にする。
  * 中身は git hash-object のハッシュ（git status と同じく、改行の変換などの設定（.gitattributes、core.autocrlf）を
  * 戻した形で数える。生のバイト列で数えると、eol=crlf の設定がある checkout 直後から、どの段階とも一致しなくなる）。
@@ -276,7 +298,7 @@ function simulateStages(vendor: string, patches: readonly string[]): Stage[] {
  */
 function worktreeSlot(vendor: string, path: string): Slot {
   const file = join(vendor, path);
-  const stat = lstatSync(file, { throwIfNoEntry: false });
+  const stat = lstatIfExists(file);
   if (stat === undefined) return undefined;
   if (stat.isSymbolicLink()) {
     // リンクの中身は、リンク先の名前の文字列。git は、その文字列を、ファイルの中身として記録する。
@@ -284,8 +306,11 @@ function worktreeSlot(vendor: string, path: string): Slot {
     const id = gitOutput(vendor, ['hash-object', '--stdin'], { input: readlinkSync(file) });
     return { mode: '120000', id: id.trim() };
   }
-  // フォルダなど。パッチはファイルとリンクしか作らないので、どの段階とも一致しない印（空の id）にする
-  if (!stat.isFile()) return { mode: '040000', id: '' };
+  // git が記録するのは、通常ファイルとリンクだけ。フォルダは、中のファイルを記録するだけで、フォルダ自身は記録しない
+  // （foo/bar を持つフォルダ foo があることは、ファイル foo があることではない）。名前付きパイプなども記録しない。
+  // これらは、そのパスにファイルが無いのと同じに数える。こうしないと、ファイルを消してフォルダを足す（またはその逆の）
+  // パッチが、何も当てていない状態でも、どの段階とも一致しなくなる。フォルダの中のファイルは、それぞれのパスで比べる
+  if (!stat.isFile()) return undefined;
   const id = gitOutput(vendor, ['hash-object', '--', path]);
   return { mode: (stat.mode & 0o100) === 0 ? '100644' : '100755', id: id.trim() };
 }

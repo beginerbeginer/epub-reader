@@ -460,6 +460,43 @@ describe('apply-foliate-patches.ts', () => {
       assert.equal(isExecutable(file), true);
     });
 
+    test('ファイルとフォルダを入れ替えるパッチが続いても、途中までの適用から続きを当て、2回目は全部飛ばす', () => {
+      const project = createProject({ foo: 'file\n' });
+      authorPatches(project, [
+        {
+          name: '0001-to-directory.patch',
+          edit: (vendor) => {
+            rmSync(join(vendor, 'foo'));
+            write(join(vendor, 'foo', 'bar'), 'bar\n');
+          },
+        },
+        {
+          name: '0002-to-file.patch',
+          edit: (vendor) => {
+            rmSync(join(vendor, 'foo'), { recursive: true });
+            write(join(vendor, 'foo'), 'file again\n');
+          },
+        },
+      ]);
+      // 1つ目だけ当てた状態（foo はフォルダ）から、続きの2つ目だけを当てる
+      git(project.vendor, 'apply', join(project.patches, '0001-to-directory.patch'));
+      assert.equal(statSync(join(project.vendor, 'foo')).isDirectory(), true);
+
+      const first = runScript([project.root]);
+      assert.equal(first.status, 0, first.stderr);
+      assert.deepEqual(skippedNames(first.stdout), ['0001-to-directory.patch']);
+      assert.deepEqual(appliedNames(first.stdout), ['0002-to-file.patch']);
+      assert.equal(readFileSync(join(project.vendor, 'foo'), 'utf8'), 'file again\n');
+
+      const second = runScript([project.root]);
+      assert.equal(second.status, 0, second.stderr);
+      assert.deepEqual(skippedNames(second.stdout), [
+        '0001-to-directory.patch',
+        '0002-to-file.patch',
+      ]);
+      assert.deepEqual(appliedNames(second.stdout), []);
+    });
+
     test('当てて、すぐ戻すだけの並び（正味の変更が無い）は、当てなくても同じなので、当て済みと見なす', () => {
       const project = createProject();
       const names = ['0001-add.patch', '0002-revert.patch'];
@@ -530,6 +567,34 @@ describe('apply-foliate-patches.ts', () => {
         },
         tamper: (vendor) => {
           write(join(vendor, 'old.js'), 'edited\n');
+        },
+      },
+      {
+        title: 'フォルダの中のファイルを消して、同じ名前のファイルを足す（フォルダ → ファイル）',
+        files: { 'foo/bar': 'bar\n' },
+        edit: (vendor) => {
+          rmSync(join(vendor, 'foo'), { recursive: true });
+          write(join(vendor, 'foo'), 'now a file\n');
+        },
+        check: (vendor) => {
+          assert.equal(readFileSync(join(vendor, 'foo'), 'utf8'), 'now a file\n');
+        },
+        tamper: (vendor) => {
+          write(join(vendor, 'foo'), 'edited\n');
+        },
+      },
+      {
+        title: 'ファイルを消して、同じ名前のフォルダの中に、ファイルを足す（ファイル → フォルダ）',
+        files: { foo: 'file\n' },
+        edit: (vendor) => {
+          rmSync(join(vendor, 'foo'));
+          write(join(vendor, 'foo', 'bar'), 'bar\n');
+        },
+        check: (vendor) => {
+          assert.equal(readFileSync(join(vendor, 'foo', 'bar'), 'utf8'), 'bar\n');
+        },
+        tamper: (vendor) => {
+          write(join(vendor, 'foo', 'bar'), 'edited\n');
         },
       },
       {
@@ -765,7 +830,7 @@ describe('apply-foliate-patches.ts', () => {
       assert.match(result.stderr, /git -C vendor\/foliate-js clean -fd/);
     });
 
-    test('ファイルのはずの場所に、同じ名前のフォルダがあれば、失敗する', () => {
+    test('パッチがファイルを足す場所に、同じ名前のフォルダがあれば、git の説明を付けて失敗する（フォルダは消さない）', () => {
       const project = createProject();
       authorPatches(project, [
         {
@@ -775,13 +840,61 @@ describe('apply-foliate-patches.ts', () => {
           },
         },
       ]);
+      // git が記録するのはファイルだけなので、フォルダは「そのパスにファイルが無い」のと同じ。
+      // 何も当てていない状態と一致するので、パッチを当てようとして、git が、場所がふさがっていると知らせる
+      mkdirSync(join(project.vendor, 'added.js'));
+      write(join(project.vendor, 'added.js', 'inside.js'), 'mine\n');
+
+      const result = runScript([project.root]);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /パッチ 0001-add\.patch が、vendor\/foliate-js に当たりません/);
+      assert.match(result.stderr, /added\.js/);
+      assert.doesNotMatch(result.stderr, /どの段階とも一致しません/);
+      assert.equal(readFileSync(join(project.vendor, 'added.js', 'inside.js'), 'utf8'), 'mine\n');
+    });
+
+    test('パッチが足したファイルを、同じ名前のフォルダに替えると、当て済みの状態と違うので、止まる', () => {
+      const project = createProject();
+      authorPatches(project, [
+        {
+          name: '0001-add.patch',
+          edit: (vendor) => {
+            write(join(vendor, 'added.js'), 'added\n');
+          },
+        },
+        { name: '0002-edit.patch', edit: appendToLine(2) },
+      ]);
       assert.equal(runScript([project.root]).status, 0);
       rmSync(join(project.vendor, 'added.js'));
       mkdirSync(join(project.vendor, 'added.js'));
 
+      // added.js は、フォルダ（ファイルが無い）なので、1つ目も当たっていない状態と同じ。ところが epub.js には、
+      // 2つ目のパッチの変更が残っている。どの段階とも一致しない
       const result = runScript([project.root]);
       assert.equal(result.status, 1);
       assert.match(result.stderr, /どの段階とも一致しません/);
+      assert.doesNotMatch(result.stdout, /適用しました/);
+    });
+
+    test('パスを読めないとき（リンクの輪）は、何も無いことにせず、そのまま失敗する', () => {
+      const project = createProject({ 'lib/a.js': 'a\n' });
+      authorPatches(project, [
+        {
+          name: '0001-edit.patch',
+          edit: (vendor) => {
+            appendFileSync(join(vendor, 'lib', 'a.js'), 'x\n');
+          },
+        },
+      ]);
+      // lib を、自分自身を指すリンクにする。lib/a.js を読むと、「無い」（ENOENT）でも「親がファイル」（ENOTDIR）でもなく、
+      // ELOOP になる。読めなかったものを、無いことにしてはいけない（無いと見て、パッチを当て直してしまう）
+      rmSync(join(project.vendor, 'lib'), { recursive: true });
+      symlinkSync('lib', join(project.vendor, 'lib'));
+
+      const result = runScript([project.root]);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /ELOOP/);
+      assert.doesNotMatch(result.stdout, /適用しました/);
     });
 
     test('案内：違うファイルは、名前の順に、1つずつ示す', () => {
