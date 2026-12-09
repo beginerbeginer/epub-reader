@@ -20,7 +20,7 @@
 | Git | Command Line Tools に含まれるもの | サブモジュールを含む取得 |
 | Node.js | 26 LTS（26.14.0、`.node-version` で固定） | 開発ツールの実行。アプリ本体はElectron同梱のNode.jsで動く |
 | バージョン管理ツール | mise、fnm、nodenv のどれか（`.node-version` を読めるもの） | Node.jsの版をそろえる |
-| pnpm | 11系（11.29.0、`package.json` の `packageManager` で固定） | パッケージ管理 |
+| pnpm | 12系（12.28.0、`package.json` の `packageManager` で固定） | パッケージ管理 |
 | Java | 21（Temurin など） | EPUBCheck の実行 |
 
 pnpmの導入方法は、Node.js 26にCorepackが同梱されているかで変わる【要確認：Node.js 25以降でCorepackの同梱をやめる方針が出ている】。同梱されていれば `corepack enable` を使い、なければ `npm install -g pnpm@<固定した版>` で入れる。
@@ -50,9 +50,9 @@ pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:main
 
 既存の取得物でサブモジュールが空のときは、`git submodule update --init --recursive` を実行する。
 
-### 2.1 ビルドスクリプトの許可（pnpm 11）
+### 2.1 ビルドスクリプトの許可（pnpm 12）
 
-pnpm 11 では、依存のインストール時に実行されるビルドスクリプトを、`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけに限る。許可していないビルドスクリプトがあると、インストールが失敗する【要確認：失敗の仕方とエラーコードは着手時の版で確認】。
+pnpm 12 では、依存のインストール時に実行されるビルドスクリプトを、`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけに限る。許可していないビルドスクリプトがあると、インストールが `ERR_PNPM_IGNORED_BUILDS` で失敗する（pnpm 12.28.0 と esbuild 0.28.0 で確認済み。許可すれば成功し、ビルドが実行される）。
 
 | パッケージ | 許可 | 理由 |
 |---|---|---|
@@ -62,7 +62,7 @@ pnpm 11 では、依存のインストール時に実行されるビルドスク
 
 Playwrightのブラウザは、インストールスクリプトではなく、§2 の手順4で明示的に入れる。
 
-`.npmrc` には、レジストリと認証の設定以外を書かない（pnpm 11 では他の設定を `pnpm-workspace.yaml` に書く）。
+`.npmrc` には、レジストリと認証の設定以外を書かない（pnpm 12 では他の設定を `pnpm-workspace.yaml` に書く）。
 
 ## 3. 日々の開発
 
@@ -163,6 +163,10 @@ macOSのジョブをどこで実行するか（GitHubの実行環境か、自分
 | CIの実行環境 | ワークフローの `runs-on` に版つきの名前を書く（`latest` を使わない） |
 
 ### 6.2 依存を上げる手順
+
+**基本の方針（利用者の決定）：** 設計書に版が書いてあっても、最新の安定版を使えるなら最新を採用し、同じプルリクエストで設計書を更新する。互換性（ほかの依存の対応範囲など）で最新にできないときだけ、理由を設計書に書いて1つ前に留める。
+
+以下は、すでに入っている依存を上げるときの手順。
 
 1. 1回に1つの依存だけを上げる。専用のブランチとプルリクエストを使う。
 2. 変更履歴（リリースノート）で、破壊的な変更を確かめる。
