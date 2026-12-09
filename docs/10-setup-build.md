@@ -149,12 +149,19 @@ pnpm test:package   # 署名とヒューズを検査
 | 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す。`main` の実行は、コミットごとに別のグループにして、互いに取り消さない（同じグループでは、待っている実行が新しい実行に置き換えられて消えるため） |
 | Linuxのジョブ | Node.jsとpnpmの版をそろえる → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main`。M0-07 で `pnpm fixtures`（Javaも用意）、M0-08 で `check:trace` を足す（まだ無いスクリプトは呼ばない。W-05） |
 | macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。Linuxのジョブの完了は待たず、並べて動かす |
-| 基準画像の更新 | 手動起動のワークフローで `test:vrt -- --update-snapshots` を実行し、生成物をプルリクエストにする（テスト計画書§5.2） |
+| 基準画像の更新 | 手動起動（`workflow_dispatch`）だけの `update-snapshots.yml`。更新したいブランチを選んで起動する。`macos-26`（`ci.yml` の macOS のジョブと同じ）で、①いまの基準画像と比べる（`pnpm test:vrt`。差分が出ても続ける）→ 差分画像（期待・実際・差分の3枚）を成果物 `snapshot-diffs` に14日間保存、②`pnpm test:vrt --update-snapshots` で更新、③`scripts/snapshots-pr.ts` が、`tests/ui/__screenshots__/` の変更だけを新しいブランチ `update-snapshots/<実行ID>-<試行>` にコミットして push し、起動したブランチ向けのプルリクエストを作る。変更が無ければ、プルリクエストを作らず正常終了する（テスト計画書§5.2）。書き込みの権限（`contents`、`pull-requests`）を持つのは、このワークフローの1つのジョブだけ。トークンを渡すのは、最後のステップだけ |
 | 成果物 | 失敗したときだけ、HTMLのレポート（`playwright-report/`）と試験の出力（`test-results/`。画像比較の期待・実際・差分の3枚を含む）を `playwright-results` として14日間保存する。HTMLのレポートはリポジトリにはコミットしない。性能の記録は、PERF のタスクで足す |
 | キャッシュ | pnpmのストア（`actions/setup-node`）、Playwrightのブラウザ（`~/Library/Caches/ms-playwright`）、Electronのバイナリ（`~/Library/Caches/electron`）。後ろの2つは `actions/cache` で、ロックファイルのハッシュをキーにする |
 | サブモジュール | チェックアウトで `submodules: recursive` |
 
 macOSのジョブをどこで実行するか（T1）は、GitHubの実行環境（案A）に決めた。理由と見直す条件は、テスト計画書§9.2。
+
+基準画像の更新のワークフローには、次の注意がある。
+
+- 更新は `pnpm test:vrt --update-snapshots` と書く。`pnpm test:vrt -- --update-snapshots` は、pnpm が `--` ごと Playwright に渡すため、フラグが効かず、基準画像が更新されないまま落ちる。
+- `--update-snapshots` の実行は、実際の画像を書くだけで、期待・差分の画像を作らない。そのため、更新の前に、いまの基準画像と比べる実行を1回入れて、差分画像を出している。
+- リポジトリの設定（Settings › Actions › General › Workflow permissions）で、「Allow GitHub Actions to create and approve pull requests」がオンである必要がある。オフだと、ブランチの push までは進み、プルリクエストの作成で失敗する（失敗の注釈で、この設定を案内する）。
+- GitHub Actions が作ったプルリクエストでは、ほかのワークフロー（CI）が自動では動かない（GitHub の仕様）。CIの結果が要るときは、プルリクエストを閉じて開き直す。機能ブランチから起動して、そのブランチ向けのプルリクエストをマージすれば、元のプルリクエストのCIが動く。
 
 ### 5.1 ワークフローの約束
 

@@ -249,11 +249,8 @@ describe('W-05 呼ぶ pnpm のスクリプトは package.json にある', () => 
     assert.deepEqual(rulesOf(text), []);
   });
 
-  test('引数つき（test:vrt -- --update-snapshots）でも、スクリプト名で判定する', () => {
-    assert.deepEqual(
-      rulesOf(replaced('pnpm typecheck', 'pnpm test:vrt -- --update-snapshots')),
-      [],
-    );
+  test('引数つき（test:vrt --update-snapshots）でも、スクリプト名で判定する', () => {
+    assert.deepEqual(rulesOf(replaced('pnpm typecheck', 'pnpm test:vrt --update-snapshots')), []);
   });
 
   test('複数行・&& でつないだ中に無いスクリプトがあると違反', () => {
@@ -430,5 +427,148 @@ describe('ci.yml の内容（docs/10 §5）', () => {
       "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
     );
     assert.equal(concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
+  });
+});
+
+// 基準画像を更新する手動ワークフロー（テスト計画書§5.2、docs/10 §5）。書き込みの権限を持つ唯一の
+// ワークフローなので、手動起動だけであること、権限、トークンの渡し方、ci.yml の macos と同じ実行環境で
+// 動くことを確かめる。手順そのものの動き（変更の検出、コミット、PR）は snapshots-pr.test.ts で確かめる
+describe('update-snapshots.yml の内容（docs/10 §5、テスト計画書§5.2）', () => {
+  type Step = Record<string, unknown>;
+  interface Job {
+    'runs-on'?: string;
+    permissions?: unknown;
+    steps: Step[];
+  }
+  const files = readdirSync(workflowDir).filter((f) => f.endsWith('.yml'));
+  const readDoc = (file: string) =>
+    parse(readFileSync(`${workflowDir}${file}`, 'utf-8')) as Record<string, unknown>;
+  const doc = readDoc('update-snapshots.yml');
+  const update = (doc.jobs as Record<string, Job>).update;
+  const steps = update?.steps ?? [];
+  const withOf = (step: Step | undefined) => (step?.with ?? {}) as Record<string, unknown>;
+  const indexOfRun = (command: string) => steps.findIndex((s) => s.run === command);
+  const indexOfUses = (name: string) =>
+    steps.findIndex((s) => typeof s.uses === 'string' && s.uses.startsWith(`${name}@`));
+  const indexOfScript = () =>
+    steps.findIndex(
+      (s) => typeof s.run === 'string' && s.run.includes('node scripts/snapshots-pr.ts'),
+    );
+
+  // 名前つきで書き込みを許している場所（最上位と各ジョブ）を集める
+  function writeGrants(file: string): string[] {
+    const grants: string[] = [];
+    const scan = (where: string, permissions: unknown) => {
+      if (permissions === 'write-all') grants.push(`${where}: write-all`);
+      if (typeof permissions !== 'object' || permissions === null) return;
+      for (const [scope, level] of Object.entries(permissions)) {
+        if (level === 'write') grants.push(`${where}: ${scope}`);
+      }
+    };
+    const parsed = readDoc(file);
+    scan('最上位', parsed.permissions);
+    for (const [name, job] of Object.entries((parsed.jobs ?? {}) as Record<string, Job>)) {
+      scan(`ジョブ ${name}`, job.permissions);
+    }
+    return grants;
+  }
+
+  test('手動起動（workflow_dispatch）だけで動く。PR や push では動かない', () => {
+    const on = doc.on;
+    assert.ok(typeof on === 'object' && on !== null, 'on が書かれていない');
+    assert.deepEqual(Object.keys(on), ['workflow_dispatch']);
+  });
+
+  // 基準画像は、この環境で作り、この環境で比べる（テスト計画書§5.1）。ラベルが違うと、作った基準画像が
+  // CI の画像比較で合わなくなる
+  test('実行環境は、ci.yml の macos ジョブと同じ（Apple Silicon の標準ランナー）', () => {
+    const ci = readDoc('ci.yml').jobs as Record<string, Job>;
+    assert.match(String(update?.['runs-on']), /^macos-\d+$/);
+    assert.equal(update?.['runs-on'], ci.macos?.['runs-on']);
+  });
+
+  test('権限は、最上位は読み取りだけ、update ジョブだけが contents と pull-requests の書き込み', () => {
+    assert.deepEqual(doc.permissions, { contents: 'read' });
+    assert.deepEqual(update?.permissions, { contents: 'write', 'pull-requests': 'write' });
+  });
+
+  test('ほかのワークフローには、書き込みの権限を付けない', () => {
+    for (const file of files.filter((f) => f !== 'update-snapshots.yml')) {
+      assert.deepEqual(writeGrants(file), [], `${file} に書き込みの権限がある`);
+    }
+    assert.deepEqual(writeGrants('update-snapshots.yml'), [
+      'ジョブ update: contents',
+      'ジョブ update: pull-requests',
+    ]);
+  });
+
+  // タグを選んで起動しても、PR の向き先にできない。ブランチを作って push したあとで落ちて、
+  // 使われないブランチが残るのを避けるため、最初に止める
+  test('ブランチ以外（タグ）から起動したら、最初のステップで失敗する', () => {
+    const [first] = steps;
+    assert.ok(first, '最初のステップが無い');
+    assert.equal(first.if, "github.ref_type != 'branch'");
+    assert.match(String(first.run), /exit 1/);
+  });
+
+  test('準備 → 今の基準画像との比較 → 差分の保存 → 更新 → PR の順に実行する', () => {
+    const order = [
+      indexOfRun('pnpm install --frozen-lockfile'),
+      indexOfRun('pnpm exec playwright install chromium'),
+      indexOfRun('pnpm test:vrt'),
+      indexOfUses('actions/upload-artifact'),
+      indexOfRun('pnpm test:vrt --update-snapshots'),
+      indexOfScript(),
+    ];
+    assert.ok(
+      order.every((i) => i >= 0),
+      `見つからない手順がある：${JSON.stringify(order)}`,
+    );
+    assert.deepEqual(
+      order,
+      [...order].sort((a, b) => a - b),
+      '順序が違う',
+    );
+  });
+
+  // pnpm は `--` をそのまま Playwright に渡す。`pnpm test:vrt -- --update-snapshots` では、
+  // --update-snapshots が効かず、基準画像が更新されないまま落ちる
+  test('更新は pnpm test:vrt --update-snapshots（-- を挟まない）', () => {
+    const wrong = steps.filter(
+      (s) => typeof s.run === 'string' && s.run.includes('-- --update-snapshots'),
+    );
+    assert.deepEqual(wrong, []);
+  });
+
+  // --update-snapshots の実行は、実際の画像を書くだけで、期待・差分の画像を作らない。3枚そろった
+  // 差分画像（テスト計画書§5.2 の3）は、更新の前の、通常の比較の実行でしか出ない
+  test('更新の前に、今の基準画像と比べる。差分が出ても止まらず、更新の実行は止まる', () => {
+    assert.equal(steps[indexOfRun('pnpm test:vrt')]?.['continue-on-error'], true);
+    assert.notEqual(
+      steps[indexOfRun('pnpm test:vrt --update-snapshots')]?.['continue-on-error'],
+      true,
+    );
+  });
+
+  test('差分画像（test-results/）は、更新で消える前に、成果物 snapshot-diffs として保存する', () => {
+    const upload = steps[indexOfUses('actions/upload-artifact')];
+    assert.equal(withOf(upload).name, 'snapshot-diffs');
+    assert.match(String(withOf(upload).path), /test-results\//);
+  });
+
+  // 書き込みのトークンを渡すのは、最後の1ステップだけ。それより前の、依存のインストール
+  // （ビルドスクリプト）やブラウザの取得には、トークンを渡さず、チェックアウトにも残さない
+  test('トークン（github.token）を受け取るのは、PR を作るステップだけ。チェックアウトは認証情報を残さない', () => {
+    const holders = steps.filter((s) => JSON.stringify(s).includes('github.token'));
+    assert.equal(holders.length, 1);
+    assert.equal(holders[0], steps[indexOfScript()]);
+    assert.equal(withOf(steps[indexOfUses('actions/checkout')])['persist-credentials'], false);
+  });
+
+  test('PR を作るステップは、gh を git の認証に設定してから、スクリプトを動かす', () => {
+    const run = String(steps[indexOfScript()]?.run);
+    const setup = run.indexOf('gh auth setup-git');
+    assert.ok(setup >= 0, 'gh auth setup-git が無い');
+    assert.ok(setup < run.indexOf('node scripts/snapshots-pr.ts'), 'スクリプトより後ろにある');
   });
 });
