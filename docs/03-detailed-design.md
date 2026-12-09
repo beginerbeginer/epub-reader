@@ -36,7 +36,7 @@ epub-reader/
 ├─ playwright.config.ts         UI試験・画像比較・エンジン契約・E2Eのプロジェクト定義
 ├─ vitest.config.ts             単体・main単体
 ├─ .github/
-│  └─ workflows/                CI（ci.yml）と基準画像の更新（update-snapshots.yml）。約束は環境構築・ビルド手順書§5.1
+│  └─ workflows/                CI（ci.yml）、基準画像の更新（update-snapshots.yml）、ラベルの検査（labels.yml）。約束は環境構築・ビルド手順書§5.1
 ├─ vendor/
 │  └─ foliate-js/               Gitサブモジュール（直接編集しない）
 ├─ patches/
@@ -89,7 +89,7 @@ epub-reader/
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、トレーサビリティ検査など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、トレーサビリティ検査など
 └─ docs/                        設計書一式
 ```
 

@@ -1,0 +1,45 @@
+# ラベルの検査（実装計画書§1.2「ラベル」、docs/10-setup-build.md §5）。PR と、PR が閉じるイシューに、
+# ラベルが貼ってあるかを scripts/check-labels.ts で見る。ワークフローが守る約束は §5.1（W-01〜W-08）で、
+# scripts/workflow-rules.test.ts が検査する。
+name: Labels
+
+on:
+  pull_request:
+    # 既定の3つ（opened、synchronize、reopened）に、説明の編集（Closes の書き換え）と、ラベルの貼り外しを足す。
+    # ラベルを貼ったら、検査が自動でやり直されて、赤が緑になる
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+# 権限は読み取りだけ（W-03）。PR とイシューを読むための権限は、下のジョブに付ける
+permissions:
+  contents: read
+
+concurrency:
+  # ラベルは続けて何個も貼るので、そのたびに実行が始まる。PR ごとに1つのグループにして、古い実行は取り消す。
+  # main への push では動かさない（見るべき PR が無い）ので、ci.yml のような場合分けは要らない
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  labels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Node.js の版は .node-version から読む（W-07）。検査のスクリプトは、TypeScript のまま Node.js が
+      # 直接動かす。pnpm install は呼ばない（依存を使わない。ここで数十秒を使う意味がない）
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      # トークンを渡すのは、検査のステップだけ。PR の番号は、式を run に埋め込まず、環境変数で渡す
+      - run: node scripts/check-labels.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
