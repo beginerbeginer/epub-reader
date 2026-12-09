@@ -1,4 +1,6 @@
 # ビルドスクリプトの実行を許可する依存。ここに無い依存のビルドスクリプトは実行しない（docs/10-setup-build.md §2.1）。
-allowBuilds:
-  electron: true
-  esbuild: true
+# 2026-12-09時点では、実行が必要なビルドスクリプトを持つ依存はない（Electron 45 はインストール時のスクリプトを持たない）。
+allowBuilds: {}
+minimumReleaseAgeExclude:
+  - electron@45.6.2
+  - vite@8.4.2
