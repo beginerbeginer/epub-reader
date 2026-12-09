@@ -65,6 +65,7 @@
 | `pnpm test:package` | 配布物の署名・ヒューズの検査（先に `pnpm package`） |
 | `pnpm test:all` | 上の試験をすべて |
 | `pnpm check:trace` | ACと試験の対応の検査 |
+| `pnpm check:version` | 版の検査（`package.json`・`CHANGELOG.md`・タグ名。`--tag <タグ名>`。`docs/09` §8.1） |
 | `pnpm make:tag <タグ名> <コミット> --title "…"` | 注釈付きのタグを作って push する（`docs/09` §3） |
 
 コミットの前に、少なくとも `pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:main` を通してください。
