@@ -2,6 +2,7 @@ import js from '@eslint/js';
 import prettier from 'eslint-config-prettier';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+import { dependencyRules } from './scripts/dependency-rules.ts';
 
 // 型情報つきの規則（待たない Promise など）を使うため、tsconfig を指定する。
 // 型情報を使わない規則だけで済ませる案もあったが、非同期の保存処理（M2）で
@@ -60,6 +61,8 @@ export default tseslint.config(
     files: ['src/main/**/*.ts', 'src/preload/**/*.ts', 'scripts/**/*.ts', 'tests/**/*.ts'],
     languageOptions: { globals: globals.node },
   },
+  // 依存の向きの規則 D-01〜D-06（詳細設計§3.1）。
+  ...dependencyRules,
   // Prettier と衝突する整形の規則を切る。最後に置く。
   prettier,
 );

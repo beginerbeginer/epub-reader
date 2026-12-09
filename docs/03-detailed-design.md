@@ -120,7 +120,15 @@ flowchart LR
 
 ### 3.2 規則の強制
 
-ESLintの依存の向きを検査する規則（`eslint-plugin-boundaries` などの採用は実装時に決める【推測】）で D-01〜D-06 を検査し、違反はCIで失敗にする。
+D-01〜D-06 は、ESLint 標準の `no-restricted-imports` と `no-restricted-globals` で検査し、違反は `pnpm lint` とCIで失敗にする（M0-03b で確定）。規則は `scripts/dependency-rules.ts`、試験は `scripts/dependency-rules.test.ts`（違反する見本と守る見本、設定への組み込みの確認）。
+
+| 項目 | 内容 |
+|---|---|
+| 採った方式 | import の指定文字列（相対パス）で層を見分ける。ゾーン（`domain`、`application`、`ui`・`state`、`adapters`、`main`、`preload`、`shared`）ごとに、禁止する指定をまとめて渡す |
+| 採らなかった方式 | `eslint-plugin-boundaries` 7.4.5。型情報なしの仮ファイルと実ファイルの両方で試したが、違反を検出できず、動きを読み切れなかった。時間を区切って標準の規則に切り替えた。再挑戦するなら、設定の書き方（`boundaries/dependencies` の方針）を公式の資料で確かめてから |
+| 表にない検査 | 図にあって表にない辺のうち、プロセスをまたぐもの（renderer→main・preload、preload→main・renderer、main→preload、shared→main・preload・renderer）を禁止にした。層の内側の辺（ui→domain など）は禁止にしていない |
+| DOM・Node.js の全域変数 | `domain`・`application`・`shared` で `window`、`document`、`process` などの使用を禁止する（D-01、D-06。application は D-02 の趣旨から） |
+| 限界 | パス別名（alias）を導入すると、指定文字列で層を見分けられなくなる。導入するときは、規則と試験を見直す。型のレベルでの強制（DOMもNode.jsも型に無い tsconfig で `shared`・`domain`・`application` を検査する）は、未実施の強化案 |
 
 ### 3.3 foliate-js の扱い
 
