@@ -999,25 +999,32 @@ test.describe('SP-00 foliate-js のAPI（固定したコミット） @spike', ()
       page,
     }, testInfo) => {
       await openBook(page, testInfo);
+      const isSettled = (event: RecordedEvent): boolean =>
+        event.name === 'relocate' && Number.isFinite(relocateFraction(event));
+      const recorded = (): Promise<RecordedEvent[]> => page.evaluate(() => window.sp.events);
+      // 待つ条件は、あとで確かめる条件と同じにする。仮の relocate を数えると、本物が1回しか届いていないのに、
+      // 待ちが終わってしまう。最初の relocate と create-overlay の順は、一定でない。create-overlay の
+      // あとにも本物の relocate が届くことは、届くまで待って確かめる
       await expect
-        .poll(async () => (await eventsNamed(page, 'relocate')).length)
-        .toBeGreaterThanOrEqual(2);
-      const events = await page.evaluate(() => window.sp.events);
+        .poll(async () => {
+          const events = await recorded();
+          const overlayAt = events.findIndex((event) => event.name === 'create-overlay');
+          return {
+            settledAtLeastTwice: events.filter(isSettled).length >= 2,
+            settledAfterOverlay: overlayAt >= 0 && events.slice(overlayAt + 1).some(isSettled),
+          };
+        })
+        .toEqual({ settledAtLeastTwice: true, settledAfterOverlay: true });
+
+      const events = await recorded();
       const names = events.map((event) => event.name);
       expect(names.filter((name) => name === 'load')).toHaveLength(1);
       expect(names.filter((name) => name === 'create-overlay')).toHaveLength(1);
-      const loadAt = names.indexOf('load');
-      const overlayAt = names.indexOf('create-overlay');
-      expect(loadAt).toBeLessThan(overlayAt);
-      // 本物の relocate（fraction が有限）は、同じ位置で続く。仮のものは、数えない
-      const isSettled = (event: RecordedEvent): boolean =>
-        event.name === 'relocate' && Number.isFinite(relocateFraction(event));
+      expect(names.indexOf('load')).toBeLessThan(names.indexOf('create-overlay'));
+      // 本物の relocate（fraction が有限）は、load のあとに、同じ位置で続く。仮のものは、数えない
       const settled = events.filter(isSettled);
-      expect(settled.length).toBeGreaterThanOrEqual(2);
       expect(new Set(settled.map((event) => (event.detail as { cfi: string }).cfi)).size).toBe(1);
-      expect(events.findIndex(isSettled)).toBeGreaterThan(loadAt);
-      // 最初の relocate と create-overlay の順は、一定でない。create-overlay のあとにも relocate が届く
-      expect(names.slice(overlayAt + 1).includes('relocate')).toBe(true);
+      expect(events.findIndex(isSettled)).toBeGreaterThan(names.indexOf('load'));
     });
 
     test('load と create-overlay の detail は { doc, index } と { index }', async ({
