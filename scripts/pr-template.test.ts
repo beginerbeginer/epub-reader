@@ -11,7 +11,7 @@ import { closingIssueNumbers } from './check-labels.ts';
 // 確かめること：
 //   1. テンプレートが、GitHub が読む場所にある
 //   2. テンプレートの欄が、設計書（docs/09 §5.1）の表と、同じ名前で、同じ順に並ぶ
-//   3. CLAUDE.md「作業の流れ」4 と、docs/09 §5 が、説明に書くと決めた項目を、すべて欄に持つ。
+//   3. CLAUDE.md「作業の流れ」4 と、docs/09 §5 と、docs/08 §9 が、説明に書くと決めた項目を、すべて欄に持つ。
 //      CLAUDE.md、実装計画§1.2 の手順6、docs/09 の §5 と §9 が、テンプレートの場所を示す
 //   4. `Closes #<イシュー番号>` の行は、番号を埋める前は、どのイシューも閉じず、埋めたあとは、
 //      ラベルの検査（scripts/check-labels.ts）が読める形になる
@@ -192,6 +192,17 @@ describe('PRのテンプレート（.github/PULL_REQUEST_TEMPLATE.md）', () => 
     const items = headItemsOfDesign(read('docs/09-release-management.md'));
     const fields = fieldsOfTemplate(read(TEMPLATE));
     assert.deepEqual(fields.slice(0, items.length), items);
+  });
+
+  test('docs/08 §9 が、PRの説明に設けると決めた節は、欄にある', () => {
+    const name = must(
+      /PRの説明に「([^」]+)」の節を設ける/.exec(read('docs/08-codex-harness.md'))?.[1],
+      'docs/08 §9 の「PRの説明に「…」の節を設ける」の文',
+    );
+    assert.ok(
+      fieldsOfTemplate(read(TEMPLATE)).includes(name),
+      `欄「${name}」が、テンプレートにありません`,
+    );
   });
 
   test('CLAUDE.md、実装計画§1.2 の手順6、リリース管理書の§5・§9 が、テンプレートの場所を示す', () => {
