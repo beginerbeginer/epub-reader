@@ -16,6 +16,7 @@
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",
     "test:scripts": "node --test \"scripts/*.test.ts\"",
+    "make:tag": "node scripts/make-tag.ts",
     "test:unit": "vitest run --project unit",
     "test:main": "vitest run --project main",
     "test:ui": "playwright test --project=ui",
