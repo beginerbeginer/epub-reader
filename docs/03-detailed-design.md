@@ -92,7 +92,7 @@ epub-reader/
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方（check-traceability.ts、discover-tests.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグの検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）など
 └─ docs/                        設計書一式
 ```
 

@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 // 描画の条件（ウインドウ 1280×800、描画倍率2。テスト計画書§5.1）が効いていることだけを確かめる。
 // アニメーション・カーソル・しきい値は playwright.config.ts の expect に定義してあり、
 // 基準画像ができたあとは、画像比較そのものが確かめる。
-test('画像比較の描画条件（1280×800、描画倍率2）が効いている', async ({ page }) => {
+test('画像比較の描画条件（1280×800、描画倍率2）が効いている @env', async ({ page }) => {
   await page.goto('/');
   const viewport = await page.evaluate(() => ({
     width: window.innerWidth,

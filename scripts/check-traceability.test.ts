@@ -16,6 +16,7 @@ import {
   REAL_ENVIRONMENT,
   STAGES,
 } from './check-traceability.ts';
+import { discoverTests, type RepositoryTests } from './discover-tests.ts';
 
 // scripts/check-traceability.ts（要件定義書と対応表の食い違いの検査。docs/05 §10）の試験。
 // 実行：node --test "scripts/*.test.ts"（pnpm test:scripts）。
@@ -1325,12 +1326,29 @@ describe('checkDocuments（要件定義書と対応表の突き合わせ）', ()
 
 const ROOT = resolve('/repo');
 
-function setup(files: Record<string, string>) {
+const NO_TESTS: RepositoryTests = { files: [], misplaced: [] };
+
+/** tests/ui/a.spec.ts に、書かれた試験（本物の見つけ方で読む）がある、試験の一覧。 */
+function uiTests(...lines: string[]): RepositoryTests {
+  const file = 'tests/ui/a.spec.ts';
+  return {
+    files: [{ file, layer: 'UI', tests: discoverTests(file, lines.join('\n')) }],
+    misplaced: [],
+  };
+}
+
+function setup(files: Record<string, string>, tests: RepositoryTests = NO_TESTS) {
   const logs: string[] = [];
   const errors: string[] = [];
+  /** 試験を探した場所（呼ばれた順）。 */
+  const searched: string[] = [];
   const environment: Environment = {
     root: ROOT,
     readText: (path) => files[path],
+    findTests: (root) => {
+      searched.push(root);
+      return tests;
+    },
     log: (message) => {
       logs.push(message);
     },
@@ -1338,7 +1356,7 @@ function setup(files: Record<string, string>) {
       errors.push(message);
     },
   };
-  return { environment, logs, errors };
+  return { environment, logs, errors, searched };
 }
 
 const requirementsPath = join(ROOT, 'docs', '01-requirements.md');
@@ -1369,8 +1387,120 @@ describe('main（コマンド）', () => {
       [traceabilityPath]: traceabilityDocument(),
     });
     assert.equal(main([], environment), 0);
-    assert.deepEqual(logs, ['追跡の検査：AC 3 件、要件の行 5 行。食い違いはありません']);
+    assert.deepEqual(logs, [
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）。食い違いはありません',
+    ]);
     assert.deepEqual(errors, []);
+  });
+
+  test('試験のファイルと試験の数を、成功の出力に添える', () => {
+    const { environment, logs, errors } = setup(
+      {
+        [requirementsPath]: requirementsDocument(),
+        [traceabilityPath]: traceabilityDocument(),
+      },
+      uiTests(
+        "describe('一覧', () => {",
+        "  test('取り込める @AC-01', () => {});",
+        "  test('開く @AC-02', () => {});",
+        '});',
+      ),
+    );
+    assert.equal(main([], environment), 0);
+    assert.deepEqual(logs, [
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 2 件）。食い違いはありません',
+    ]);
+    assert.deepEqual(errors, []);
+  });
+
+  test('試験のタグの問題は、規則の番号を付けて、文書の問題のあとに示す。件数は、合わせて数える', () => {
+    const { environment, logs, errors } = setup(
+      {
+        [requirementsPath]: requirementsDocument(),
+        [traceabilityPath]: traceabilityDocument({ acRows: GOOD_AC_ROWS.slice(0, 2) }),
+      },
+      uiTests("test('タグがない', () => {});", "test('存在しない AC @AC-99', () => {});"),
+    );
+    assert.equal(main([], environment), 1);
+    assert.deepEqual(logs, []);
+    assert.equal(errors.length, 4);
+    assert.equal(errors[0], '✘ AC-03 が、要件定義書にあるのに、対応表§4にありません');
+    assert.ok(errors[1]?.startsWith('✘ [TR-01] tests/ui/a.spec.ts:1：試験「タグがない」に、'));
+    assert.ok(
+      errors[2]?.startsWith('✘ [TR-02] tests/ui/a.spec.ts:2：試験「存在しない AC @AC-99」の'),
+    );
+    assert.equal(errors[3], 'エラー：食い違いが 3 件あります');
+  });
+
+  test('置き場所が決まっていない試験のファイルも、問題にする', () => {
+    const { environment, errors } = setup(
+      {
+        [requirementsPath]: requirementsDocument(),
+        [traceabilityPath]: traceabilityDocument(),
+      },
+      { files: [], misplaced: ['tests/unit/a.spec.ts'] },
+    );
+    assert.equal(main([], environment), 1);
+    assert.equal(errors.length, 2);
+    assert.ok(errors[0]?.startsWith('✘ [TR-05] tests/unit/a.spec.ts：'));
+    assert.equal(errors[1], 'エラー：食い違いが 1 件あります');
+  });
+
+  test('要件定義書の AC が読めないときは、「要件定義書にない AC」を見ない（表の問題だけを示す）', () => {
+    const { environment, errors } = setup(
+      {
+        [requirementsPath]: requirementsDocument([]),
+        [traceabilityPath]: traceabilityDocument(),
+      },
+      uiTests("test('存在しない AC @AC-99', () => {});"),
+    );
+    assert.equal(main([], environment), 1);
+    assert.ok(errors.length > 0);
+    assert.ok(
+      errors.every((error) => !error.includes('TR-02')),
+      errors.join('\n'),
+    );
+    assert.ok(errors.some((error) => error.includes('AC の行が1件もありません')));
+  });
+
+  test('試験は、設計書を読めたあとに、--root の場所（なければ、根）で探す', () => {
+    const base = resolve('/elsewhere');
+    const files = {
+      [join(base, 'docs', '01-requirements.md')]: requirementsDocument(),
+      [join(base, 'docs', '12-traceability.md')]: traceabilityDocument(),
+    };
+    const elsewhere = setup(files);
+    assert.equal(main(['--root', base], elsewhere.environment), 0);
+    assert.deepEqual(elsewhere.searched, [base]);
+
+    const defaultRoot = setup({
+      [requirementsPath]: requirementsDocument(),
+      [traceabilityPath]: traceabilityDocument(),
+    });
+    assert.equal(main([], defaultRoot.environment), 0);
+    assert.deepEqual(defaultRoot.searched, [ROOT]);
+  });
+
+  test('設計書のファイルがなければ、試験を探さない', () => {
+    const { environment, searched } = setup({ [traceabilityPath]: traceabilityDocument() });
+    assert.equal(main([], environment), 1);
+    assert.deepEqual(searched, []);
+  });
+
+  test('試験を探すときに投げられたものも、文字にして示す', () => {
+    const { environment, logs, errors } = setup({
+      [requirementsPath]: requirementsDocument(),
+      [traceabilityPath]: traceabilityDocument(),
+    });
+    const failing: Environment = {
+      ...environment,
+      findTests: () => {
+        throw new Error('読めない');
+      },
+    };
+    assert.equal(main([], failing), 1);
+    assert.deepEqual(logs, []);
+    assert.deepEqual(errors, ['エラー：読めない']);
   });
 
   test('食い違いがあれば、1件ずつ標準エラーに出し、件数を添えて、終了コード1', () => {
@@ -1450,6 +1580,13 @@ describe('REAL_ENVIRONMENT（本物の接点）', () => {
     );
   });
 
+  test('findTests は、本物の見つけ方：このリポジトリの試験のファイルを、層つきで返す', () => {
+    const { files } = REAL_ENVIRONMENT.findTests(REAL_ENVIRONMENT.root);
+    const launch = files.find((file) => file.file === 'tests/e2e/launch.spec.ts');
+    assert.equal(launch?.layer, 'E2E');
+    assert.ok(launch.tests.length > 0);
+  });
+
   test('log は標準出力へ、error は標準エラーへ出す', (context) => {
     const log = context.mock.method(console, 'log', () => undefined);
     const error = context.mock.method(console, 'error', () => undefined);
@@ -1481,6 +1618,13 @@ describe('コマンドとして動かす（node scripts/check-traceability.ts）
     return directory;
   }
 
+  function writeTests(directory: string, files: Record<string, string>): void {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(directory, name, '..'), { recursive: true });
+      writeFileSync(join(directory, name), text);
+    }
+  }
+
   function run(args: string[]) {
     const result = spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8' });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -1490,9 +1634,47 @@ describe('コマンドとして動かす（node scripts/check-traceability.ts）
     const directory = writeDocs('good', requirementsDocument(), traceabilityDocument());
     assert.deepEqual(run(['--root', directory]), {
       status: 0,
-      stdout: '追跡の検査：AC 3 件、要件の行 5 行。食い違いはありません\n',
+      stdout:
+        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）。食い違いはありません\n',
       stderr: '',
     });
+  });
+
+  test('試験のタグも合っていれば、試験の数を添えて、終了コード 0', () => {
+    const directory = writeDocs('tagged', requirementsDocument(), traceabilityDocument());
+    writeTests(directory, {
+      'tests/ui/a.spec.ts': "test('取り込める @AC-01', () => {});\n",
+      'tests/engine/a.spec.ts': "test('足場 @env', () => {});\n",
+      'tests/unit/a.test.ts': "it('タグがなくてよい', () => {});\n",
+    });
+    assert.deepEqual(run(['--root', directory]), {
+      status: 0,
+      stdout:
+        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 3 件（試験 3 件）。食い違いはありません\n',
+      stderr: '',
+    });
+  });
+
+  test('タグのない試験があれば、場所と規則の番号を示して、終了コード 1', () => {
+    const directory = writeDocs('untagged', requirementsDocument(), traceabilityDocument());
+    writeTests(directory, {
+      'tests/ui/a.spec.ts': "test('取り込める @AC-01', () => {});\ntest('タグがない', () => {});\n",
+    });
+    const result = run(['--root', directory]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    const lines = result.stderr.trimEnd().split('\n');
+    assert.equal(lines.length, 2, result.stderr);
+    assert.ok(lines[0]?.startsWith('✘ [TR-01] tests/ui/a.spec.ts:2：試験「タグがない」に、'));
+    assert.equal(lines[1], 'エラー：食い違いが 1 件あります');
+  });
+
+  test('置き場所が決まっていない試験のファイルがあれば、終了コード 1', () => {
+    const directory = writeDocs('misplaced', requirementsDocument(), traceabilityDocument());
+    writeTests(directory, { 'tests/unit/a.spec.ts': "test('動かない', () => {});\n" });
+    const result = run(['--root', directory]);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.startsWith('✘ [TR-05] tests/unit/a.spec.ts：'), result.stderr);
   });
 
   test('食い違いがあれば、終了コード 1', () => {
@@ -1528,6 +1710,9 @@ describe('コマンドとして動かす（node scripts/check-traceability.ts）
   test('このリポジトリの設計書が、検査に通る（引数なし。pnpm check:trace と同じ）', () => {
     const result = run([]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^追跡の検査：AC \d+ 件、要件の行 \d+ 行。食い違いはありません\n$/);
+    assert.match(
+      result.stdout,
+      /^追跡の検査：AC \d+ 件、要件の行 \d+ 行、試験のファイル \d+ 件（試験 \d+ 件）。食い違いはありません\n$/,
+    );
   });
 });
