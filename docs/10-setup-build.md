@@ -69,6 +69,7 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | Electronで起動 | `pnpm dev` |
 | ビルド（`out/`） | `pnpm build` |
 | rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
+| foliate-js のパッチを `vendor/foliate-js` に当てる | `pnpm patches:apply`（`pnpm dev`・`pnpm dev:web`・`pnpm build` の前に、自動で動く。詳細設計§3.3） |
 | 型検査・lint | `pnpm typecheck`、`pnpm lint`（ESLint と Prettier の検査。警告も0件）、整形は `pnpm format` |
 | 開発用スクリプトの試験 | `pnpm test:scripts`（`node --test "scripts/*.test.ts"`） |
 | 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
@@ -76,7 +77,7 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | 実Electronの試験 | `pnpm build && pnpm test:e2e` |
 | すべての試験 | `pnpm test:all` |
 
-`pnpm dev:web` は Vite をそのまま起動する（設定は `vite.web.config.ts`、ポートは 5173 に固定）。`electron-vite dev --rendererOnly` は、mainとpreloadのビルドを省くだけで Electron を起動するため使わない。Playwright の `ui`・`vrt`・`engine`・`e2e` は、どれを選んでもこの開発サーバーを自分で起動する。手元では起動済みのものを使い回し、CIでは毎回起動する。
+`pnpm dev:web` は、パッチを当てたあと、Vite をそのまま起動する（設定は `vite.web.config.ts`、ポートは 5173 に固定）。`pnpm dev:web --bypass-lock` のように足した引数は、`&&` のあとの Vite に渡る。`electron-vite dev --rendererOnly` は、mainとpreloadのビルドを省くだけで Electron を起動するため使わない。Playwright の `ui`・`vrt`・`engine`・`e2e` は、どれを選んでもこの開発サーバーを自分で起動する。手元では起動済みのものを使い回し、CIでは毎回起動する。
 
 ### 3.1 データフォルダ
 
@@ -212,18 +213,22 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 
 ### 6.3 foliate-js を更新する手順
 
-1. `vendor/foliate-js` で上流の新しいコミットを取得し、サブモジュールの指すコミットを変える。
-2. `patches/foliate-js/` のパッチがすべて当たるか確かめる。
-3. エンジン契約試験（CFIの往復、注釈の位置、検索の範囲、縦書きの配置、スクリプトの遮断）と画像比較を全件通す。
-4. `docs/spikes/SP-00.md` のAPIの一覧に変化がないか確かめ、変化があれば更新する。
-5. 新しいSHAを、プルリクエストの説明、基本設計§3.3.1、`docs/spikes/SP-00.md`（foliate-js の行と「固定したコミット」の節）に記録する。3つとサブモジュールの指すコミットの一致は、`pnpm test:scripts` が確かめる。
+1. パッチを当てた状態のサブモジュールは、変更が残っていて、別のコミットへ動かせない。先に、当てたパッチを捨てる。`git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）。`vendor/foliate-js` には、パッチ以外の変更があってはならない（`CLAUDE.md` の規則5）。
+2. `vendor/foliate-js` で上流の新しいコミットを取得し、サブモジュールの指すコミットを変える。
+3. `pnpm patches:apply` で、`patches/foliate-js/` のパッチがすべて当たるか確かめる。当たらないパッチは、名前を示して失敗する。作り直す（詳細設計§3.3）。
+4. エンジン契約試験（CFIの往復、注釈の位置、検索の範囲、縦書きの配置、スクリプトの遮断）と画像比較を全件通す。
+5. `docs/spikes/SP-00.md` のAPIの一覧に変化がないか確かめ、変化があれば更新する。
+6. 新しいSHAを、プルリクエストの説明、基本設計§3.3.1、`docs/spikes/SP-00.md`（foliate-js の行と「固定したコミット」の節）に記録する。3つとサブモジュールの指すコミットの一致は、`pnpm test:scripts` が確かめる。
 
 ## 7. 困ったとき
 
 | 症状 | 原因と対処 |
 |---|---|
 | `pnpm install` がビルドスクリプトの未許可で失敗する | `pnpm-workspace.yaml` の `allowBuilds` に追加するか拒否するかを決める。理由を書いて追加する |
-| `vendor/foliate-js` が空 | `git submodule update --init --recursive` |
+| `vendor/foliate-js` が空 | `git submodule update --init --recursive`（パッチがあるときは、`pnpm dev`・`pnpm build` もこれを案内して止まる） |
+| `pnpm dev`・`pnpm build` が「パッチ … が、vendor/foliate-js に当たりません」で止まる | foliate-js のコミットを上げたか、パッチを変えたか確かめる。名前を示されたパッチを作り直す（§6.3）。手前のパッチは当て済みなので、直して動かし直せば、続きから進む |
+| `pnpm dev`・`pnpm build` が「vendor/foliate-js の状態が、…どの段階とも一致しません」で止まる | `vendor/foliate-js` に、パッチ以外の変更が残っているか、当てたあとでパッチを変えたか、手前のパッチが当たっていないのにあとのパッチだけが当たっている。示されたファイルを `git -C vendor/foliate-js diff` で確かめ、捨ててよければ `git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）で捨てて、動かし直す。何も当てずに止まるので、手の変更は消えていない |
+| `pnpm dev`・`pnpm build` が「パッチに不備があります」で止まる | 示された名前と記録（`理由:`、`試験:`）を直す。書き方は詳細設計§3.3。何も当てていないので、直して動かし直す |
 | Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。`out/main/index.js` を起動する |
 | 画像比較が手元では通り、CIで落ちる（またはその逆） | 基準画像はCIの環境で作る決まり（テスト計画書§5.2）。手元で作った基準画像をコミットしていないか確かめる |
 | CIでだけ `scripts/lint.test.ts` の「待たない Promise」の試験が落ちる | typescript-eslint は `CI=true` のとき、型情報を最初の内容のまま使い回す。試験の冒頭で `TSESTREE_SINGLE_RUN=false` にしてあるか確かめる。手元の再現は `CI=true pnpm test:scripts` |

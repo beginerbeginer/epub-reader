@@ -47,6 +47,7 @@
 | `pnpm install` | 依存の導入（`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけビルドスクリプトを実行） |
 | `pnpm dev` | 開発用に起動（Electron） |
 | `pnpm dev:web` | rendererだけをVite開発サーバーで起動（メモリ保存） |
+| `pnpm patches:apply` | foliate-js のパッチを `vendor/foliate-js` に当てる（`dev`・`dev:web`・`build` の前に自動で動く） |
 | `pnpm build` | パッケージ前のビルド（`out/`） |
 | `pnpm package` | `.app` を作る（アドホック署名、ヒューズ設定） |
 | `pnpm typecheck` | 型検査 |
