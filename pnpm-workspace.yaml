@@ -4,3 +4,4 @@ allowBuilds: {}
 minimumReleaseAgeExclude:
   - electron@45.6.2
   - vite@8.4.2
+  - eslint-config-prettier@10.2.0

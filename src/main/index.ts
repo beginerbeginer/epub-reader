@@ -15,7 +15,7 @@ function createWindow(): void {
     },
   });
 
-  const devServerUrl = process.env['ELECTRON_RENDERER_URL'];
+  const devServerUrl = process.env.ELECTRON_RENDERER_URL;
   if (devServerUrl !== undefined) {
     void window.loadURL(devServerUrl);
   } else {

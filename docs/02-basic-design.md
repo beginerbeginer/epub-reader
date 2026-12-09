@@ -97,6 +97,7 @@ SP-01〜05のいずれかで必須条件を満たさなければ権限を緩め�
 | Node.js（開発ツール用） | 26 LTS（M0-01で固定：26.14.0） | `.node-version` で固定する。Electron内のNode.jsとは別物で、mainのコードはElectron同梱版で動くことを前提にする |
 | pnpm | 12系（M0-01で固定：12.28.0。`allowBuilds` が12系でも効くことを確認済み） | `package.json` の `packageManager` で固定する。ビルドスクリプトの許可は `pnpm-workspace.yaml` の `allowBuilds` に書く [R29] |
 | TypeScript | 6.0系（M0-01で固定：6.0.3） | 完全固定。最新は7系だが、typescript-eslint（8.75）の対応範囲が6.1未満のため6系に留める。7系への更新は、lintの対応が出てから1つのプルリクエストで評価する |
+| ESLint / typescript-eslint / Prettier | 10.16.0 / 8.75.0 / 3.10.2（M0-03aで固定。@eslint/js 10.0.1、eslint-config-prettier 10.2.0、globals 17.15.0） | 完全固定。型情報つきの `strictTypeChecked`＋`stylisticTypeChecked` を使う（非同期の保存処理で待ち忘れを見逃さないため） |
 | electron-vite / Vite | 6.0系 / 8系（M0-02で固定：electron-vite 6.0.0、Vite 8.4.2、@vitejs/plugin-react 6.3.1。ビルドと実Electronの起動を確認済み） | 完全固定 |
 | React | 19系（M0-02で固定：19.3.1） | 完全固定 |
 | @types/node | 24系（M0-02で固定：24.19.4） | 完全固定。最新は26系だが、mainのコードはElectron同梱の Node.js 24 で動くため、型は24系にそろえる（24に無いAPIを使うと型検査で落ちるようにする） |
@@ -134,6 +135,7 @@ SP-07の自動起動が不成立なら同じ製品設定を起動できる別の
 | UI試験 | renderer（メモリ保存のアダプタ） | Playwright（Vite開発サーバー上のChromium） | 画面の状態、キー操作、フォーカス、画像比較、コントラスト |
 | エンジン契約 | foliate-jsアダプタ（固定コミット） | Playwright（Chromium） | CFIの往復、注釈の描画位置、検索範囲の強調、縦書きの配置 |
 | 実Electron E2E | パッケージ前のビルド（`electron-vite build` の出力） | Playwright `_electron` | 取り込み→閲覧→注釈→終了→再開→復元、強制終了からの復旧、通信・権限の遮断 |
+| 開発用スクリプト・lint設定 | `scripts/`、`eslint.config.js` | Node.js 組み込みの `node --test`（`scripts/*.test.ts`） | lint・整形の検査が、違反する見本で失敗すること。版の検査、追跡の検査（M0-08、M0-10）。Vitestより前（M0-03）から使うため、追加の依存を持たない |
 | 配布物の検査 | パッケージ済みの `.app` | `codesign --verify`、`@electron/fuses read` | 署名と、ヒューズ設定が期待値どおりか |
 
 実Electron E2Eをパッケージ前のビルドに対して行う理由：本番用のヒューズ（Node.jsのデバッグ用引数を無効にする設定）を入れると、Playwrightから起動できないと公式に記載されている [R23]。パッケージ前のビルドでも、CSP・プロトコル・IPC・保存の実装は製品と同じコードを使う。ヒューズ以外の違いが出ないよう、本番用の設定はビルド時の定数で切り替え、試験用の切り替え（データフォルダの指定など）は本番ビルドでは無効にする。

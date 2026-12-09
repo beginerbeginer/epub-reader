@@ -1,0 +1,13 @@
+# 生成物・依存
+node_modules/
+out/
+dist/
+test-results/
+playwright-report/
+coverage/
+tests/fixtures/generated/
+vendor/
+pnpm-lock.yaml
+
+# Markdown は Prettier で整形しない（設計書・指示書の表や図を崩さないため）
+*.md
