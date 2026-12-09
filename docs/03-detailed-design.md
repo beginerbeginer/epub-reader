@@ -966,7 +966,7 @@ interface ExportService {
 | 本文の目印 | 合成EPUBの段落には `id="p-<章>-<段落>"` を付け、試験は「画面内にあるか」を `getBoundingClientRect` で判定する |
 | 時刻 | `Ports.clock` を差し替えて固定する |
 | 乱数 | `Ports.newId` を差し替えて固定する |
-| データフォルダ | 実Electronの試験は、試験用ビルド（§7.1）を、`READER_TEST_USER_DATA` に一時フォルダを指定して起動する。起動の補助（`tests/e2e/support/reader-app.ts`）が、起動のたびに新しい一時フォルダを作り、終了のあとで消す。指定がないと、試験用ビルドは起動しない |
+| データフォルダ | 実Electronの試験は、試験用ビルド（§7.1）を、`READER_TEST_USER_DATA` に一時フォルダを指定して起動する。起動の補助（`tests/e2e/support/reader-app.ts`）が、起動のたびに新しい一時フォルダを作り、終了のあとで消す（起動に失敗したときは、その場で消す）。指定がないと、試験用ビルドは起動しない |
 | ダイアログ | 実Electronの試験では、main の `dialog.showOpenDialog`・`showSaveDialog` を Playwright の `electronApp.evaluate` で置き換え、選択・取消の結果だけを返す。起動の補助が、起動の直後に置き換える（置き換え忘れて、本物のダイアログが開き、試験が止まるのを防ぐ）。結果を積まずに呼ばれたら、本物を開かず、例外にする。呼ばれたときの引数も記録する |
 | 外部ブラウザ | 実Electronの試験では `shell.openExternal` を、起動の補助が置き換え、呼ばれたURLと回数を記録する。本物のブラウザは開かない |
 | 置き換えが届く書き方 | main のコードは、`dialog.showOpenDialog(…)`・`shell.openExternal(…)` のように、呼ぶ時点で `dialog`・`shell` の持ち物を引く。`const { showOpenDialog } = dialog` のように、取り出して持つと、置き換えが届かない |

@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { release, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -437,6 +437,53 @@ test.describe('SP-07a 実Electronの自動起動 @spike', () => {
           else process.env[name] = value;
         }
       }
+    });
+  });
+
+  test.describe('補助：起動に失敗したとき（launchReaderApp）', () => {
+    // 試験用ビルドに起動を断らせるため、データフォルダの指定を空にする（終了コード 64）。
+    // Playwright が投げる例外には、アプリの標準エラー出力が入る。断った理由（環境変数の名前）が入っていれば、
+    // 補助が、起動の失敗を、ほかの例外に取り替えていない。
+    const REFUSED = { environment: { [TEST_USER_DATA_ENV]: '' } };
+
+    /** 一時フォルダの置き場所（TMPDIR）を、この試験だけの空のフォルダに向けて、何が残るかを数えられるようにする。 */
+    async function withPrivateTemporaryRoot(body: (root: string) => Promise<void>): Promise<void> {
+      const root = await mkdtemp(join(tmpdir(), 'reader-e2e-root-'));
+      const before = process.env.TMPDIR;
+      process.env.TMPDIR = root;
+      try {
+        await body(root);
+      } finally {
+        if (before === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = before;
+        await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    }
+
+    test('起動に失敗しても、作りかけの一時フォルダを残さない', async ({ launchReaderApp }) => {
+      await withPrivateTemporaryRoot(async (root) => {
+        await expect(launchReaderApp(REFUSED)).rejects.toThrow(TEST_USER_DATA_ENV);
+
+        expect(await readdir(root)).toEqual([]);
+      });
+    });
+
+    test('起動に失敗しても、呼ぶ側が渡したデータフォルダは消さない', async ({
+      launchReaderApp,
+    }) => {
+      await withPrivateTemporaryRoot(async (root) => {
+        const mine = join(root, 'mine');
+        await mkdir(mine);
+        await writeFile(join(mine, 'marker.txt'), 'x');
+
+        await expect(launchReaderApp({ ...REFUSED, userDataDir: mine })).rejects.toThrow(
+          TEST_USER_DATA_ENV,
+        );
+
+        // 呼ぶ側のフォルダも、中の印も残り、補助が、ほかに一時フォルダを作ってもいない
+        expect(await readFile(join(mine, 'marker.txt'), 'utf8')).toBe('x');
+        expect(await readdir(root)).toEqual(['mine']);
+      });
     });
   });
 });

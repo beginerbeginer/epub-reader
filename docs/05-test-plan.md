@@ -42,9 +42,9 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 
 実Electronの試験（E2E。性能の PERF も同じ）は、本番とは別の試験用ビルド（`pnpm build:e2e`。出力は `out-e2e/`）を起動する。本番のビルド（`pnpm build`、`out/`）には、試験用の仕掛けが入らない。仕組みは詳細設計§7.1、置き換えの決まりは詳細設計§15。
 
-- 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。
+- 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。⑤呼ぶ側が `environment` で渡した環境変数を、アプリの環境に足す（補助が決めた値より、あとに足すので、上書きできる。試験用ビルドに起動を断らせる試験や、のちの、試験用の仕掛けを動かす環境変数に使う）。
 - 試験用ビルドが無いとき（`out-e2e/main/index.js` が無い）は、補助が「先に `pnpm build:e2e` を動かす」と示して、落ちる。
-- 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。
+- 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。起動に失敗したとき（`_electron.launch` が例外を投げたとき）は、補助が作った一時フォルダを、その場で消し、元の例外をそのまま投げ直す（Playwright は、起動に失敗すると、プロセスを止めてから例外を投げるので、消したあとにアプリが書き込むことはない）。呼ぶ側が `userDataDir` で渡したフォルダは、呼ぶ側のものなので、消さない。
 - 技術スパイク SP-07a が、この仕組みの成立を確かめる（`tests/e2e/sp07a-electron-automation.spec.ts`。記録は `docs/spikes/SP-07a.md`）。
 
 ## 3. 試験データ

@@ -92,6 +92,12 @@ export interface LaunchOptions {
    * 前の起動の `userDataDir` を渡す。渡したフォルダは、補助が消さない（作った側が消す）。
    */
   readonly userDataDir?: string;
+  /**
+   * 起動するアプリに足す環境変数。補助が決める `READER_TEST_USER_DATA` より、あとに足すので、上書きできる。
+   * 使い道：試験用ビルドに起動を断らせる（`READER_TEST_USER_DATA` を空にする）、のちの、クラッシュの試験が、
+   * 仕掛けの環境変数（`READER_TEST_CRASH_AT` など）を渡す。
+   */
+  readonly environment?: Readonly<Record<string, string>>;
 }
 
 /** main の globalThis に置く、置き換えの状態。evaluate の関数の中だけで使う（型は、コンパイルのときだけ）。 */
@@ -206,17 +212,19 @@ function describeReaderApp(app: ElectronApplication, window: Page, userDataDir: 
 }
 
 /**
- * 起動したアプリと、そのために作った一時フォルダ（後始末のために覚えておく）。
+ * 起動したアプリ（後始末のために覚えておく）。
  * `child` は、起動の直後に取っておく。アプリを閉じたあとの `app.process()` は、Playwright が例外にする。
  */
 interface Launched {
   readonly app: ElectronApplication;
   readonly child: ChildProcess;
-  readonly createdDirectory: string | undefined;
 }
 
 /** アプリを閉じたあと、プロセスが終わるのを待つ最長の時間。Playwright の close が返った直後は、まだ終了を受け取っていないことがある。 */
 const EXIT_GRACE_MS = 5_000;
+
+/** 一時フォルダを消すときの設定。Node の rm は、フォルダがまだ使われているとき（EBUSY・ENOTEMPTY・EPERM など）、指定した回数だけ、やり直す。 */
+const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 
 async function waitForExit(child: ChildProcess): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return true;
@@ -238,6 +246,9 @@ export const test = base.extend<{
   // eslint-disable-next-line no-empty-pattern -- Playwright は、フィクスチャの第1引数が、分割代入であることを求める
   launchReaderApp: async ({}, use) => {
     const launched: Launched[] = [];
+    // 補助が作った一時フォルダ。`launched` には、起動できたアプリしか入らないので、別に覚える。
+    // 起動に失敗したときも、作ったフォルダを、後始末の対象から落とさない。
+    const createdDirectories: string[] = [];
 
     await use(async (options = {}) => {
       if (!existsSync(TEST_BUILD_ENTRY)) {
@@ -249,16 +260,30 @@ export const test = base.extend<{
       let createdDirectory: string | undefined;
       if (userDataDir === undefined) {
         createdDirectory = await mkdtemp(join(tmpdir(), 'reader-e2e-'));
+        createdDirectories.push(createdDirectory);
         userDataDir = createdDirectory;
       }
-      const app = await electron.launch({
-        args: [...PLATFORM_ARGS, TEST_BUILD_ENTRY],
-        env: { ...baseEnvironment(), [TEST_USER_DATA_ENV]: userDataDir },
-        // macOS の CI で、Electron の初回の起動は、数秒かかることがある
-        timeout: 60_000,
-      });
+      let app: ElectronApplication;
+      try {
+        app = await electron.launch({
+          args: [...PLATFORM_ARGS, TEST_BUILD_ENTRY],
+          env: { ...baseEnvironment(), [TEST_USER_DATA_ENV]: userDataDir, ...options.environment },
+          // macOS の CI で、Electron の初回の起動は、数秒かかることがある
+          timeout: 60_000,
+        });
+      } catch (error) {
+        // 起動できなかったときは、その場でフォルダを消す。Playwright は、起動に失敗すると、プロセスを止めてから
+        // 例外を投げるので、消したあとに、アプリが書き込むことはない。
+        // 消すのは、補助が作ったフォルダだけ。`userDataDir` を呼ぶ側が渡したときは、呼ぶ側のものなので、触らない。
+        // ここで消せなくても、元の起動の失敗を、後始末の失敗で隠さない。残ったフォルダは、試験の終わりの後始末が、
+        // もう一度消そうとして、それでも残れば、試験を失敗にする。
+        if (createdDirectory !== undefined) {
+          await rm(createdDirectory, REMOVE_OPTIONS).catch(() => undefined);
+        }
+        throw error;
+      }
       // 起動できたら、すぐに覚える。最初のウインドウを待つ間に失敗しても、あとで閉じられるように
-      launched.push({ app, child: app.process(), createdDirectory });
+      launched.push({ app, child: app.process() });
       const reader = describeReaderApp(app, await app.firstWindow(), userDataDir);
       // 置き換えの前に、画面の読み込みを待つ必要はない。起動から置き換えまでの間にダイアログが開くことは、
       // いまの設計にない（ダイアログは、画面の操作から開く）
@@ -278,11 +303,9 @@ export const test = base.extend<{
         problems.push(`起動したアプリ（pid ${String(child.pid)}）が、終了していない`);
       }
     }
-    for (const { createdDirectory } of launched) {
-      if (createdDirectory === undefined) continue;
-      await rm(createdDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-      if (existsSync(createdDirectory))
-        problems.push(`一時フォルダが、消えていない：${createdDirectory}`);
+    for (const directory of createdDirectories) {
+      await rm(directory, REMOVE_OPTIONS);
+      if (existsSync(directory)) problems.push(`一時フォルダが、消えていない：${directory}`);
     }
     if (problems.length > 0) {
       throw new Error(`試験の後始末が終わらなかった：\n${problems.join('\n')}`);
