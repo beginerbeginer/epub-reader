@@ -1,11 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { checkTestTags } from './check-test-tags.ts';
+import { discoverRepositoryTests, type RepositoryTests } from './discover-tests.ts';
 import { type Layer, LAYERS, type Stage, STAGES } from './traceability-vocabulary.ts';
 
-// 要件定義書と、要件・設計・テストの対応表（docs/12-traceability.md）の、食い違いの検査（docs/05 §10）。
+// 要件定義書と、要件・設計・テストの対応表（docs/12-traceability.md）の、食い違いの検査と、試験のタグの検査（docs/05 §10）。
 // 使い方：node scripts/check-traceability.ts [--root <リポジトリの根>]（pnpm check:trace。CI の Linux ジョブ）
 // 試験は scripts/check-traceability.test.ts。
+// 試験のタグの規則（TR-01 など）は scripts/check-test-tags.ts にある。ここでは、文書から読んだ AC の番号と、試験の一覧
+// （discover-tests.ts）を、つなぐだけにした。
 //
 // 読む表は、次の3つだけ。
 // - 要件定義書§10（受け入れ基準）の、AC の一覧
@@ -506,6 +510,8 @@ export interface Environment {
   readonly root: string;
   /** ファイルの中身。なければ undefined。 */
   readonly readText: (path: string) => string | undefined;
+  /** リポジトリの根の、試験のファイルと宣言。本物は、ファイルを歩いて読む。 */
+  readonly findTests: (root: string) => RepositoryTests;
   readonly log: (message: string) => void;
   readonly error: (message: string) => void;
 }
@@ -513,6 +519,7 @@ export interface Environment {
 export const REAL_ENVIRONMENT: Environment = {
   root: resolve(import.meta.dirname, '..'),
   readText: (path) => (existsSync(path) ? readFileSync(path, 'utf8') : undefined),
+  findTests: discoverRepositoryTests,
   log: (message) => {
     console.log(message);
   },
@@ -557,15 +564,24 @@ export function main(args: readonly string[], environment: Environment = REAL_EN
       throw new Error(`対応表（${traceabilityPath}）がありません`);
     }
     const result = checkDocuments({ requirements, traceability });
-    if (result.problems.length > 0) {
-      for (const problem of result.problems) {
+    // AC の番号は、checkDocuments の中でも読む。その結果の形を変えないために、ここで、もう一度読む
+    const tags = checkTestTags({
+      ...environment.findTests(options.root),
+      knownAcs: parseRequirements(requirements).ids,
+    });
+    const problems = [
+      ...result.problems,
+      ...tags.problems.map(({ rule, message }) => `[${rule}] ${message}`),
+    ];
+    if (problems.length > 0) {
+      for (const problem of problems) {
         environment.error(`✘ ${problem}`);
       }
-      environment.error(`エラー：食い違いが ${String(result.problems.length)} 件あります`);
+      environment.error(`エラー：食い違いが ${String(problems.length)} 件あります`);
       return 1;
     }
     environment.log(
-      `追跡の検査：AC ${String(result.acCount)} 件、要件の行 ${String(result.requirementCount)} 行。食い違いはありません`,
+      `追跡の検査：AC ${String(result.acCount)} 件、要件の行 ${String(result.requirementCount)} 行、試験のファイル ${String(tags.fileCount)} 件（試験 ${String(tags.testCount)} 件）。食い違いはありません`,
     );
     return 0;
   } catch (error) {
