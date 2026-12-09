@@ -256,7 +256,9 @@ function run(args: readonly string[]): number {
   }
 
   try {
-    git(['push', 'origin', ref]);
+    // 利用者の設定が push.followTags でも、作ったタグだけを押す。設定に任せると、手元に書きかけの
+    // v* のタグがあるとき、版の検査を通さずに公開してしまう。--tags や --all のような、まとめて押す指定もしない
+    git(['push', '--no-follow-tags', 'origin', ref]);
   } catch (error) {
     // 手元だけに残すと、次の実行が「手元にすでにある」で止まる。push できなかったタグは、取り消す
     tryGit(['tag', '-d', name]);

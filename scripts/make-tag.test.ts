@@ -283,6 +283,21 @@ describe('コマンドとして動かす（本物の git。origin は手元の�
       assert.equal(git(sandbox.remote, 'rev-parse', 'm0-01-done^{commit}').trim(), sandbox.first);
     });
 
+    // push.followTags=true だと、git push は、押すコミットから辿れる注釈つきタグを、頼んでいなくても一緒に押す。
+    // 手元に書きかけの v* のタグがあると、版の検査（package.json との一致）を通さずに公開されてしまう
+    test('利用者の設定が push.followTags でも、作ったタグのほかは push しない', () => {
+      const sandbox = createSandbox();
+      git(sandbox.work, 'config', 'push.followTags', 'true');
+      git(sandbox.work, 'tag', '-a', 'v99.0.0', '-m', '書きかけ', sandbox.first);
+
+      const result = run(sandbox, 'm0-01-done', sandbox.first, '--title', '骨組み');
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+
+      assert.deepEqual(remoteTags(sandbox), ['m0-01-done']);
+      // 手元の書きかけのタグには、触らない
+      assert.deepEqual(localTags(sandbox).sort(), ['m0-01-done', 'v99.0.0']);
+    });
+
     test('メッセージに、見出し・段階・対象のコミットを書く', () => {
       const sandbox = createSandbox();
       assert.equal(run(sandbox, 'm0-01-done', sandbox.first, '--title', '骨組み').status, 0);
