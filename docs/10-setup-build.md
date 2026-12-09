@@ -217,6 +217,7 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 | `vendor/foliate-js` が空 | `git submodule update --init --recursive` |
 | Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。`out/main/index.js` を起動する |
 | 画像比較が手元では通り、CIで落ちる（またはその逆） | 基準画像はCIの環境で作る決まり（テスト計画書§5.2）。手元で作った基準画像をコミットしていないか確かめる |
+| CIでだけ `scripts/lint.test.ts` の「待たない Promise」の試験が落ちる | typescript-eslint は `CI=true` のとき、型情報を最初の内容のまま使い回す。試験の冒頭で `TSESTREE_SINGLE_RUN=false` にしてあるか確かめる。手元の再現は `CI=true pnpm test:scripts` |
 | `.app` が起動しない | `codesign --verify --deep --strict <アプリ>.app` で署名を確かめる。ヒューズを書き換えた後に署名し直しているか確かめる |
 | 開発中に製品のデータが変わった | `pnpm dev` が製品と同じデータフォルダを使っていないか確かめる（§3.1） |
 | 起動時に「新しい版のアプリで作られています」と出る | 古い版のアプリで新しいデータを開いた。データは変更されていない。新しい版のアプリを使う |
