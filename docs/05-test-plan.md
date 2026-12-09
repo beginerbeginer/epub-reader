@@ -71,6 +71,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - 期待値（段落ID、段落の原文、同語の出現順、期待する原文範囲、目次）は、EPUBと同じフォルダに `<ID>.expected.json` として書き出す（F-03 なら `F-03.expected.json`）。試験はこのJSONを正解として使う。位置（`start`・`end`）は、その段落の本文テキスト（`textContent`）の中の、UTF-16 の符号単位での位置で、`end` は含まない。詳細設計§10の検索結果の位置と同じ単位である。JSONの中身は§3.4。
 - 生成は決定的にする（同じ入力から同じバイト列）。時刻・乱数・実行する場所の設定（タイムゾーンなど）に左右されない。
 - 生成の入り口は `tests/fixtures/build/main.ts`（`node tests/fixtures/build/main.ts [--out <フォルダ>]`）。出力先の既定は `tests/fixtures/generated/`。本ごとに `<ID>.epub` と `<ID>.expected.json` を書き、書いた本の一覧を `manifest.json`（`{ "fixtures": [{ "id", "epub", "expected" }], "controls": [{ "id", "epub", "defect", "expectedErrorId" }] }`。ファイル名は出力先からの相対。`controls` は、次の「壊した本」）に書く。ほかの試験や検査は、フォルダの中身をあさらずに、この一覧を読む。出力先のフォルダにあるほかのファイルは、消さない。
+- Playwright の試験（`pnpm test:ui`・`test:vrt`・`test:engine`・`test:e2e`）の前にも作る：`playwright.config.ts` の `globalSetup`（`tests/fixtures/build/global-setup.ts`）が、試験を始める前に1回、生成の入り口と同じ関数（`writeFixtures`）を、出力先の既定（`tests/fixtures/generated/`）で呼ぶ。macOS のCIのジョブは `pnpm fixtures` を動かさず（EPUBCheck に Java が要るため、Linux のジョブだけが動かす。環境構築手順書§5）、生成物は Git に入れないので、試験の側で用意する。EPUBCheck による検査は `pnpm fixtures` だけが受け持ち、`globalSetup` は検査しない。エンジン契約試験は、できた本を、Vite 開発サーバーの `/@fs/<リポジトリの絶対パス>/tests/fixtures/generated/<ID>.epub` から取る（`tests/engine/` の試験は `tsconfig.web.json` の下にあり、Node.js の部品を import できないため）。
 - ZIPは `tests/fixtures/build/zip.ts` が書く。項目は圧縮しない（stored）。日時は 1980-01-01 00:00:00（DOS形式で表せる最小の値）に固定し、余分なフィールド・データ記述子・コメントを付けない。deflate の出力は zlib の版やCPUの命令で変わることがあり、同じ入力から同じバイト列にならないためである。圧縮つきのZIPは、IDPFサンプル（F-01・F-02）で確かめる。
 - ZIPを書く部品は、既存のライブラリを使わずに自前で書く。日時や属性を固定できること、`../` や絶対パスのような不正な項目名もそのまま書けること（F-11・F-15）が要るためである。書いた結果は、試験の中の独立した読み手（`tests/fixtures/build/readers.ts`。ZIP・PNG・CRC-32。別の道具が作ったものでも確かめてある）と、EPUBCheck（M0-07c）で確かめる。
 - PNG（本文の図、表紙）は `tests/fixtures/build/png.ts` が書く。圧縮しない zlib ブロックだけで書き、余分なチャンク（時刻など）を付けない。理由はZIPと同じ。
@@ -370,6 +371,7 @@ mainのファイル書き込みを包む関数に、試験用の失敗注入（`
 - UI・EC・E2E・VRTは、CIで1回だけ再実行する（`retries: 1`）。再実行で通ったものは「不安定」としてCIの要約に出す。
 - 不安定な試験は、イシューを作り、`@quarantine` タグを付けて最長14日まで合否から外せる。期限を過ぎたら直すか削除する。外している間、その試験の対象の AC は「未確認」と扱い、その段階は完了にしない（ほかに動かしている試験がなければ、`pnpm check:trace` の TR-03 が失敗にする。§10）。
 - 時間待ち（`waitForTimeout`）を使わない。状態（要素の表示、イベント）を待つ。
+- ページの捕まえていない例外（`pageerror`）を検査する試験は、foliate-js が章の読み込み中に出す既知の例外（`Cannot destructure property 'style' of 'el' as it is null.`。SP-00 ⑤）だけは、数えて許し、試験の注記に残す。原因が分かっていて、確実に起こす試験があるので、「不安定」としては扱わない。ほかの例外は、失敗にする。
 
 ## 12. 品質の目安
 
