@@ -26,6 +26,7 @@
 | 単体 | UT | Vitest | `tests/unit/` | renderer の domain・application（ポートとエンジンは偽物） | Linux／macOS |
 | プロパティ | PT | Vitest＋fast-check | `tests/unit/`（`*.prop.test.ts`） | 正規化と位置の対応、並び順、パス検証、保存の状態遷移 | Linux／macOS |
 | main単体 | MT | Vitest（Node環境） | `tests/main/` | 原子的書き込み、取り込みの判定表、プロトコルのパス検証、ZIP検証、IPCの引数検証 | Linux／macOS |
+| 部品 | ST | `node --test` | `scripts/`、`tests/fixtures/build/` | 開発用スクリプト（ラベル・ワークフロー・パッチなど）と、合成EPUBを作る部品（ZIP・PNG・EPUBの書き出し）。`pnpm test:scripts` で動かす | Linux／macOS |
 | UI | UI | Playwright（Chromium）＋Vite開発サーバー | `tests/ui/` | 画面の状態、キー操作、フォーカス、アクセシビリティ（メモリ保存） | macOS |
 | 画像比較 | VRT | Playwright `toHaveScreenshot` | `tests/ui/`（`*.vrt.spec.ts`） | UI設計書§9.1の対象 | macOS（Apple Silicon）だけ |
 | エンジン契約 | EC | Playwright（Chromium） | `tests/engine/` | foliate-jsアダプタ：CFIの往復、注釈の位置、検索範囲、縦書きの配置、本文のスクリプト遮断 | macOS |
@@ -65,7 +66,11 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - ZIPの先頭に、圧縮しない `mimetype`（内容 `application/epub+zip`、余分なフィールドなし）を置く。
 - 正常本として作るもの（F-03〜F-10、F-12〜F-14）は、生成後に EPUBCheck で検査し、エラー0件であることを確かめる。拒否用の本（F-11）は、意図した不正だけを含むことを、生成スクリプトの単体試験で確かめる。
 - 段落には `id="p-<章>-<段落>"` を付け、期待値（段落ID、同語の出現順、期待する原文範囲）を生成スクリプトと同じ場所のJSONに書き出す。試験はこのJSONを正解として使う。
-- 生成は決定的にする（同じ入力から同じバイト列）。ZIPの日時は固定値にする。
+- 生成は決定的にする（同じ入力から同じバイト列）。時刻・乱数・実行する場所の設定（タイムゾーンなど）に左右されない。
+- ZIPは `tests/fixtures/build/zip.ts` が書く。項目は圧縮しない（stored）。日時は 1980-01-01 00:00:00（DOS形式で表せる最小の値）に固定し、余分なフィールド・データ記述子・コメントを付けない。deflate の出力は zlib の版やCPUの命令で変わることがあり、同じ入力から同じバイト列にならないためである。圧縮つきのZIPは、IDPFサンプル（F-01・F-02）で確かめる。
+- ZIPを書く部品は、既存のライブラリを使わずに自前で書く。日時や属性を固定できること、`../` や絶対パスのような不正な項目名もそのまま書けること（F-11・F-15）が要るためである。書いた結果は、試験の中の独立した読み手（`tests/fixtures/build/readers.ts`。ZIP・PNG・CRC-32。別の道具が作ったものでも確かめてある）と、EPUBCheck（M0-07c）で確かめる。
+- PNG（本文の図、表紙）は `tests/fixtures/build/png.ts` が書く。圧縮しない zlib ブロックだけで書き、余分なチャンク（時刻など）を付けない。理由はZIPと同じ。
+- EPUBは `tests/fixtures/build/epub.ts` が組み立てる。`dcterms:modified` は固定値 `2026-01-01T00:00:00Z`、識別子は本の名前から作る UUID v5（`urn:uuid:…`）にする。パッケージ文書は `EPUB/package.opf`、資源は `EPUB/` の下に置く。
 
 ### 3.3 手持ちの本の試験（任意）
 

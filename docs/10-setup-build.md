@@ -71,7 +71,7 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
 | foliate-js のパッチを `vendor/foliate-js` に当てる | `pnpm patches:apply`（`pnpm dev`・`pnpm dev:web`・`pnpm build` の前に、自動で動く。詳細設計§3.3） |
 | 型検査・lint | `pnpm typecheck`、`pnpm lint`（ESLint と Prettier の検査。警告も0件）、整形は `pnpm format` |
-| 開発用スクリプトの試験 | `pnpm test:scripts`（`node --test "scripts/*.test.ts"`） |
+| 開発用スクリプトと、合成EPUBを作る部品の試験 | `pnpm test:scripts`（`node --test "scripts/*.test.ts" "tests/fixtures/build/*.test.ts"`） |
 | 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
 | UI・画像比較・エンジン契約 | `pnpm test:ui`、`pnpm test:vrt`、`pnpm test:engine` |
 | 実Electronの試験 | `pnpm build && pnpm test:e2e` |

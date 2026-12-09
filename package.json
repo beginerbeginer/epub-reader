@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",
-    "test:scripts": "node --test \"scripts/*.test.ts\"",
+    "test:scripts": "node --test \"scripts/*.test.ts\" \"tests/fixtures/build/*.test.ts\"",
     "make:tag": "node scripts/make-tag.ts",
     "patches:apply": "node scripts/apply-foliate-patches.ts",
     "test:unit": "vitest run --project unit",

@@ -85,7 +85,7 @@ epub-reader/
 │  ├─ e2e/                      Playwright _electron（パッケージ前のビルド）
 │  ├─ package/                  配布物の検査（署名、ヒューズ）
 │  ├─ fixtures/
-│  │  ├─ build/                 合成EPUBを作るスクリプト
+│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts）と、その試験（*.test.ts）、試験の中でだけ使う独立した読み手（readers.ts）
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
