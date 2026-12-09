@@ -27,12 +27,13 @@ epub-reader/
 ├─ pnpm-workspace.yaml          allowBuilds（ビルドスクリプトの許可）
 ├─ .node-version
 ├─ electron.vite.config.ts
+├─ vite.web.config.ts           pnpm dev:web（rendererだけをブラウザで起動）。UI試験・画像比較・エンジン契約も使う
 ├─ electron-builder.yml
 ├─ tsconfig.json                全体の基本設定（strict）
 ├─ tsconfig.node.json           main・preload・scripts 用
 ├─ tsconfig.web.json            renderer 用
 ├─ eslint.config.js             依存の向きの規則を含む（§3）
-├─ playwright.config.ts         UI試験・エンジン契約・E2Eのプロジェクト定義
+├─ playwright.config.ts         UI試験・画像比較・エンジン契約・E2Eのプロジェクト定義
 ├─ vitest.config.ts             単体・main単体
 ├─ vendor/
 │  └─ foliate-js/               Gitサブモジュール（直接編集しない）

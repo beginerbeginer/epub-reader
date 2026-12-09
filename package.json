@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "electron-vite dev",
+    "dev:web": "vite --config vite.web.config.ts",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint . --max-warnings 0 && prettier --check .",
@@ -17,6 +18,9 @@
     "test:scripts": "node --test \"scripts/*.test.ts\"",
     "test:unit": "vitest run --project unit",
     "test:main": "vitest run --project main",
+    "test:ui": "playwright test --project=ui",
+    "test:vrt": "playwright test --project=vrt",
+    "test:engine": "playwright test --project=engine",
     "test:e2e": "playwright test --project=e2e"
   },
   "devDependencies": {

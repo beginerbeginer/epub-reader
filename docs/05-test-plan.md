@@ -128,6 +128,10 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 | アニメーション | 無効（`animations: 'disabled'`）、カーソル非表示（`caret: 'hide'`） |
 | しきい値の初期値 | `threshold: 0.2`、`maxDiffPixelRatio: 0.002`【推測：運用しながら調整し、変えたら記録する】 |
 | 名前 | `<画面>-<状態>-<テーマ>.png`（例：`reader-vertical-ruby-dark.png`） |
+| 条件を決める場所 | `playwright.config.ts` の `vrt` プロジェクト。ウインドウ・描画倍率・アニメーション・カーソル・しきい値は、試験の中ではなくここだけで決める |
+| 基準画像の置き場所 | `tests/ui/__screenshots__/<名前>.png`。OS やプロジェクトの名前では分けない（基準画像は macOS のCIだけで作るため）【推測】 |
+
+画像比較の雛形（`tests/ui/environment.vrt.spec.ts`）は、基準画像を持たず、ウインドウと描画倍率が上の条件どおりであることだけを検査する。基準画像との比較は、最初の画面の試験から始める。
 
 ### 5.2 基準画像の更新
 
