@@ -1,0 +1,92 @@
+# CLAUDE.md
+
+このリポジトリは、macOS専用・個人用のEPUBリーダー（Electron＋React＋TypeScript、描画はfoliate-js）です。利用者は1人です。設計書は `docs/` にあります。
+
+## 最初に読むもの
+
+タスクを始める前に、`docs/07-implementation-plan.md` で指定されたタスクIDの行を読み、関係する設計書の節だけを読んでください。全部を毎回読む必要はありません。
+
+| 知りたいこと | 資料 |
+|---|---|
+| 何を作るか、受け入れ基準（AC） | `docs/01-requirements.md` |
+| 全体の構成、セキュリティ、保存の確定点 | `docs/02-basic-design.md` |
+| 型、シグネチャ、ファイルの置き場所、定数 | `docs/03-detailed-design.md` |
+| 画面、色、キー操作、`data-testid` | `docs/04-ui-design.md` |
+| 試験の層、試験データ、画像比較の運用 | `docs/05-test-plan.md` |
+| 技術スパイク | `docs/06-spike-plan.md` |
+| タスクと完了条件 | `docs/07-implementation-plan.md` |
+| セットアップ、ビルド、版の固定 | `docs/10-setup-build.md` |
+| 用語 | `docs/11-glossary.md` |
+| 要件と試験の対応 | `docs/12-traceability.md` |
+
+## 必ず守ること
+
+1. **手動テストを前提にしない。** 合否はすべて自動試験で決めます。「手で確認してください」という手順を書かない・残さない。
+2. **見た目の変更には画像比較（`toHaveScreenshot`）を付ける。** あわせて、位置や計算済みスタイルの検査も書く（`docs/04-ui-design.md` §9）。基準画像はローカルの `--update-snapshots` で作らず、CIの専用ジョブで作る（`docs/05-test-plan.md` §5.2）。
+3. **試験を先に書く。** 失敗するのを確かめてから実装する。試験のタイトルには `@AC-xx` を付ける。
+4. **設計書にないことを推測で決めない。** 型・名前・ファイル配置・振る舞いが設計書で決まっていなければ、実装の前に質問する。設計と実装を変える場合は、設計書を先に直して同じプルリクエストに含める。
+5. **`vendor/foliate-js/` を直接編集しない。** 変更が必要なら `patches/foliate-js/` にパッチを置き、理由と試験を記録する。foliate-js を import してよいのは `src/renderer/adapters/foliate/` だけ。
+6. **セキュリティの設定を緩めない。** 試験を通すためであっても、次を変えない：CSP（`script-src 'self'`）、通信の遮断、権限の拒否、遷移・新規窓の拒否、`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、ヒューズ。変える必要があると思ったら、作業を止めて質問する。
+7. **rendererにファイルのパスを渡さない。** ファイル選択とドロップは、mainが発行する使い捨ての識別子（token）で扱う。任意のパスを読み書きするIPCを作らない。
+8. **mainで受けたIPCは必ず検証する。** 送信元、引数のスキーマ、bookId（`^[0-9a-f]{64}$`）、token。
+9. **数値を直接書かない。** 上限・時間などは `src/shared/constants.ts` に置く。
+10. **色を直接書かない。** UIの色は `src/renderer/styles/` の色の変数（`--color-*`）を使う。ダークテーマでも読めることを試験で確かめる。
+11. **生成物をコミットしない。** HTMLのレポート（Playwright、網羅率）、生成した試験用EPUB（`tests/fixtures/generated/`）、ビルドの出力は `.gitignore` に入れる。リポジトリに残す文書は Markdown にする。
+12. **著作物をリポジトリに入れない。** 手持ちの本は `tests/local-only/` の任意試験で、環境変数でパスを渡して使う。
+13. **依存の版を勝手に上げない。** 版は完全に固定されています。上げる場合は1回に1つ、専用のプルリクエストで、全試験の合格を条件にする（`docs/10-setup-build.md`）。
+
+## コマンド
+
+| コマンド | 内容 |
+|---|---|
+| `pnpm install` | 依存の導入（`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけビルドスクリプトを実行） |
+| `pnpm dev` | 開発用に起動（Electron） |
+| `pnpm dev:web` | rendererだけをVite開発サーバーで起動（メモリ保存） |
+| `pnpm build` | パッケージ前のビルド（`out/`） |
+| `pnpm package` | `.app` を作る（アドホック署名、ヒューズ設定） |
+| `pnpm typecheck` | 型検査 |
+| `pnpm lint` | lint（依存の向きの規則を含む） |
+| `pnpm fixtures` | 試験用EPUBを生成し、EPUBCheckで検査 |
+| `pnpm test:unit` | 単体・プロパティ試験（Vitest） |
+| `pnpm test:main` | mainの単体試験（Vitest、Node環境） |
+| `pnpm test:ui` | UI試験（Playwright、Vite開発サーバー） |
+| `pnpm test:vrt` | 画像比較（macOSだけ） |
+| `pnpm test:engine` | エンジン契約試験 |
+| `pnpm test:e2e` | 実Electronの試験（先に `pnpm build`） |
+| `pnpm test:package` | 配布物の署名・ヒューズの検査（先に `pnpm package`） |
+| `pnpm test:all` | 上の試験をすべて |
+| `pnpm check:trace` | ACと試験の対応の検査 |
+
+コミットの前に、少なくとも `pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:main` を通してください。
+
+## 構成の要点
+
+- `src/shared/`：mainとrendererが共有する型・定数・IPCの定義。Node.jsにもDOMにも依存しない。
+- `src/main/`：Electronのmain。保存、取り込み、プロトコル、セキュリティ。
+- `src/preload/`：`window.readerApi` だけを公開する。
+- `src/renderer/domain/`：純粋な規則。DOM・Electron・foliate-jsを使わない。
+- `src/renderer/application/`：ユースケースとポート（StoragePort、FilePort、ShellPort、ReaderEngine）。
+- `src/renderer/adapters/`：ポートの実装（Electron、メモリ、foliate-js、偽エンジン）。
+- `src/renderer/ui/`・`state/`：React と Zustand。アダプタを直接 import しない。
+
+依存の向きは `docs/03-detailed-design.md` §3。lintで検査しています。
+
+## 試験の書き方
+
+- 待つときは状態（要素の表示、イベント）を待つ。`waitForTimeout` を使わない。
+- 時刻と乱数は `Ports.clock`・`Ports.newId` を差し替えて固定する。
+- 要素は `data-testid`（`docs/04-ui-design.md` §7）で探す。文言で探さない。
+- 本文の位置は、合成EPUBの段落ID（`p-<章>-<段落>`）が画面内にあるかで判定する。
+- 実Electronの試験では、データフォルダを `READER_TEST_USER_DATA` で一時フォルダにし、ダイアログと `shell.openExternal` を置き換える。
+- 再実行で通った試験は「不安定」です。隠さずに報告する。
+
+## 作業の流れ
+
+1. ブランチ `task/<タスクID>-<短い名前>` を `main` から作る。
+2. 試験 → 実装 → 全試験の合格。
+3. プルリクエストの説明に、タスクID、要件・AC、設計書の変更、基準画像を更新した理由を書く。
+4. CIがすべて合格してから、利用者がマージする。
+
+## 分からないとき
+
+設計書を読んでも決まらないこと、設計書どうしが食い違っていること、設計どおりでは試験が通らないことに気づいたら、推測で進めずに作業を止め、何が分からないかを具体的に質問してください。
