@@ -180,7 +180,7 @@ pnpm test:package   # 署名とヒューズを検査
 |---|---|
 | 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す。`main` の実行は、コミットごとに別のグループにして、互いに取り消さない（同じグループでは、待っている実行が新しい実行に置き換えられて消えるため） |
 | Linuxのジョブ | Node.jsとpnpmの版をそろえ、Java（Temurin 21。`actions/setup-java`）を用意する → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main` → `check:trace`（要件定義書と対応表の食い違い、試験のタグ、「現在の段階」までの AC の試験の有無の検査。引数なし。テスト計画書§10）→ `check:version`（版の検査。リリース管理設計書§8.1）→ `pnpm fixtures`（試験用EPUBを生成し、EPUBCheck で検査する。EPUBCheck は GitHub Releases から取得し、SHA-256を照合する）。まだ無いスクリプトは呼ばない（W-05） |
-| macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。Linuxのジョブの完了は待たず、並べて動かす |
+| macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。`pnpm fixtures` は動かさない（EPUBCheck に Java が要るため、Linuxのジョブだけ）。試験が使う合成EPUBは、Playwright の `globalSetup` が、試験の前に生成する（テスト計画書§3.2）。Linuxのジョブの完了は待たず、並べて動かす |
 | 基準画像の更新 | 手動起動（`workflow_dispatch`）だけの `update-snapshots.yml`。更新したいブランチを選んで起動する。`macos-26`（`ci.yml` の macOS のジョブと同じ）で、①いまの基準画像と比べる（`pnpm test:vrt`。差分が出ても続ける）→ 差分画像（期待・実際・差分の3枚）を成果物 `snapshot-diffs` に14日間保存、②`pnpm test:vrt --update-snapshots` で更新、③`scripts/snapshots-pr.ts` が、`tests/ui/__screenshots__/` の変更だけを新しいブランチ `update-snapshots/<実行ID>-<試行>` にコミットして push し、起動したブランチ向けのプルリクエストを作る。変更が無ければ、プルリクエストを作らず正常終了する（テスト計画書§5.2）。書き込みの権限（`contents`、`pull-requests`）を持つのは、このワークフローの1つのジョブだけ。トークンを渡すのは、最後のステップだけ |
 | ラベルの検査 | `labels.yml`。`pull_request` の、開く・再オープン・コミットの追加・説明の編集・ラベルの貼り外しで動く。`scripts/check-labels.ts` が、PRのラベルと、PRの説明の `Closes #<番号>` が指すイシューのラベルを、実装計画書§1.2の規則に照らす（種別は1つ、エピックとタスクは段階も1つ）。`ubuntu-24.04`で、Node.js だけ用意する（依存は入れない）。権限は読み取りだけ。同じPRの古い実行は取り消す |
 | 成果物 | 失敗したときだけ、HTMLのレポート（`playwright-report/`）と試験の出力（`test-results/`。画像比較の期待・実際・差分の3枚を含む）を `playwright-results` として14日間保存する。HTMLのレポートはリポジトリにはコミットしない。性能の記録は、PERF のタスクで足す |
@@ -248,8 +248,8 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 1. パッチを当てた状態のサブモジュールは、変更が残っていて、別のコミットへ動かせない。先に、当てたパッチを捨てる。`git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）。`vendor/foliate-js` には、パッチ以外の変更があってはならない（`CLAUDE.md` の規則5）。
 2. `vendor/foliate-js` で上流の新しいコミットを取得し、サブモジュールの指すコミットを変える。
 3. `pnpm patches:apply` で、`patches/foliate-js/` のパッチがすべて当たるか確かめる。当たらないパッチは、名前を示して失敗する。作り直す（詳細設計§3.3）。
-4. エンジン契約試験（CFIの往復、注釈の位置、検索の範囲、縦書きの配置、スクリプトの遮断）と画像比較を全件通す。
-5. `docs/spikes/SP-00.md` のAPIの一覧に変化がないか確かめ、変化があれば更新する。
+4. エンジン契約試験（CFIの往復、注釈の位置、検索の範囲、縦書きの配置、スクリプトの遮断。SP-00 の試験 `tests/engine/sp00-foliate-api.spec.ts` を含む）と画像比較を全件通す。
+5. SP-00 の試験が通らなければ、foliate-js のAPIが変わった印。`docs/spikes/SP-00.md`（特に「ReaderEngine と foliate-js の対応」）を更新し、アダプタを直す。
 6. 新しいSHAを、プルリクエストの説明、基本設計§3.3.1、`docs/spikes/SP-00.md`（foliate-js の行と「固定したコミット」の節）に記録する。3つとサブモジュールの指すコミットの一致は、`pnpm test:scripts` が確かめる。
 
 ### 6.4 EPUBCheck を更新する手順

@@ -1,6 +1,6 @@
 import type { PlaywrightTestConfig } from '@playwright/test';
 import assert from 'node:assert/strict';
-import { posix } from 'node:path';
+import { posix, resolve } from 'node:path';
 import { describe, test } from 'node:test';
 import { SNAPSHOT_DIR } from './snapshots-pr.ts';
 
@@ -66,4 +66,23 @@ describe('基準画像の置き場所', () => {
     const template = vrt.snapshotPathTemplate.replace('{testDir}', vrt.testDir);
     assert.equal(posix.dirname(posix.normalize(template)), SNAPSHOT_DIR);
   });
+});
+
+describe('試験の前の準備（globalSetup）', () => {
+  // macOS のCIのジョブは pnpm fixtures を動かさない（EPUBCheck に Java が要るため）。試験が使う合成EPUBは、
+  // Playwright が試験の前に1回動かす準備が書く（docs/05 §3.2）。設定からの参照が壊れると、本が無いまま
+  // 試験が動き、前回の生成物が残る手元でだけ通って、CIで落ちる。CIかどうかで参照が変わらないことも確かめる
+  for (const ci of [true, false]) {
+    test(`合成EPUBを書くモジュール（tests/fixtures/build/global-setup.ts）を指し、その default export は関数（CI=${String(ci)}）`, async () => {
+      const { globalSetup } = await loadConfig(ci);
+      assert.equal(typeof globalSetup, 'string', 'globalSetup が文字列で指定されていない');
+      // Playwright は、globalSetup の相対パスを、設定ファイルのあるフォルダ（リポジトリの根）から解く
+      const root = resolve(import.meta.dirname, '..');
+      const modulePath = resolve(root, globalSetup as string);
+      assert.equal(modulePath, resolve(root, 'tests', 'fixtures', 'build', 'global-setup.ts'));
+      const loaded: unknown = await import(modulePath);
+      assert.ok(typeof loaded === 'object' && loaded !== null && 'default' in loaded);
+      assert.equal(typeof loaded.default, 'function');
+    });
+  }
 });

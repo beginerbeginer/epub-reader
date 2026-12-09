@@ -86,12 +86,12 @@ epub-reader/
 │  ├─ unit/                     Vitest（renderer の domain・application）
 │  ├─ main/                     Vitest（Node環境、main のモジュール）
 │  ├─ ui/                       Playwright（Vite開発サーバー＋メモリ保存）
-│  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験）
+│  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験。SP-00 の試験もここ。support/ に、試験が使う型の定義など）
 │  ├─ e2e/                      Playwright _electron（パッケージ前のビルド）
 │  ├─ package/                  配布物の検査（署名、ヒューズ）
 │  ├─ fixtures/
-│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts）、本ごとの生成（f03.ts など）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、その試験（*.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts）
-│  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
+│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts）、本ごとの生成（f03.ts など）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、Playwright の試験の前に生成する global-setup.ts、それらの試験（*.test.ts。global-setup.ts は scripts/playwright-config.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts）
+│  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成。Playwright の試験は、前に global-setup.ts が書き直す）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
 ├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）など
@@ -464,7 +464,9 @@ interface ReaderEngine {
 }
 ```
 
-`sectionTexts` は、表示していない章の文書も読み込む必要がある。foliate-js の book インターフェースの `sections[i].createDocument()` を使う想定【要確認：SP-04】。`textRangeToCfi` は、`createDocument()` で作った文書上で範囲を作り、foliate-js の CFI 変換を使う【要確認：SP-04】。
+`sectionTexts` は、表示していない章の文書も読み込む必要がある。foliate-js の book インターフェースの `sections[i].createDocument()` を使う（SP-00 ⑧で、画面に出さずに文書を作れること、全章の全段落の本文が期待値と一致することを確認した）。`textRangeToCfi` は、`createDocument()` で作った文書上で範囲を作り、foliate-js の CFI 変換（`view.getCFI(index, range)`）を使う（SP-00 ④で、表示中の文書で作ったCFIと同じ値になることを確認した）。ルビの読み（`rt`・`rp`）を除いた本文になるか、検索の範囲変換の全体は、SP-04 で確かめる【要確認：SP-04】。
+
+ReaderEngine の各操作に対応する foliate-js の手段と、アダプタが吸収する振る舞い（失敗が例外にならないこと、同じ章の中のリンクの移動、`close` の扱いなど）は、`docs/spikes/SP-00.md` の「ReaderEngine と foliate-js の対応」に確定した。アダプタは、これに従う。章の読み込みと画面の大きさの通知が重なると、foliate-js が、本文がまだ無い文書を描こうとして、捕まえられない例外を出すことがある。表示は、読み込みの終わりに整う（SP-00 ⑤）。
 
 ## 6. IPC
 
@@ -933,7 +935,8 @@ interface ExportService {
 | 取り込み中にアプリを終了 | 基本設計§6.4の確定点に従う。次回起動で作業領域を回収 |
 | 外部リンクが `mailto:`・`file:`・`javascript:` | 何もしない（OSへ渡さない）。通知も出さない |
 | 本文内リンクの先が spine にない | 「リンク先が見つかりません」と通知し、位置を保つ |
-| 選択範囲が2つの章にまたがる | foliate-js の仕様上起きない想定【要確認】。起きたら注釈を作らない |
+| 章の読み込み中に、画面の大きさが変わった | foliate-js が、捕まえられない例外（`TypeError`）を出すことがあるが、読み込みの終わりに描き直されるので、表示は正しい。利用者には何も出さない（SP-00 ⑤） |
+| 選択範囲が2つの章にまたがる | 起きない。章は1つずつ別の文書（iframe）で表示し、選択は1つの文書の中に収まる（SP-00 ⑥）。範囲の端が別の文書にあったときは、注釈を作らない |
 | 保存中に容量不足 | 入力を保持し、未保存を表示する（基本設計§6.4） |
 | 起動時に `schemaVersion` が新しい | 読み書きせず、案内画面を出す（§8.5） |
 | OSの外観がダーク・ライトに変わった | 設定が `system` なら、テーマを切り替える |
@@ -955,8 +958,9 @@ interface ExportService {
 | 項目 | 確定方法 |
 |---|---|
 | foliate-js で、表示していない章のテキスト取得と CFI 変換ができるか（§5.4） | SP-04 |
-| 本文の無害化を差し込む場所（基本設計§8.1 層2） | SP-05 |
+| 本文の無害化が、差し込み口（book の `transformTarget` の `data` イベント。SP-00 ⑦で確認）で、実際に効くか（基本設計§8.1 層2） | SP-05 |
 | `style-src 'unsafe-inline'` を外せるか（§7.2） | SP-05 |
+| 章の読み込み中に画面の大きさの通知が重なると出る foliate-js の例外（SP-00 ⑤）を、許すか、`patches/foliate-js/` で直すか（直すなら、`View.render` が、本文のない文書では何もしない） | M3-06 |
 | 半角カナと濁点の書記素の扱い（§10.2） | 単体試験 |
 | 保護の判定のアルゴリズム値・名前空間（§9.3） | 実装前に仕様で確認 |
 | §13 の【Q7】の値 | SP-06 |

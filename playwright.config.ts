@@ -13,6 +13,9 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
+  // 試験が使う合成EPUB（tests/fixtures/generated/）は、試験の前に1回、ここで書く。生成物は Git に入れず、
+  // macOS のCIのジョブは pnpm fixtures（EPUBCheck に Java が要る）を動かさないため（テスト計画書§3.2）
+  globalSetup: './tests/fixtures/build/global-setup.ts',
   // CI では HTML のレポートも出し、失敗したときの成果物として保存する（docs/10 §5）。
   // playwright-report/ は .gitignore に入れてあり、リポジトリにはコミットしない
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
