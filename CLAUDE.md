@@ -50,7 +50,9 @@
 | `pnpm build` | パッケージ前のビルド（`out/`） |
 | `pnpm package` | `.app` を作る（アドホック署名、ヒューズ設定） |
 | `pnpm typecheck` | 型検査 |
-| `pnpm lint` | lint（依存の向きの規則を含む） |
+| `pnpm lint` | lint（ESLint と Prettier の検査。依存の向きの規則を含む） |
+| `pnpm format` | Prettier で整形 |
+| `pnpm test:scripts` | 開発用スクリプト・lint設定の試験（`node --test`） |
 | `pnpm fixtures` | 試験用EPUBを生成し、EPUBCheckで検査 |
 | `pnpm test:unit` | 単体・プロパティ試験（Vitest） |
 | `pnpm test:main` | mainの単体試験（Vitest、Node環境） |

@@ -69,7 +69,8 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | Electronで起動 | `pnpm dev` |
 | ビルド（`out/`） | `pnpm build` |
 | rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
-| 型検査・lint | `pnpm typecheck`、`pnpm lint` |
+| 型検査・lint | `pnpm typecheck`、`pnpm lint`（ESLint と Prettier の検査。警告も0件）、整形は `pnpm format` |
+| 開発用スクリプトの試験 | `pnpm test:scripts`（`node --test "scripts/*.test.ts"`） |
 | 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
 | UI・画像比較・エンジン契約 | `pnpm test:ui`、`pnpm test:vrt`、`pnpm test:engine` |
 | 実Electronの試験 | `pnpm build && pnpm test:e2e` |
