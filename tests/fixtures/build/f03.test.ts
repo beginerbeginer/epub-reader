@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { posix } from 'node:path';
 import { describe, test } from 'node:test';
-import { fixtureIdentifier } from './epub.ts';
-import { buildF03, type ExpectedTocEntry, type F03Expected } from './f03.ts';
+import { buildEpub, fixtureIdentifier } from './epub.ts';
+import { buildF03, f03Parts, type ExpectedTocEntry, type F03Expected } from './f03.ts';
 import { readPngChunks, readPngHeader, readZip } from './readers.ts';
 import {
   readAttributeValues,
@@ -21,8 +21,9 @@ import {
 //    1つずつ突き合わせる）。JSONだけを見て「合っている」とは言えない。
 // 2. 期待値の主な値が、手で確かめた値と一致する（同語の位置は、Python で数え直した値）。
 // 3. 同じ入力から、同じバイト列になる。
-// 仕様への適合（EPUBCheck）は、M0-07c で、生成した本を実際に検査して確かめる。ここでは、EPUBCheck が
-// 指摘しそうな取り違え（存在しない参照先、マニフェストの過不足）を、先に見つける。
+// 仕様への適合（EPUBCheck）は、`pnpm fixtures`（scripts/epubcheck.ts）が、生成した本を実際に検査して
+// 確かめる。ここでは、EPUBCheck が指摘しそうな取り違え（存在しない参照先、マニフェストの過不足）を、
+// 先に見つける。
 
 const book = buildF03();
 const { expected } = book;
@@ -660,6 +661,21 @@ describe('F-03：分量と書式', () => {
     const css = textFile('EPUB/css/book.css');
     assert.ok(css.length > 0);
     assert.ok(!/color|background|#[0-9a-f]{3}|rgb|hsl/i.test(css), css);
+  });
+});
+
+describe('F-03：f03Parts（EPUBの元になる仕様）', () => {
+  test('仕様から組み立てたEPUBと、期待値は、buildF03 のものと同じ（壊した本は、この仕様から作る）', () => {
+    const parts = f03Parts();
+    assert.ok(buildEpub(parts.spec).equals(book.epub));
+    assert.deepEqual(parts.expected, book.expected);
+  });
+
+  test('2回呼んでも、同じ仕様・同じ期待値', () => {
+    const first = f03Parts();
+    const second = f03Parts();
+    assert.deepEqual(second.spec, first.spec);
+    assert.deepEqual(second.expected, first.expected);
   });
 });
 

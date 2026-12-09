@@ -22,6 +22,7 @@
 | バージョン管理ツール | mise、fnm、nodenv のどれか（`.node-version` を読めるもの） | Node.jsの版をそろえる |
 | pnpm | 12系（12.28.0、`package.json` の `packageManager` で固定） | パッケージ管理 |
 | Java | 21（Temurin など） | EPUBCheck の実行 |
+| unzip | macOS と Ubuntu に入っているもの | EPUBCheck の配布物の展開 |
 
 pnpmの導入方法は、Node.js 26にCorepackが同梱されているかで変わる【要確認：Node.js 25以降でCorepackの同梱をやめる方針が出ている】。同梱されていれば `corepack enable` を使い、なければ `npm install -g pnpm@<固定した版>` で入れる。
 
@@ -148,7 +149,7 @@ pnpm test:package   # 署名とヒューズを検査
 | 項目 | 内容 |
 |---|---|
 | 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す。`main` の実行は、コミットごとに別のグループにして、互いに取り消さない（同じグループでは、待っている実行が新しい実行に置き換えられて消えるため） |
-| Linuxのジョブ | Node.jsとpnpmの版をそろえる → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main`。M0-07 で `pnpm fixtures`（Javaも用意）、M0-08 で `check:trace` を足す（まだ無いスクリプトは呼ばない。W-05） |
+| Linuxのジョブ | Node.jsとpnpmの版をそろえ、Java（Temurin 21。`actions/setup-java`）を用意する → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main` → `pnpm fixtures`（試験用EPUBを生成し、EPUBCheck で検査する。EPUBCheck は GitHub Releases から取得し、SHA-256を照合する）。M0-08 で `check:trace` を足す（まだ無いスクリプトは呼ばない。W-05） |
 | macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。Linuxのジョブの完了は待たず、並べて動かす |
 | 基準画像の更新 | 手動起動（`workflow_dispatch`）だけの `update-snapshots.yml`。更新したいブランチを選んで起動する。`macos-26`（`ci.yml` の macOS のジョブと同じ）で、①いまの基準画像と比べる（`pnpm test:vrt`。差分が出ても続ける）→ 差分画像（期待・実際・差分の3枚）を成果物 `snapshot-diffs` に14日間保存、②`pnpm test:vrt --update-snapshots` で更新、③`scripts/snapshots-pr.ts` が、`tests/ui/__screenshots__/` の変更だけを新しいブランチ `update-snapshots/<実行ID>-<試行>` にコミットして push し、起動したブランチ向けのプルリクエストを作る。変更が無ければ、プルリクエストを作らず正常終了する（テスト計画書§5.2）。書き込みの権限（`contents`、`pull-requests`）を持つのは、このワークフローの1つのジョブだけ。トークンを渡すのは、最後のステップだけ |
 | ラベルの検査 | `labels.yml`。`pull_request` の、開く・再オープン・コミットの追加・説明の編集・ラベルの貼り外しで動く。`scripts/check-labels.ts` が、PRのラベルと、PRの説明の `Closes #<番号>` が指すイシューのラベルを、実装計画書§1.2の規則に照らす（種別は1つ、エピックとタスクは段階も1つ）。`ubuntu-24.04`で、Node.js だけ用意する（依存は入れない）。権限は読み取りだけ。同じPRの古い実行は取り消す |
@@ -192,7 +193,8 @@ macOSのジョブをどこで実行するか（T1）は、GitHubの実行環境�
 | pnpm | `package.json` の `packageManager` |
 | 依存（Electron、Playwright、electron-vite、electron-builder など） | `package.json` で範囲指定なし（`^` や `~` を付けない）＋ `pnpm-lock.yaml` |
 | foliate-js | サブモジュールのコミット |
-| EPUBCheck | 取得スクリプトの中の版とSHA-256 |
+| EPUBCheck | `scripts/epubcheck.ts` の `EPUBCHECK_VERSION` と `EPUBCHECK_SHA256` |
+| Java（CI） | ワークフローの `distribution`（temurin）と `java-version`（21） |
 | CIの実行環境 | ワークフローの `runs-on` に版つきの名前を書く（`latest` を使わない。W-01） |
 | GitHub Actions のアクション | コミットの完全なSHAで固定し、版をコメントに書く（W-02） |
 
@@ -220,6 +222,14 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 5. `docs/spikes/SP-00.md` のAPIの一覧に変化がないか確かめ、変化があれば更新する。
 6. 新しいSHAを、プルリクエストの説明、基本設計§3.3.1、`docs/spikes/SP-00.md`（foliate-js の行と「固定したコミット」の節）に記録する。3つとサブモジュールの指すコミットの一致は、`pnpm test:scripts` が確かめる。
 
+### 6.4 EPUBCheck を更新する手順
+
+1. 公式のリリース（w3c/epubcheck の Releases）で、新しい版と、配布物 `epubcheck-<版>.zip` を確かめる。
+2. 配布物のSHA-256を、公式のリリースページに出ている値と、別の配布元（Homebrew の formula など）の値で、突き合わせる。取得して自分で計算しただけでは、その配布物が正しいかは確かめられない。
+3. `scripts/epubcheck.ts` の `EPUBCHECK_VERSION` と `EPUBCHECK_SHA256` を更新し、本書の版の記述を直す。
+4. `pnpm fixtures` で、正常本がエラー0件、壊した本がエラー報告になることを確かめる。新しい版が新しいエラーを出したら、生成する本を直す。
+5. 依存と同じく（§6.2）、1回に1つ、専用のプルリクエストで行う。
+
 ## 7. 困ったとき
 
 | 症状 | 原因と対処 |
@@ -229,6 +239,8 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 | `pnpm dev`・`pnpm build` が「パッチ … が、vendor/foliate-js に当たりません」で止まる | foliate-js のコミットを上げたか、パッチを変えたか確かめる。名前を示されたパッチを作り直す（§6.3）。手前のパッチは当て済みなので、直して動かし直せば、続きから進む |
 | `pnpm dev`・`pnpm build` が「vendor/foliate-js の状態が、…どの段階とも一致しません」で止まる | `vendor/foliate-js` に、パッチ以外の変更が残っているか、当てたあとでパッチを変えたか、手前のパッチが当たっていないのにあとのパッチだけが当たっている。示されたファイルを `git -C vendor/foliate-js diff` で確かめ、捨ててよければ `git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）で捨てて、動かし直す。何も当てずに止まるので、手の変更は消えていない |
 | `pnpm dev`・`pnpm build` が「パッチに不備があります」で止まる | 示された名前と記録（`理由:`、`試験:`）を直す。書き方は詳細設計§3.3。何も当てていないので、直して動かし直す |
+| `pnpm fixtures` が「SHA-256が合いません」で止まる | 取得した配布物が、`scripts/epubcheck.ts` に固定した値と違う。通信の途中で壊れたことがあるので、もう一度動かす。続けて同じなら、配布物が差し替わった可能性があるので、使わずに、公式のリリースページの値と照らす（§6.4）。何も展開せずに止まる |
+| `pnpm fixtures` が「java が見つかりません」で止まる | Java 21 を入れ、`java -version` で確かめる（§1）。生成した本は残っている |
 | Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。`out/main/index.js` を起動する |
 | 画像比較が手元では通り、CIで落ちる（またはその逆） | 基準画像はCIの環境で作る決まり（テスト計画書§5.2）。手元で作った基準画像をコミットしていないか確かめる |
 | CIでだけ `scripts/lint.test.ts` の「待たない Promise」の試験が落ちる | typescript-eslint は `CI=true` のとき、型情報を最初の内容のまま使い回す。試験の冒頭で `TSESTREE_SINGLE_RUN=false` にしてあるか確かめる。手元の再現は `CI=true pnpm test:scripts` |

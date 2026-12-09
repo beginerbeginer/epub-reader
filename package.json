@@ -16,6 +16,7 @@
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",
     "test:scripts": "node --test \"scripts/*.test.ts\" \"tests/fixtures/build/*.test.ts\"",
+    "fixtures": "node tests/fixtures/build/main.ts && node scripts/epubcheck.ts",
     "make:tag": "node scripts/make-tag.ts",
     "patches:apply": "node scripts/apply-foliate-patches.ts",
     "test:unit": "vitest run --project unit",
