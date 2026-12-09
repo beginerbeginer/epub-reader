@@ -13,6 +13,7 @@
 | 何を作るか、受け入れ基準（AC） | `docs/requirements.md` <<作ったら>> |
 | 全体の構成 | `docs/basic-design.md` <<作ったら>> |
 | TDD の進め方（T.Wada 流） | `docs/tdd-workflow.md` |
+| コードコメントの書き方（T.Wada 流） | `docs/code-comments.md` |
 | 試験の方針、画像比較、追跡 | `docs/test-policy.md` |
 | AIどうしの相互レビュー、担当の分け方 | `docs/codex-harness.md` |
 | 版の番号、タグ、変更履歴、リリースの手順 | `docs/release-management.md` |
@@ -55,6 +56,11 @@
 - 時刻と乱数は差し替えて固定する。
 - 要素は `data-testid` で探す。文言で探さない。
 - 再実行で通った試験は「不安定」です。隠さずに報告する（`docs/test-policy.md` §5）。
+
+## コメントの書き方
+
+- コードには How、テストには What、コミットログには Why、コメントには「あえてやらなかったこと」（採らなかった選択肢と理由）を書く。
+- コメントの先頭に `Why not:` などのラベルを付けず、ふつうの文で書く。詳しくは `docs/code-comments.md`。
 
 ## 作業の流れ
 

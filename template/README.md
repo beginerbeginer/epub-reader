@@ -9,6 +9,7 @@
 | `CLAUDE.md` | AIへの指示の骨組み。`<<...>>` を埋めて使う |
 | `AGENTS.md` | Codex など向けの入口。本文は `CLAUDE.md` に1つだけ置く |
 | `docs/tdd-workflow.md` | TDD の進め方（T.Wada 流：テストリスト、Red → Green → Refactor、仮実装・三角測量・明白な実装） |
+| `docs/code-comments.md` | コードコメントの書き方（T.Wada 流：コメントには「あえてやらなかったこと」。ラベルは付けない） |
 | `docs/test-policy.md` | 試験の方針（手動テストなし、画像比較、追跡、不安定な試験） |
 | `docs/codex-harness.md` | Claude Code と Codex の相互レビューの原則と流れ |
 | `docs/release-management.md` | 版、タグ、変更履歴、リリースの手順 |
