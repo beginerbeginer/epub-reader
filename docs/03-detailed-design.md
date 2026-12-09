@@ -39,6 +39,7 @@ epub-reader/
 ├─ .claude/
 │  └─ settings.json             Claude Code の共通の設定（保存のたびの検査のフック、禁止・確認の規則）。個人用の settings.local.json は Git に入れない。環境構築・ビルド手順書§3.3
 ├─ .github/
+│  ├─ PULL_REQUEST_TEMPLATE.md  PRの説明の欄（リリース管理書§5.1）。画面から作るPRに入る
 │  └─ workflows/                CI（ci.yml）、基準画像の更新（update-snapshots.yml）、ラベルの検査（labels.yml）。約束は環境構築・ビルド手順書§5.1
 ├─ vendor/
 │  └─ foliate-js/               Gitサブモジュール（直接編集しない）
@@ -92,7 +93,7 @@ epub-reader/
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグの検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグの検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）など
 └─ docs/                        設計書一式
 ```
 
