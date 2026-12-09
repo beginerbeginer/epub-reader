@@ -2,9 +2,22 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { checkTestTags, type Problem, type Rule, RULES, TAGGED_LAYERS } from './check-test-tags.ts';
+import {
+  checkTestTags,
+  type Problem,
+  type Rule,
+  RULES,
+  type StagedAc,
+  TAGGED_LAYERS,
+} from './check-test-tags.ts';
 import { type DiscoveredFile, type DiscoveredTest, discoverTests } from './discover-tests.ts';
-import { LAYERS, type Layer, type Marker, parseTags } from './traceability-vocabulary.ts';
+import {
+  type CurrentStage,
+  LAYERS,
+  type Layer,
+  type Marker,
+  parseTags,
+} from './traceability-vocabulary.ts';
 
 // scripts/check-test-tags.ts（試験のタグの検査。docs/05 §10）の試験。
 // 実行：node --test "scripts/*.test.ts"（pnpm test:scripts）。
@@ -78,6 +91,10 @@ function fileOf(layer: Layer, specs: readonly Spec[]): DiscoveredFile {
 interface Extra {
   readonly misplaced?: readonly string[];
   readonly known?: readonly string[];
+  /** 対応表§4の AC の行（TR-03）。省略は、空（読めていない）。 */
+  readonly acRows?: readonly StagedAc[];
+  /** 現在の段階（TR-03）。省略は「なし」。 */
+  readonly stage?: CurrentStage;
 }
 
 function check(files: readonly DiscoveredFile[], extra: Extra = {}) {
@@ -85,6 +102,8 @@ function check(files: readonly DiscoveredFile[], extra: Extra = {}) {
     files,
     misplaced: extra.misplaced ?? [],
     knownAcs: extra.known ?? KNOWN_ACS,
+    acRows: extra.acRows ?? [],
+    currentStage: extra.stage ?? 'なし',
   });
 }
 
@@ -110,8 +129,8 @@ describe('規則の一覧は、設計書（テスト計画書§10）と合って
   const doc = readFileSync(join(import.meta.dirname, '..', 'docs', '05-test-plan.md'), 'utf8');
   const section = doc.slice(doc.indexOf('## 10.'), doc.indexOf('## 11.'));
 
-  test('規則は TR-01・TR-02・TR-04・TR-05（TR-03 は、M0-08b3 で足す）', () => {
-    assert.deepEqual(RULES, ['TR-01', 'TR-02', 'TR-04', 'TR-05']);
+  test('規則は TR-01 から TR-05 まで', () => {
+    assert.deepEqual(RULES, ['TR-01', 'TR-02', 'TR-03', 'TR-04', 'TR-05']);
   });
 
   test('§10 に、同じ規則が、同じ順に並ぶ', () => {
@@ -119,8 +138,22 @@ describe('規則の一覧は、設計書（テスト計画書§10）と合って
     assert.deepEqual(ids, [...RULES]);
   });
 
-  test('§10 は、TR-03 を、M0-08b3 で足すと書いている', () => {
-    assert.match(section, /^ {2}- TR-03（[^）]+）は、M0-08b3 で足す。$/m);
+  test('§10 の TR-03 は、数える試験と、数えない試験と、現在の段階と、--stage を説明している', () => {
+    const bullet = /^ {2}- TR-03 .*$/m.exec(section)?.[0] ?? '';
+    assert.notEqual(bullet, '', '§10 に、TR-03 の項がない');
+    for (const word of [
+      '現在の段階',
+      '最も早い段階',
+      '@AC-NN',
+      '動かさない',
+      '@quarantine',
+      '@spike',
+      '@env',
+      '「なし」',
+      '--stage',
+    ]) {
+      assert.ok(bullet.includes(word), `§10 の TR-03 に「${word}」がない`);
+    }
   });
 
   test('タグを求める層は、§10 の TR-01 に書いた層と同じ', () => {
@@ -341,6 +374,251 @@ describe('TR-02：タグの形と中身', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// TR-03：テストのない AC
+// ---------------------------------------------------------------------------------------------
+
+describe('TR-03：テストのない AC', () => {
+  /** 対応表§4の AC の行（番号と、割り当てた段階）。書いた順が、問題を示す順。 */
+  const ROWS: readonly StagedAc[] = [
+    { id: 'AC-01', stages: ['R1'] },
+    { id: 'AC-02', stages: ['R2'] },
+    { id: 'AC-03', stages: ['R3'] },
+    { id: 'AC-04', stages: ['R1', 'R2', 'R3'] },
+    { id: 'AC-05', stages: ['R2', 'R3'] },
+    // 段階が、早い順に並んでいなくても、最も早い段階（R1）から数える
+    { id: 'AC-06', stages: ['R3', 'R1'] },
+  ];
+  const AC_01: readonly StagedAc[] = [{ id: 'AC-01', stages: ['R1'] }];
+  /** 読めない試験か、形の違う AC タグがあるときに、問題の文の終わりに添える案内。 */
+  const HINT =
+    '。タイトルが読めない試験か、形の違う AC タグがあります。TR-04・TR-02 を、先に直してください';
+
+  /** 要件定義書の AC の番号は、渡さない（TR-02 の「要件定義書にない」を、見ない）。 */
+  function run(
+    files: readonly DiscoveredFile[],
+    stage: CurrentStage,
+    acRows: readonly StagedAc[] = ROWS,
+  ) {
+    return check(files, { acRows, stage, known: [] });
+  }
+
+  /** TR-03 の問題の、最初の1件の文（ほかの規則の問題が、先に並んでいても、取り出す）。 */
+  function untestedMessage(problems: readonly Problem[]): string {
+    const found = problems.find((problem) => problem.rule === 'TR-03');
+    assert.ok(found, 'TR-03 の問題がありません');
+    return found.message;
+  }
+
+  /** 問題の文の、「（」の前。AC の番号。 */
+  function acsOf(problems: readonly Problem[]): string[] {
+    return problems.map((problem) => problem.message.split('（')[0] ?? '');
+  }
+
+  const DUE: readonly (readonly [CurrentStage, readonly string[]])[] = [
+    ['なし', []],
+    ['R1', ['AC-01', 'AC-04', 'AC-06']],
+    ['R2', ['AC-01', 'AC-02', 'AC-04', 'AC-05', 'AC-06']],
+    ['R3', ['AC-01', 'AC-02', 'AC-03', 'AC-04', 'AC-05', 'AC-06']],
+  ];
+  for (const [stage, expected] of DUE) {
+    test(`現在の段階が ${stage}：割り当てた段階（複数あれば、最も早い段階）が、その段階までの AC を、検査する（${expected.join('・') || '検査する AC なし'}）`, () => {
+      const problems = run([], stage).problems;
+      assert.deepEqual(
+        rulesOf(problems),
+        expected.map(() => 'TR-03'),
+      );
+      assert.deepEqual(acsOf(problems), expected);
+    });
+  }
+
+  test('現在の段階が「なし」なら、検査しない（試験が1つもなくても）。検査した AC の数は 0', () => {
+    const result = run([], 'なし');
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.dueAcCount, 0);
+  });
+
+  test('対応表の AC の行がなければ（読めていない）、検査しない', () => {
+    assert.deepEqual(run([], 'R3', []), {
+      problems: [],
+      fileCount: 0,
+      testCount: 0,
+      dueAcCount: 0,
+    });
+  });
+
+  test('段階が1つもない AC の行（stages が空）は、いつ検査するかが決まらないので、検査しない', () => {
+    const rows: readonly StagedAc[] = [{ id: 'AC-01', stages: [] }];
+    assert.deepEqual(run([], 'R3', rows), {
+      problems: [],
+      fileCount: 0,
+      testCount: 0,
+      dueAcCount: 0,
+    });
+  });
+
+  test('問題の文の初めに、AC の番号と、その AC を検査し始める段階（書いた順ではなく、最も早い段階）を添える', () => {
+    const heads = run([], 'R3').problems.map((problem) => problem.message.split('：')[0]);
+    assert.deepEqual(heads, [
+      'AC-01（R1 から）',
+      'AC-02（R2 から）',
+      'AC-03（R3 から）',
+      'AC-04（R1 から）',
+      'AC-05（R2 から）',
+      'AC-06（R1 から）',
+    ]);
+  });
+
+  test('検査した AC の数を返す。試験があって、問題がなくても、数える', () => {
+    const files = [fileOf('E2E', [{ title: '@AC-01' }, { title: '@AC-04' }, { title: '@AC-06' }])];
+    const result = run(files, 'R1');
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.dueAcCount, 3);
+    assert.equal(run([], 'R2').dueAcCount, 5);
+    assert.equal(run([], 'R3').dueAcCount, 6);
+  });
+
+  for (const layer of LAYERS) {
+    test(`${layer}：AC のタグがあって、動かしている試験は、どの層でも、数える`, () => {
+      assert.deepEqual(
+        run([fileOf(layer, [{ title: '確かめる @AC-01' }])], 'R1', AC_01).problems,
+        [],
+      );
+    });
+  }
+
+  test('1つの試験に AC のタグが2つあれば、2つの AC に数える', () => {
+    const rows: readonly StagedAc[] = [
+      { id: 'AC-01', stages: ['R1'] },
+      { id: 'AC-02', stages: ['R1'] },
+    ];
+    assert.deepEqual(run([fileOf('E2E', [{ title: '@AC-01 @AC-02' }])], 'R1', rows).problems, []);
+  });
+
+  test('ほかのファイル・ほかの層の試験も、数える', () => {
+    const files = [
+      fileOf('E2E', [{ title: '休み中 @AC-01', skipped: true }]),
+      fileOf('UT', [{ title: '@AC-01' }]),
+    ];
+    assert.deepEqual(run(files, 'R1', AC_01).problems, []);
+  });
+
+  test('動かす試験が1つでもあれば、動かさない試験が、ほかにあっても、問題にしない', () => {
+    const file = fileOf('E2E', [
+      { title: '休み中 @AC-01', skipped: true },
+      { title: '揺れる @AC-01 @quarantine' },
+      { title: '動く @AC-01' },
+    ]);
+    assert.deepEqual(run([file], 'R1', AC_01).problems, []);
+  });
+
+  test('別の AC のタグでは、数えない', () => {
+    const problems = run([fileOf('E2E', [{ title: '@AC-02' }])], 'R1', AC_01).problems;
+    assert.deepEqual(acsOf(problems), ['AC-01']);
+    assert.ok(!problems[0]?.message.includes('数えなかった試験'), problems[0]?.message);
+  });
+
+  test('describe のタイトルの AC のタグは、中の試験に引き継がれないので、数えない（TR-02 も示す）', () => {
+    const file = fileOf('E2E', [
+      { kind: 'describe', title: 'グループ @AC-01', line: 1 },
+      { title: '@env 中の試験', line: 2 },
+    ]);
+    const { problems } = run([file], 'R1', AC_01);
+    assert.deepEqual(rulesOf(problems), ['TR-02', 'TR-03']);
+    assert.ok(!problems[1]?.message.includes('数えなかった試験'), problems[1]?.message);
+  });
+
+  const NOT_COUNTED: readonly (readonly [string, Spec, string])[] = [
+    ['動かさない試験', { title: '休み中 @AC-01', skipped: true }, '動かさない'],
+    ['@quarantine の試験', { title: '揺れる @AC-01 @quarantine' }, '@quarantine'],
+    [
+      '外側の describe の @quarantine',
+      { title: '揺れる @AC-01', inherited: ['quarantine'] },
+      '@quarantine',
+    ],
+    ['@spike の試験', { title: '技術スパイク @AC-01 @spike' }, '@spike'],
+    ['外側の describe の @spike', { title: '技術スパイク @AC-01', inherited: ['spike'] }, '@spike'],
+    ['@env の試験', { title: '足場 @AC-01 @env' }, '@env'],
+    ['外側の describe の @env', { title: '足場 @AC-01', inherited: ['env'] }, '@env'],
+  ];
+  for (const [name, spec, reason] of NOT_COUNTED) {
+    test(`数えない：${name}。数えなかった試験として、場所と理由（${reason}）を示す`, () => {
+      const problems = run([fileOf('E2E', [{ ...spec, line: 4 }])], 'R1', AC_01).problems;
+      assert.deepEqual(rulesOf(problems), ['TR-03']);
+      assert.ok(
+        problems[0]?.message.includes(`数えなかった試験：${PATH_OF.E2E}:4（${reason}）`),
+        problems[0]?.message,
+      );
+    });
+  }
+
+  test('数えない理由が複数あれば、決まった順（動かさない・@quarantine・@spike・@env）に、「・」でつなぐ', () => {
+    const file = fileOf('E2E', [
+      { title: '@AC-01 @env @spike @quarantine', skipped: true, line: 2 },
+    ]);
+    const problems = run([file], 'R1', AC_01).problems;
+    assert.ok(
+      problems[0]?.message.includes(
+        `数えなかった試験：${PATH_OF.E2E}:2（動かさない・@quarantine・@spike・@env）`,
+      ),
+      problems[0]?.message,
+    );
+  });
+
+  test('数えなかった試験は、ファイルの順、書いた行の順に、「、」でつなぐ。その AC のタグを持つ試験だけを示す', () => {
+    const files = [
+      fileOf('UI', [
+        { title: '@AC-01', skipped: true, line: 9 },
+        { title: '@AC-02', skipped: true, line: 10 },
+        { title: '@AC-01 @env', line: 3 },
+      ]),
+      fileOf('E2E', [{ title: '@AC-01 @quarantine', line: 5 }]),
+    ];
+    const problems = run(files, 'R1', AC_01).problems;
+    assert.ok(
+      problems[0]?.message.endsWith(
+        `数えなかった試験：${PATH_OF.UI}:9（動かさない）、${PATH_OF.UI}:3（@env）、${PATH_OF.E2E}:5（@quarantine）`,
+      ),
+      problems[0]?.message,
+    );
+  });
+
+  test('タイトルが読めない試験があれば、先に直すよう添える（その試験は、どの AC のタグも読めない）', () => {
+    const { problems } = run([fileOf('UT', [{ unreadable: true }])], 'R1', AC_01);
+    assert.ok(untestedMessage(problems).endsWith(HINT), untestedMessage(problems));
+  });
+
+  test('タイトルが読めないグループ（describe）があっても、先に直すよう添える（グループの印が、読めていない）', () => {
+    const file = fileOf('UT', [{ kind: 'describe', unreadable: true }]);
+    const { problems } = run([file], 'R1', AC_01);
+    assert.ok(untestedMessage(problems).endsWith(HINT), untestedMessage(problems));
+  });
+
+  test('形の違う AC タグの試験があれば、先に直すよう添える', () => {
+    const { problems } = run([fileOf('UT', [{ title: '@AC-1' }])], 'R1', AC_01);
+    assert.ok(untestedMessage(problems).endsWith(HINT), untestedMessage(problems));
+  });
+
+  test('形の違う AC タグが、ほかのタグと並んでいても、先に直すよう添える', () => {
+    const { problems } = run([fileOf('UT', [{ title: '@AC-1 @quarantine' }])], 'R1', AC_01);
+    assert.ok(untestedMessage(problems).endsWith(HINT), untestedMessage(problems));
+  });
+
+  test('タグのない試験は、読めない試験でも、形の違う AC タグでもないので、添えない', () => {
+    const { problems } = run([fileOf('UT', [{ title: 'タグのない試験' }])], 'R1', AC_01);
+    assert.ok(!untestedMessage(problems).includes('先に直してください'), untestedMessage(problems));
+  });
+
+  test('読めない試験も、形の違う AC タグもなければ、添えない（形の違う印は、AC タグではない）', () => {
+    const { problems } = run([fileOf('UT', [{ title: '@env' }, { title: '@Env' }])], 'R1', AC_01);
+    assert.ok(!untestedMessage(problems).includes('先に直してください'), untestedMessage(problems));
+  });
+
+  test('試験のファイルがなくても、渡された AC の行だけで、検査する', () => {
+    assert.deepEqual(acsOf(run([], 'R1', AC_01).problems), ['AC-01']);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // TR-04：読めない試験
 // ---------------------------------------------------------------------------------------------
 
@@ -423,6 +701,23 @@ describe('問題の並びと、数', () => {
     assert.equal(check(FILES).problems.length, 5);
   });
 
+  test('TR-03 は、TR-02 のあと、TR-04 の前に示す', () => {
+    const { problems } = check(FILES, {
+      misplaced: ['src/x.test.ts'],
+      acRows: [{ id: 'AC-13', stages: ['R1'] }],
+      stage: 'R1',
+    });
+    assert.deepEqual(rulesOf(problems), [
+      'TR-01',
+      'TR-01',
+      'TR-02',
+      'TR-02',
+      'TR-03',
+      'TR-04',
+      'TR-05',
+    ]);
+  });
+
   test('試験のファイルの数と、試験（test）の数を返す。describe は、試験に数えない', () => {
     const files = [
       fileOf('UT', [{ kind: 'describe' }, {}, {}]),
@@ -434,7 +729,7 @@ describe('問題の並びと、数', () => {
   });
 
   test('試験がなければ、問題も数も0', () => {
-    assert.deepEqual(check([]), { problems: [], fileCount: 0, testCount: 0 });
+    assert.deepEqual(check([]), { problems: [], fileCount: 0, testCount: 0, dueAcCount: 0 });
   });
 });
 
@@ -495,6 +790,69 @@ describe('問題の文の見本：直す人が読む文なので、文面も、�
       {
         rule: 'TR-02',
         message: `${at}:2：グループ（describe）「一覧 @AC-01」の @AC-01 は、中の試験に引き継がれません（AC のタグは、試験のタイトルに書いてください）`,
+      },
+    ]);
+  });
+
+  test('TR-03：試験が1つもない', () => {
+    assert.deepEqual(
+      check([], { acRows: [{ id: 'AC-13', stages: ['R1', 'R2'] }], stage: 'R2' }).problems,
+      [
+        {
+          rule: 'TR-03',
+          message:
+            'AC-13（R1 から）：現在の段階 R2 までに割り当てた AC ですが、@AC-13 のタグがあって、動かしている試験が、1つもありません',
+        },
+      ],
+    );
+  });
+
+  test('TR-03：数えなかった試験がある', () => {
+    const files = [
+      fileOf('E2E', [{ title: '休み中 @AC-13', skipped: true, line: 3 }]),
+      fileOf('UT', [{ title: '揺れる @AC-13 @quarantine @env', line: 8 }]),
+    ];
+    assert.deepEqual(
+      check(files, { acRows: [{ id: 'AC-13', stages: ['R1'] }], stage: 'R1' }).problems,
+      [
+        {
+          rule: 'TR-03',
+          message: `AC-13（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-13 のタグがあって、動かしている試験が、1つもありません。数えなかった試験：${PATH_OF.E2E}:3（動かさない）、${PATH_OF.UT}:8（@quarantine・@env）`,
+        },
+      ],
+    );
+  });
+
+  test('TR-03：読めない試験か、形の違う AC タグがある', () => {
+    const files = [fileOf('UT', [{ unreadable: true, line: 2 }])];
+    const problems = check(files, {
+      acRows: [{ id: 'AC-13', stages: ['R1'] }],
+      stage: 'R1',
+    }).problems.filter((problem) => problem.rule === 'TR-03');
+    assert.deepEqual(problems, [
+      {
+        rule: 'TR-03',
+        message:
+          'AC-13（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-13 のタグがあって、動かしている試験が、1つもありません。タイトルが読めない試験か、形の違う AC タグがあります。TR-04・TR-02 を、先に直してください',
+      },
+    ]);
+  });
+
+  test('TR-03：数えなかった試験があり、かつ、読めない試験もある', () => {
+    const files = [
+      fileOf('UT', [
+        { title: '休み中 @AC-13', skipped: true, line: 1 },
+        { unreadable: true, line: 2 },
+      ]),
+    ];
+    const problems = check(files, {
+      acRows: [{ id: 'AC-13', stages: ['R1'] }],
+      stage: 'R1',
+    }).problems.filter((problem) => problem.rule === 'TR-03');
+    assert.deepEqual(problems, [
+      {
+        rule: 'TR-03',
+        message: `AC-13（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-13 のタグがあって、動かしている試験が、1つもありません。数えなかった試験：${PATH_OF.UT}:1（動かさない）。タイトルが読めない試験か、形の違う AC タグがあります。TR-04・TR-02 を、先に直してください`,
       },
     ]);
   });
@@ -602,6 +960,52 @@ describe('実際の試験の書き方（discoverTests と組み合わせる）',
       '});',
     ]);
     assert.deepEqual(check([file]).problems, []);
+  });
+
+  test('test.skip・test.fixme の試験と、@quarantine のグループの中の試験は、AC を確かめる試験に数えない', () => {
+    const file = fromSource('E2E', [
+      "test.skip('休み中 @AC-01', () => {});",
+      "test.fixme('直す @AC-02', () => {});",
+      "test.describe('不安定 @quarantine', () => {",
+      "  test('揺れる @AC-13', () => {});",
+      '});',
+    ]);
+    const { problems } = check([file], {
+      acRows: [
+        { id: 'AC-01', stages: ['R1'] },
+        { id: 'AC-02', stages: ['R1'] },
+        { id: 'AC-13', stages: ['R1'] },
+      ],
+      stage: 'R1',
+    });
+    assert.deepEqual(rulesOf(problems), ['TR-03', 'TR-03', 'TR-03']);
+    assert.match(problems[0]?.message ?? '', /tests\/e2e\/a\.spec\.ts:1（動かさない）/);
+    assert.match(problems[1]?.message ?? '', /tests\/e2e\/a\.spec\.ts:2（動かさない）/);
+    assert.match(problems[2]?.message ?? '', /tests\/e2e\/a\.spec\.ts:4（@quarantine）/);
+  });
+
+  test('本体のない宣言（it(タイトル)）は、動かさない試験なので、数えない', () => {
+    const file = fromSource('UT', ["it('本体がない @AC-01');"]);
+    const { problems } = check([file], { acRows: [{ id: 'AC-01', stages: ['R1'] }], stage: 'R1' });
+    assert.deepEqual(rulesOf(problems), ['TR-03']);
+    assert.match(problems[0]?.message ?? '', /tests\/unit\/a\.test\.ts:1（動かさない）/);
+  });
+
+  test('describe の中の動かす試験は、AC を確かめる試験に数える（表をはさんだ書き方も）', () => {
+    const file = fromSource('E2E', [
+      "test.describe('一覧', () => {",
+      "  test('取り込める @AC-01', () => {});",
+      '  test.each([1, 2])(',
+      "    '値 %s を開ける @AC-02',",
+      '    () => {},',
+      '  );',
+      '});',
+    ]);
+    const rows: readonly StagedAc[] = [
+      { id: 'AC-01', stages: ['R1'] },
+      { id: 'AC-02', stages: ['R1'] },
+    ];
+    assert.deepEqual(check([file], { acRows: rows, stage: 'R1' }).problems, []);
   });
 
   test('試験の数は、test と it の宣言の数（describe は数えない）', () => {

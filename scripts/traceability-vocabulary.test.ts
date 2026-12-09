@@ -6,9 +6,12 @@ import { fileURLToPath } from 'node:url';
 import * as traceability from './check-traceability.ts';
 import {
   classifyTestFile,
+  CURRENT_STAGES,
+  isCurrentStage,
   type Layer,
   LAYERS,
   MARKERS,
+  NO_STAGE,
   parseTags,
   STAGES,
   type Tag,
@@ -42,6 +45,31 @@ describe('層・段階・印の一覧', () => {
 
   test('印は、spike（技術スパイク）、env（試験の実行環境の確認）、quarantine（不安定な試験を外す）の3つ', () => {
     assert.deepEqual([...MARKERS], ['spike', 'env', 'quarantine']);
+  });
+
+  test('「現在の段階」の値は、段階（R1・R2・R3）と、段階がまだ始まっていないことを表す「なし」', () => {
+    assert.equal(NO_STAGE, 'なし');
+    assert.deepEqual([...CURRENT_STAGES], ['R1', 'R2', 'R3', 'なし']);
+  });
+
+  test('isCurrentStage は、一覧の値だけを受ける（綴りの揺れや、前後の空白は、受けない）', () => {
+    for (const value of CURRENT_STAGES) {
+      assert.equal(isCurrentStage(value), true, value);
+    }
+    for (const value of [
+      '',
+      'r1',
+      'R4',
+      'R0',
+      'R1・R2',
+      'R1〜R3',
+      ' R1',
+      'なし ',
+      'none',
+      '無し',
+    ]) {
+      assert.equal(isCurrentStage(value), false, JSON.stringify(value));
+    }
   });
 });
 

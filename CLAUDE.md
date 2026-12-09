@@ -25,7 +25,7 @@
 
 1. **手動テストを前提にしない。** 合否はすべて自動試験で決めます。「手で確認してください」という手順を書かない・残さない。
 2. **見た目の変更には画像比較（`toHaveScreenshot`）を付ける。** あわせて、位置や計算済みスタイルの検査も書く（`docs/04-ui-design.md` §9）。基準画像はローカルの `--update-snapshots` で作らず、CIの専用ジョブで作る（`docs/05-test-plan.md` §5.2）。
-3. **試験を先に書く。** 失敗するのを確かめてから実装する。試験のタイトルには `@AC-xx` を付ける（足場の試験は `@env`、技術スパイクは `@spike`。`pnpm check:trace` が検査する。`docs/05` §10）。
+3. **試験を先に書く。** 失敗するのを確かめてから実装する。試験のタイトルには `@AC-xx` を付ける（足場の試験は `@env`、技術スパイクは `@spike`。`pnpm check:trace` が検査する。「現在の段階」（`docs/12` の冒頭の表）までの AC に、タグを持つ動く試験がないときも失敗する。`docs/05` §10）。
 4. **設計書にないことを推測で決めない。** 型・名前・ファイル配置・振る舞いが設計書で決まっていなければ、実装の前に質問する。設計と実装を変える場合は、設計書を先に直して同じプルリクエストに含める。
 5. **`vendor/foliate-js/` を直接編集しない。** 変更が必要なら `patches/foliate-js/` にパッチを置き、理由と試験を記録する。foliate-js を import してよいのは `src/renderer/adapters/foliate/` だけ。
 6. **セキュリティの設定を緩めない。** 試験を通すためであっても、次を変えない：CSP（`script-src 'self'`）、通信の遮断、権限の拒否、遷移・新規窓の拒否、`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、ヒューズ。変える必要があると思ったら、作業を止めて質問する。
@@ -64,7 +64,7 @@
 | `pnpm test:e2e` | 実Electronの試験（先に `pnpm build`） |
 | `pnpm test:package` | 配布物の署名・ヒューズの検査（先に `pnpm package`） |
 | `pnpm test:all` | 上の試験をすべて |
-| `pnpm check:trace` | ACと試験の対応の検査 |
+| `pnpm check:trace` | ACと試験の対応の検査（手元で別の段階を試すときは `pnpm check:trace --stage R1`。CI では使わない） |
 | `pnpm check:version` | 版の検査（`package.json`・`CHANGELOG.md`・タグ名。`--tag <タグ名>`。`docs/09` §8.1） |
 | `pnpm make:tag <タグ名> <コミット> --title "…"` | 注釈付きのタグを作って push する（`docs/09` §3） |
 
