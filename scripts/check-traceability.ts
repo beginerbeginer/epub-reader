@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { type Layer, LAYERS, type Stage, STAGES } from './traceability-vocabulary.ts';
 
 // 要件定義書と、要件・設計・テストの対応表（docs/12-traceability.md）の、食い違いの検査（docs/05 §10）。
 // 使い方：node scripts/check-traceability.ts [--root <リポジトリの根>]（pnpm check:trace。CI の Linux ジョブ）
@@ -45,13 +46,11 @@ import { parseArgs } from 'node:util';
 // - コードフェンスの中の表や見出し、同じ語を含む見出しの節が2つあるときの、後ろの節は、考えない。いまの設計書では
 //   起きず、そこまで厳密に読むと、パーサを作ることになる。
 
-/** 試験の層（テスト計画書§2）。 */
-export const LAYERS = ['UT', 'PT', 'MT', 'UI', 'VRT', 'EC', 'E2E', 'PKG', 'PERF'] as const;
-export type Layer = (typeof LAYERS)[number];
-
-/** 段階（要件定義書§3.3）。順に進む。 */
-export const STAGES = ['R1', 'R2', 'R3'] as const;
-export type Stage = (typeof STAGES)[number];
+// 層と段階の一覧は、試験の見つけ方（discover-tests.ts）と共有するので、scripts/traceability-vocabulary.ts に置いた。
+// ここに写しを持たず、再公開するだけにして、一覧が2つに割れないようにする。ここから import している
+// 試験（check-traceability.test.ts）と、M0-08a の公開の形を、変えないためでもある。
+export { LAYERS, STAGES };
+export type { Layer, Stage };
 
 function isLayer(value: string): value is Layer {
   return (LAYERS as readonly string[]).includes(value);
