@@ -417,8 +417,19 @@ const BOOK_CSS =
 // 組み立て
 // ---------------------------------------------------------------------------------------------
 
-/** F-03 のEPUBと、期待値を作る。何度呼んでも、同じバイト列・同じ期待値になる。 */
-export function buildF03(): F03Book {
+/** F-03 の、EPUBの元になる仕様（EpubSpec）と、期待値。 */
+export interface F03Parts {
+  readonly spec: EpubSpec;
+  readonly expected: F03Expected;
+}
+
+/**
+ * F-03 の仕様と期待値を作る。何度呼んでも、同じ内容になる。
+ *
+ * EPUBのバイト列まで組み立てずに、仕様を返す。壊した本（controls.ts）は、この仕様から
+ * 組み立てた項目の一覧に手を加えて作る。F-03 を、バイト列から解いて作り直すことはしない。
+ */
+export function f03Parts(): F03Parts {
   const built = CHAPTERS.map((definition, index) => buildChapter(index, definition));
   const chapters = built.map((chapter) => chapter.expected);
   const toc = buildToc(chapters);
@@ -464,8 +475,7 @@ export function buildF03(): F03Book {
   };
 
   return {
-    id: ID,
-    epub: buildEpub(spec),
+    spec,
     expected: {
       id: ID,
       identifier: spec.identifier,
@@ -505,4 +515,10 @@ export function buildF03(): F03Book {
       },
     },
   };
+}
+
+/** F-03 のEPUBと、期待値を作る。何度呼んでも、同じバイト列・同じ期待値になる。 */
+export function buildF03(): F03Book {
+  const { spec, expected } = f03Parts();
+  return { id: ID, epub: buildEpub(spec), expected };
 }

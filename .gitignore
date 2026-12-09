@@ -9,6 +9,9 @@ test-results/
 coverage/
 tests/fixtures/generated/
 
+# 取得した外部の道具（EPUBCheck。scripts/epubcheck.ts が、固定した版を取得して展開する）
+tools/
+
 # 手持ちの本・個人のデータ（著作物を入れない）
 *.epub
 !tests/fixtures/samples/**/*.epub

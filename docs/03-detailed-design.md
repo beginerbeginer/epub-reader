@@ -85,11 +85,11 @@ epub-reader/
 │  ├─ e2e/                      Playwright _electron（パッケージ前のビルド）
 │  ├─ package/                  配布物の検査（署名、ヒューズ）
 │  ├─ fixtures/
-│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts）、本ごとの生成（f03.ts など）、生成の入り口（main.ts）と、その試験（*.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts）
+│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts）、本ごとの生成（f03.ts など）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、その試験（*.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts）
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、foliate-js のパッチの適用（apply-foliate-patches.ts）、トレーサビリティ検査など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査など
 └─ docs/                        設計書一式
 ```
 

@@ -1,13 +1,16 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { buildControls, type ControlBook } from './controls.ts';
 import { buildF03 } from './f03.ts';
 
 // 合成EPUBの生成の入り口（docs/05 §3.2）。
 // 使い方：node tests/fixtures/build/main.ts [--out <フォルダ>]
 //
-// 本ごとに、EPUB（<ID>.epub）と、試験が正解として使う期待値（<ID>.expected.json）を書き、
-// 書いた本の一覧（manifest.json）を書く。出力先の既定は tests/fixtures/generated/（Git に入れない）。
+// 正常本ごとに、EPUB（<ID>.epub）と、試験が正解として使う期待値（<ID>.expected.json）を書く。
+// 検査の対照にする壊した本（controls.ts）は、EPUB（<ID>.epub）だけを書く。書いた本の一覧
+// （manifest.json）には、正常本（fixtures）と壊した本（controls）を分けて載せる。
+// 出力先の既定は tests/fixtures/generated/（Git に入れない）。
 //
 // あえてやらなかったこと：
 // - 出力先のフォルダの中身を消さない。生成物だけが入るフォルダだが、消す処理は、指定を誤ったときの
@@ -17,6 +20,8 @@ import { buildF03 } from './f03.ts';
 // - 一時ファイルに書いてから入れ替える書き方をしない。壊れても、作り直せる試験データだから。
 //   ただし、本の名前の誤り（ファイル名にできない、重なる）は、どれも書く前に、まとめて検査する。
 //   途中まで書いて止まると、どの本が新しく、どれが古いか、わからなくなる。
+// - 壊した本を、正常本と同じ一覧（fixtures）に混ぜない。混ぜると、「正常本は、すべて EPUBCheck を
+//   通る」と読む側（scripts/epubcheck.ts）が、壊した本を、不合格として落としてしまう。
 
 /** 本のEPUBと期待値。 */
 export interface FixtureBook {
@@ -35,8 +40,20 @@ export interface ManifestEntry {
   readonly expected: string;
 }
 
+/** 一覧に載せる、壊した本。 */
+export interface ManifestControlEntry {
+  readonly id: string;
+  /** EPUB のファイル名（出力先からの相対）。 */
+  readonly epub: string;
+  /** 何を壊したか。 */
+  readonly defect: string;
+  /** EPUBCheck が、エラーとして報告するはずのID。 */
+  readonly expectedErrorId: string;
+}
+
 export interface Manifest {
   readonly fixtures: readonly ManifestEntry[];
+  readonly controls: readonly ManifestControlEntry[];
 }
 
 /** 出力先の既定：tests/fixtures/generated/。 */
@@ -52,9 +69,10 @@ export function buildAll(): FixtureBook[] {
   return [buildF03()];
 }
 
-function checkBooks(books: readonly FixtureBook[]): void {
+/** 正常本と壊した本の名前を、合わせて検査する。ファイルは、同じ出力先に並ぶ。 */
+function checkNames(ids: readonly string[]): void {
   const seen = new Set<string>();
-  for (const { id } of books) {
+  for (const id of ids) {
     if (!SAFE_ID.test(id)) {
       throw new RangeError(
         `本の名前 ${JSON.stringify(id)} は、ファイル名に使えない。英数字とハイフンだけで、英数字から始める`,
@@ -72,14 +90,15 @@ function toJson(value: unknown): string {
 }
 
 /**
- * 本ごとのEPUBと期待値、一覧（manifest.json）を、出力先に書く。出力先がなければ、親ごと作る。
- * 同じ名前のファイルは上書きし、ほかのファイルには触れない。
+ * 本ごとのEPUBと期待値、壊した本のEPUB、一覧（manifest.json）を、出力先に書く。出力先がなければ、
+ * 親ごと作る。同じ名前のファイルは上書きし、ほかのファイルには触れない。
  */
 export function writeFixtures(
   outputDirectory: string,
   books: readonly FixtureBook[] = buildAll(),
+  controls: readonly ControlBook[] = buildControls(),
 ): Manifest {
-  checkBooks(books);
+  checkNames([...books.map((book) => book.id), ...controls.map((control) => control.id)]);
   mkdirSync(outputDirectory, { recursive: true });
 
   const fixtures: ManifestEntry[] = [];
@@ -93,7 +112,20 @@ export function writeFixtures(
     writeFileSync(join(outputDirectory, entry.expected), toJson(book.expected));
     fixtures.push(entry);
   }
-  const manifest: Manifest = { fixtures };
+
+  const controlEntries: ManifestControlEntry[] = [];
+  for (const control of controls) {
+    const entry: ManifestControlEntry = {
+      id: control.id,
+      epub: `${control.id}.epub`,
+      defect: control.defect,
+      expectedErrorId: control.expectedErrorId,
+    };
+    writeFileSync(join(outputDirectory, entry.epub), control.epub);
+    controlEntries.push(entry);
+  }
+
+  const manifest: Manifest = { fixtures, controls: controlEntries };
   writeFileSync(join(outputDirectory, MANIFEST_NAME), toJson(manifest));
   return manifest;
 }
@@ -123,9 +155,13 @@ function main(args: readonly string[]): number {
   try {
     const { outputDirectory } = parseOptions(args);
     const manifest = writeFixtures(outputDirectory);
-    console.log(`${String(manifest.fixtures.length)} 冊を書きました：${outputDirectory}`);
+    const count = manifest.fixtures.length + manifest.controls.length;
+    console.log(`${String(count)} 冊を書きました：${outputDirectory}`);
     for (const entry of manifest.fixtures) {
       console.log(`  ${entry.id}：${entry.epub}、${entry.expected}`);
+    }
+    for (const entry of manifest.controls) {
+      console.log(`  ${entry.id}（壊した本。${entry.defect}）：${entry.epub}`);
     }
     return 0;
   } catch (error) {

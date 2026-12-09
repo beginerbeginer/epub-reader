@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   # Linux で動かす層（テスト計画書§9.2）。macOS の層は、下の macos ジョブ。
-  # まだ無いスクリプト（pnpm fixtures、check:trace、package）は呼ばない（W-05）。できたタスクで足す
+  # まだ無いスクリプト（check:trace、package）は呼ばない（W-05）。できたタスクで足す
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -45,6 +45,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
 
+      # EPUBCheck（pnpm fixtures）を動かす Java。EPUBCheck 自体は、固定した版を、固定した SHA-256 で
+      # 照合して取得する（scripts/epubcheck.ts）。Java の版は、docs/10 §6.1 の表に合わせる
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
       # 手元と同じ版の依存を、ロックファイルのとおりに入れる。ロックファイルが package.json と
       # 食い違っていたら、直さずに失敗させる
       - run: pnpm install --frozen-lockfile
@@ -54,6 +61,8 @@ jobs:
       - run: pnpm test:scripts
       - run: pnpm test:unit
       - run: pnpm test:main
+      # 試験用EPUBを生成し、EPUBCheck で検査する（正常本はエラー0件、壊した本は想定したエラー）
+      - run: pnpm fixtures
 
   # macOS で動かす層（テスト計画書§9.2）：UI・画像比較・エンジン契約・実 Electron。
   # T1 は案A（GitHub の macOS 実行環境）に決めた。リポジトリが公開なので、標準のランナーは無料。
