@@ -14,7 +14,7 @@ async function lintCode(filePath: string, code: string) {
     cwd: root,
     overrideConfigFile: true,
     overrideConfig: [
-      { files: ['**/*.{ts,tsx}'], languageOptions: { parser: tseslint.parser } },
+      { files: ['**/*.{ts,tsx,mts,cts}'], languageOptions: { parser: tseslint.parser } },
       ...dependencyRules,
     ],
   });
@@ -686,6 +686,117 @@ describe('domain・application は自層と許可先だけを import する（�
       title: 'application の深い階層から domain',
       file: 'src/renderer/application/services/deep/x.ts',
       code: "import { a } from '../../../domain/ordering';\nexport const x = a;\n",
+    },
+  ]);
+});
+
+// Codex の3回目の指摘への対応：拡張子を変えても規則が効くこと、未知のディレクトリを経由した抜け道を塞ぐこと。
+describe('ファイルの拡張子（.tsx・.mts・.cts・.js・.jsx・.mjs・.cjs）', () => {
+  violates('D-06', [
+    {
+      title: 'shared の .tsx から react の再エクスポート',
+      file: 'src/shared/example.tsx',
+      code: "export { version } from 'react';\n",
+    },
+    {
+      title: 'shared の .tsx で DOM（document）',
+      file: 'src/shared/example.tsx',
+      code: 'export const x = document.title;\n',
+    },
+    {
+      title: 'shared の .mts から node:fs',
+      file: 'src/shared/example.mts',
+      code: "import { readFile } from 'node:fs';\nexport const x = readFile;\n",
+    },
+    {
+      title: 'shared の .cts の import x = require(node:fs)',
+      file: 'src/shared/example.cts',
+      code: "import fs = require('node:fs');\nexport const x = fs;\n",
+    },
+    {
+      title: 'shared の .js から node:fs',
+      file: 'src/shared/example.js',
+      code: "import { readFile } from 'node:fs';\nexport const x = readFile;\n",
+    },
+    {
+      title: 'shared の .jsx から node:fs',
+      file: 'src/shared/example.jsx',
+      code: "import { readFile } from 'node:fs';\nexport const x = readFile;\n",
+    },
+    {
+      title: 'shared の .mjs から node:fs',
+      file: 'src/shared/example.mjs',
+      code: "import { readFile } from 'node:fs';\nexport const x = readFile;\n",
+    },
+    {
+      title: 'shared の .cjs の require(node:fs)',
+      file: 'src/shared/example.cjs',
+      code: "const fs = require('node:fs');\nmodule.exports = fs;\n",
+    },
+  ]);
+  violates('D-05', [
+    {
+      title: 'main の .tsx から renderer',
+      file: 'src/main/example.tsx',
+      code: "import { a } from '../renderer/domain/ordering';\nexport const x = a;\n",
+    },
+    {
+      title: 'preload の .mts から main',
+      file: 'src/preload/example.mts',
+      code: "import { a } from '../main/index';\nexport const x = a;\n",
+    },
+  ]);
+  violates('D-01', [
+    {
+      title: 'domain の .js から adapters',
+      file: 'src/renderer/domain/example.js',
+      code: "import { a } from '../adapters/memory/storage';\nexport const x = a;\n",
+    },
+  ]);
+  complies([
+    {
+      title: 'shared の .tsx の中の import',
+      file: 'src/shared/example.tsx',
+      code: "import { a } from './ids';\nexport const x = a;\n",
+    },
+  ]);
+});
+
+describe('src の未知のディレクトリは shared と外部パッケージだけを import できる', () => {
+  violates('未知のディレクトリ', [
+    {
+      title: '未知のディレクトリから Electron',
+      file: 'src/common/example.ts',
+      code: "import { app } from 'electron';\nexport const x = app;\n",
+    },
+    {
+      title: '未知のディレクトリから renderer',
+      file: 'src/common/example.ts',
+      code: "import { a } from '../renderer/domain/ordering';\nexport const x = a;\n",
+    },
+    {
+      title: '未知のディレクトリから main',
+      file: 'src/common/example.ts',
+      code: "import { a } from '../main/index';\nexport const x = a;\n",
+    },
+  ]);
+  violates('D-04', [
+    {
+      title: '未知のディレクトリから foliate-js',
+      file: 'src/common/example.ts',
+      code: "import { a } from 'foliate-js/view.js';\nexport const x = a;\n",
+    },
+  ]);
+  complies([
+    {
+      title: '未知のディレクトリから shared',
+      file: 'src/common/example.ts',
+      code: "import type { Book } from '../shared/types/book';\nexport type X = Book;\n",
+    },
+    {
+      title: '未知のディレクトリから外部パッケージ',
+      file: 'src/common/example.ts',
+      code: "import { z } from 'zod';\nexport const x = z;\n",
     },
   ]);
 });

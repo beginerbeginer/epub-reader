@@ -272,15 +272,25 @@ const d05Renderer = deny(
   'D-05 renderer は main・preload を import できない。共有物は shared に置く',
 );
 
-const ts = '*.{ts,tsx}';
+// 拡張子を変えるだけで規則を回避できないように、TypeScript 系と JavaScript 系のすべてを対象にする。
+// src に JavaScript を置く予定はないが、置かれたときに検査の外になるほうが危険なため。
+const ts = '*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 // 広いゾーンを先に、狭いゾーンを後に置く。ESLint は、同じファイルに複数のブロックが当たると
 // 規則の設定を合成せず、後のブロックで丸ごと置き換える。そのため、各ゾーンが必要な検査をすべて持つ。
 const zones: readonly Zone[] = [
   {
-    // どのゾーンにも当たらない場所（新しいディレクトリ）でも、最低限の規則を効かせる
+    // src の未知のディレクトリ（まだ層が決まっていない場所）。ここを経由すると、shared・main・preload・
+    // domain などが禁止している依存を、1つ挟んで回避できてしまう。そのため、shared と外部パッケージだけを
+    // 許可リストにして、新しいディレクトリを作るときに、設計書と規則へ層を足すよう促す
     files: [`src/**/${ts}`],
-    options: { label: 'D-04', deny: d04 },
+    options: {
+      label: 'D-04',
+      allow: ['shared', 'package'],
+      allowMessage:
+        '未知のディレクトリは shared と外部パッケージだけを import できる。新しいディレクトリを作るときは、設計書（docs/03 §3）と scripts/dependency-rules.ts に層を足す',
+      deny: d04,
+    },
   },
   {
     // adapters 直下のファイル、foliate 以外のアダプタ、エントリーポイント、styles など。
@@ -342,7 +352,7 @@ const zones: readonly Zone[] = [
   },
   {
     // D-05 main は renderer・preload を import しない
-    files: ['src/main/**/*.ts'],
+    files: [`src/main/**/${ts}`],
     options: {
       label: 'D-04・D-05',
       deny: {
@@ -356,7 +366,7 @@ const zones: readonly Zone[] = [
   },
   {
     // D-05 preload は renderer・main を import しない（shared だけ）
-    files: ['src/preload/**/*.ts'],
+    files: [`src/preload/**/${ts}`],
     options: {
       label: 'D-04・D-05',
       deny: {
@@ -370,7 +380,7 @@ const zones: readonly Zone[] = [
   },
   {
     // D-06 shared は Node.js にも DOM にも依存しない
-    files: ['src/shared/**/*.ts'],
+    files: [`src/shared/**/${ts}`],
     options: {
       label: 'D-06',
       deny: {
