@@ -1,0 +1,204 @@
+# EPUBリーダー 環境構築・ビルド手順書
+
+| 項目 | 内容 |
+|---|---|
+| 版 | 0.1 |
+| 作成日 | 2026-12-05 |
+| 対象 | 開発者（本人）と Claude Code |
+| 入力 | 基本設計書 v0.3（§3.3、§3.3.1、§3.5）、詳細設計書 v0.1、テスト計画書 v0.1 |
+
+凡例：【推測】は作成者の判断、【要確認】は着手時に確かめる事項。版番号は2026-12-05の調査時点の値。着手時（M0-01）に最新の安定版を確認し、本書と `package.json` を同時に更新する。
+
+---
+
+## 1. 必要なもの
+
+| もの | 版・条件 | 用途 |
+|---|---|---|
+| Mac | Apple Silicon、macOSの最新版または1つ前のメジャー版 | 開発、試験、ビルド |
+| Xcode Command Line Tools | 最新 | `git`、`codesign` |
+| Git | Command Line Tools に含まれるもの | サブモジュールを含む取得 |
+| Node.js | 26 LTS（`.node-version` で固定） | 開発ツールの実行。アプリ本体はElectron同梱のNode.jsで動く |
+| バージョン管理ツール | mise、fnm、nodenv のどれか（`.node-version` を読めるもの） | Node.jsの版をそろえる |
+| pnpm | 11系（`package.json` の `packageManager` で固定） | パッケージ管理 |
+| Java | 21（Temurin など） | EPUBCheck の実行 |
+
+pnpmの導入方法は、Node.js 26にCorepackが同梱されているかで変わる【要確認：Node.js 25以降でCorepackの同梱をやめる方針が出ている】。同梱されていれば `corepack enable` を使い、なければ `npm install -g pnpm@<固定した版>` で入れる。
+
+## 2. 初回のセットアップ
+
+```bash
+# 1. サブモジュール（foliate-js）を含めて取得
+git clone --recurse-submodules <リポジトリのURL> epub-reader
+cd epub-reader
+
+# 2. Node.js の版をそろえる（例：mise）
+mise install
+
+# 3. 依存を入れる
+pnpm install
+
+# 4. Playwright のブラウザ（Chromium だけ）
+pnpm exec playwright install chromium
+
+# 5. 試験用EPUBを生成し、EPUBCheck で検査
+pnpm fixtures
+
+# 6. 動作確認（すべて自動試験）
+pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:main
+```
+
+既存の取得物でサブモジュールが空のときは、`git submodule update --init --recursive` を実行する。
+
+### 2.1 ビルドスクリプトの許可（pnpm 11）
+
+pnpm 11 では、依存のインストール時に実行されるビルドスクリプトを、`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけに限る。許可していないビルドスクリプトがあると、インストールが失敗する【要確認：失敗の仕方とエラーコードは着手時の版で確認】。
+
+| パッケージ | 許可 | 理由 |
+|---|---|---|
+| `electron` | 許可 | Electron本体のバイナリを取得するため |
+| `esbuild` | 許可 | Viteが使うバイナリのため |
+| その他 | 原則拒否 | 必要になったら理由を書いて追加する |
+
+Playwrightのブラウザは、インストールスクリプトではなく、§2 の手順4で明示的に入れる。
+
+`.npmrc` には、レジストリと認証の設定以外を書かない（pnpm 11 では他の設定を `pnpm-workspace.yaml` に書く）。
+
+## 3. 日々の開発
+
+| やりたいこと | コマンド |
+|---|---|
+| Electronで起動 | `pnpm dev` |
+| rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
+| 型検査・lint | `pnpm typecheck`、`pnpm lint` |
+| 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
+| UI・画像比較・エンジン契約 | `pnpm test:ui`、`pnpm test:vrt`、`pnpm test:engine` |
+| 実Electronの試験 | `pnpm build && pnpm test:e2e` |
+| すべての試験 | `pnpm test:all` |
+
+### 3.1 データフォルダ
+
+| 場面 | 場所 |
+|---|---|
+| 製品（`pnpm package` で作った `.app`） | `~/Library/Application Support/<productName>/ReaderData/` |
+| 開発（`pnpm dev`） | 製品と分けるため、開発用の `productName`（例：末尾に `-dev`）を使う【推測】 |
+| 実Electronの試験 | `READER_TEST_USER_DATA` で指定した一時フォルダ（試験用ビルドだけで有効） |
+
+開発中に製品のデータフォルダを壊さないよう、`pnpm dev` と製品で場所を分ける。
+
+## 4. ビルドとパッケージ
+
+### 4.1 手順
+
+```bash
+pnpm build          # main・preload・renderer をビルド（out/）
+pnpm package        # .app を作る（dist/）
+pnpm test:package   # 署名とヒューズを検査
+```
+
+### 4.2 electron-builder の主な設定
+
+設定ファイルは `electron-builder.yml`。主な項目を次に示す。キーの綴りは着手時の版の資料で確かめる【要確認：版によって `mac.identity` と `mac.sign.identity` の表記が異なる】。
+
+| 項目 | 値 | 理由 |
+|---|---|---|
+| `appId` | 例：`local.<名前>.epubreader` | 自分用 |
+| `productName` | アプリ名 | データフォルダの名前にもなる |
+| `mac.target` | `dir`（必要なら `zip`）、`arch: arm64` | 自分のMacで使うだけなので、インストーラ（dmg）は作らない |
+| 署名のID | `-`（アドホック署名） | Apple Developer の証明書を使わない。Apple Siliconでは署名のない実行ファイルは動かないため、少なくともアドホック署名が要る |
+| `hardenedRuntime` | `false` | アドホック署名とHardened Runtimeを組み合わせると、追加のエンタイトルメントが要るため【推測】 |
+| 公証（notarize） | しない | 配布しないため |
+| `electronFuses` | §4.3 | 基本設計§8.1 層6 |
+| `asar` | `true` | ヒューズ `onlyLoadAppFromAsar` と組み合わせる |
+
+### 4.3 ヒューズ
+
+| ヒューズ | 値 | 意味 |
+|---|---|---|
+| `runAsNode` | `false` | `ELECTRON_RUN_AS_NODE` でNode.jsとして動かせないようにする |
+| `enableCookieEncryption` | `true` | Cookieの保存を暗号化する |
+| `enableNodeOptionsEnvironmentVariable` | `false` | `NODE_OPTIONS` を無視する |
+| `enableNodeCliInspectArguments` | `false` | `--inspect` などのデバッグ用引数を無視する |
+| `enableEmbeddedAsarIntegrityValidation` | `true` | `app.asar` の改ざんを検知する |
+| `onlyLoadAppFromAsar` | `true` | `app.asar` 以外からアプリのコードを読まない |
+| `grantFileProtocolExtraPrivileges` | `false` | `file://` に特別な権限を与えない |
+
+`enableNodeCliInspectArguments: false` にすると、Playwrightの `_electron` から起動できなくなる（Playwrightの資料の既知の問題）。そのため、実Electronの試験はパッケージ前のビルド（`out/`）に対して行い、パッケージ済みの `.app` は `pnpm test:package` で署名とヒューズの値だけを検査する（基本設計§3.5）。
+
+### 4.4 自分のMacへの導入
+
+1. `pnpm package` で作った `dist/mac-arm64/<アプリ名>.app` を `/Applications` に移す。
+2. 自分のMacでビルドした `.app` には、通常は隔離属性（`com.apple.quarantine`）が付かないため、そのまま起動できる見込み【要確認】。
+3. 別の経路（ダウンロード、AirDrop）で受け取った場合だけ、隔離属性を外す：`xattr -dr com.apple.quarantine /Applications/<アプリ名>.app`。
+4. アドホック署名のため、`spctl --assess` の検査は不合格になる。これは正常。
+
+更新するときは、アプリを終了してから `.app` を置き換える。データフォルダは `.app` の外にあるので消えない。念のため、置き換える前にS-03からバックアップを書き出す（R3以降）。
+
+## 5. CI
+
+テスト計画書§9に従う。設定の要点：
+
+| 項目 | 内容 |
+|---|---|
+| Linuxのジョブ | Node.jsの版をそろえる → `pnpm install` → `pnpm fixtures`（Javaも用意）→ `typecheck`・`lint`・`test:unit`・`test:main`・`check:trace` |
+| macOSのジョブ | 上に加えて `playwright install chromium` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e` → `package` → `test:package` |
+| 基準画像の更新 | 手動起動のワークフローで `test:vrt -- --update-snapshots` を実行し、生成物をプルリクエストにする（テスト計画書§5.2） |
+| 成果物 | 試験の結果、差分画像、性能の記録。HTMLのレポートは成果物としてだけ保存し、リポジトリにはコミットしない |
+| キャッシュ | pnpmのストア、Playwrightのブラウザ、Electronのバイナリ |
+| サブモジュール | チェックアウトで `submodules: recursive` |
+
+macOSのジョブをどこで実行するか（GitHubの実行環境か、自分のMacを登録した実行環境か）は、テスト計画書のT1で決める。
+
+## 6. 版の管理
+
+### 6.1 固定する場所
+
+| 対象 | 場所 |
+|---|---|
+| Node.js | `.node-version` |
+| pnpm | `package.json` の `packageManager` |
+| 依存（Electron、Playwright、electron-vite、electron-builder など） | `package.json` で範囲指定なし（`^` や `~` を付けない）＋ `pnpm-lock.yaml` |
+| foliate-js | サブモジュールのコミット |
+| EPUBCheck | 取得スクリプトの中の版とSHA-256 |
+| CIの実行環境 | ワークフローの `runs-on` に版つきの名前を書く（`latest` を使わない） |
+
+### 6.2 依存を上げる手順
+
+1. 1回に1つの依存だけを上げる。専用のブランチとプルリクエストを使う。
+2. 変更履歴（リリースノート）で、破壊的な変更を確かめる。
+3. 全試験（`pnpm test:all`）を通す。画像比較の差分が出たら、差分が依存の変更によるものかを確かめてから基準画像を更新する。
+4. 本書の版の表（基本設計§3.3.1）を更新する。
+
+Electronは、サポートされる最新3系列から外れる前に上げる。Electronのメジャー版を上げるときは、Playwrightの `_electron` の対応も確かめる。
+
+### 6.3 foliate-js を更新する手順
+
+1. `vendor/foliate-js` で上流の新しいコミットを取得し、サブモジュールの指すコミットを変える。
+2. `patches/foliate-js/` のパッチがすべて当たるか確かめる。
+3. エンジン契約試験（CFIの往復、注釈の位置、検索の範囲、縦書きの配置、スクリプトの遮断）と画像比較を全件通す。
+4. `docs/spikes/SP-00.md` のAPIの一覧に変化がないか確かめ、変化があれば更新する。
+5. 新しいSHAを、プルリクエストの説明と基本設計§3.3.1に記録する。
+
+## 7. 困ったとき
+
+| 症状 | 原因と対処 |
+|---|---|
+| `pnpm install` がビルドスクリプトの未許可で失敗する | `pnpm-workspace.yaml` の `allowBuilds` に追加するか拒否するかを決める。理由を書いて追加する |
+| `vendor/foliate-js` が空 | `git submodule update --init --recursive` |
+| Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。`out/main/index.js` を起動する |
+| 画像比較が手元では通り、CIで落ちる（またはその逆） | 基準画像はCIの環境で作る決まり（テスト計画書§5.2）。手元で作った基準画像をコミットしていないか確かめる |
+| `.app` が起動しない | `codesign --verify --deep --strict <アプリ>.app` で署名を確かめる。ヒューズを書き換えた後に署名し直しているか確かめる |
+| 開発中に製品のデータが変わった | `pnpm dev` が製品と同じデータフォルダを使っていないか確かめる（§3.1） |
+| 起動時に「新しい版のアプリで作られています」と出る | 古い版のアプリで新しいデータを開いた。データは変更されていない。新しい版のアプリを使う |
+
+## 参考資料
+
+- [R1] electron-vite：https://electron-vite.org/guide/
+- [R2] electron-builder（macOSの署名）：https://www.electron.build/docs/features/code-signing/code-signing-mac
+- [R3] electron-builder（ヒューズ）：https://www.electron.build/docs/tutorials/adding-electron-fuses/
+- [R4] Electron Fuses：https://www.electronjs.org/docs/latest/tutorial/fuses
+- [R5] Electron Releases：https://releases.electronjs.org/
+- [R6] pnpm approve-builds：https://pnpm.io/cli/approve-builds
+- [R7] Node.js Releases：https://nodejs.org/en/about/previous-releases
+- [R8] Playwright Electron：https://playwright.dev/docs/api/class-electron
+- [R9] EPUBCheck：https://github.com/w3c/epubcheck
