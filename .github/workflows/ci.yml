@@ -1,0 +1,56 @@
+# CI（docs/10-setup-build.md §5、テスト計画書§9）。ワークフローが守る約束は §5.1（W-01〜W-07）で、
+# scripts/workflow-rules.test.ts が検査する。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 権限は読み取りだけ（W-03）。書き込みが要るジョブができたら、そのジョブにだけ付ける
+permissions:
+  contents: read
+
+concurrency:
+  # PR は PR ごとに1つのグループにして、積み直したときは古い実行を取り消す。main への push は、
+  # コミットごとに別のグループにする。同じグループは「実行中1つと待ち1つ」しか持てず、
+  # cancel-in-progress を false にしても、待っている実行は新しい実行に置き換えられて消える。
+  # main に続けてマージしたとき、途中のコミットの結果が残らなくなるため
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Linux で動かす層（テスト計画書§9.2）。macOS の層（UI・画像比較・エンジン契約・E2E）は M0-05b で足す。
+  # まだ無いスクリプト（pnpm fixtures、check:trace、package）は呼ばない（W-05）。できたタスクで足す
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # サブモジュール（vendor/foliate-js）は M0-06 で入る。いまは無いが、入れたあとに書き忘れて
+          # 落ちるのを避けるため、docs/10 §5 のとおり、最初から再帰的に取得する
+          submodules: recursive
+          # 後続のステップに、リポジトリへの書き込みに使えるトークンを残さない
+          persist-credentials: false
+
+      # pnpm の版は package.json の packageManager から読む（W-07）。setup-node より先に置く。
+      # setup-node のキャッシュが、pnpm のストアの場所を知るために pnpm を使うため
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Node.js の版は .node-version から読む（W-07）。pnpm のストアは、ここのキャッシュに任せる
+      # （pnpm/action-setup 側のキャッシュは、同じものを二重に持つので使わない）
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      # 手元と同じ版の依存を、ロックファイルのとおりに入れる。ロックファイルが package.json と
+      # 食い違っていたら、直さずに失敗させる
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test:scripts
+      - run: pnpm test:unit
+      - run: pnpm test:main
