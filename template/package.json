@@ -1,0 +1,13 @@
+{
+  "name": "<<project-name>>",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check:version": "node scripts/check-version.ts",
+    "test:scripts": "node --test \"scripts/*.test.ts\""
+  }
+}

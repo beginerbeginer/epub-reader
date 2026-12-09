@@ -1,0 +1,31 @@
+# 依存・ビルドの出力
+node_modules/
+dist/
+out/
+build/
+.next/
+coverage/
+*.tsbuildinfo
+
+# 試験の生成物（HTMLレポートはリポジトリに残さない）
+playwright-report/
+test-results/
+blob-report/
+tests/fixtures/generated/
+tests/local-only/
+
+# 秘密情報・環境
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS・エディタ
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Claude Code のローカル設定（個人用）
+.claude/settings.local.json
