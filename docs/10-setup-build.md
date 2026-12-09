@@ -146,7 +146,7 @@ pnpm test:package   # 署名とヒューズを検査
 
 | 項目 | 内容 |
 |---|---|
-| 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す（`main` の実行は取り消さない） |
+| 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す。`main` の実行は、コミットごとに別のグループにして、互いに取り消さない（同じグループでは、待っている実行が新しい実行に置き換えられて消えるため） |
 | Linuxのジョブ | Node.jsとpnpmの版をそろえる → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main`。M0-07 で `pnpm fixtures`（Javaも用意）、M0-08 で `check:trace` を足す（まだ無いスクリプトは呼ばない。W-05） |
 | macOSのジョブ | 上に加えて `playwright install chromium` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e` → `package` → `test:package` |
 | 基準画像の更新 | 手動起動のワークフローで `test:vrt -- --update-snapshots` を実行し、生成物をプルリクエストにする（テスト計画書§5.2） |

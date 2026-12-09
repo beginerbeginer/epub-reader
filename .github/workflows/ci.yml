@@ -12,9 +12,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # 同じ PR に積み直したときは、古い実行を取り消す。main の実行は取り消さない。
-  # 続けてマージしたとき、途中のコミットの結果が残らなくなるため
+  # PR は PR ごとに1つのグループにして、積み直したときは古い実行を取り消す。main への push は、
+  # コミットごとに別のグループにする。同じグループは「実行中1つと待ち1つ」しか持てず、
+  # cancel-in-progress を false にしても、待っている実行は新しい実行に置き換えられて消える。
+  # main に続けてマージしたとき、途中のコミットの結果が残らなくなるため
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

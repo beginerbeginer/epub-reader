@@ -333,8 +333,15 @@ describe('ci.yml の内容（docs/10 §5）', () => {
     }
   });
 
-  test('同じPRの古い実行は取り消し、main の実行は取り消さない', () => {
+  // 同じ concurrency のグループは、実行中1つと待ち1つしか持てない。cancel-in-progress が false でも、
+  // 待っている実行は、新しい実行に置き換えられて消える。main に続けてマージすると、途中のコミットの
+  // CI の結果が残らない。そのため、main への push は、コミットごとに別のグループにする
+  test('PR は PR ごとのグループで古い実行を取り消し、main への push はコミットごとのグループで取り消さない', () => {
     const concurrency = record.concurrency as Record<string, unknown>;
+    assert.equal(
+      concurrency.group,
+      "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}",
+    );
     assert.equal(concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   });
 });
