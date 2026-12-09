@@ -145,6 +145,10 @@ describe('宣言の形（test・it・describe）', () => {
       "describe('g');",
       "it('t', { timeout: 1000 });",
       "it('t', 5000);",
+      "it('t', undefined);",
+      "it('t', undefined, 5000);",
+      "it('t', { timeout: 1000 }, undefined);",
+      "describe('g', undefined);",
     ]) {
       assert.equal(single(discover(source)).skipped, true, source);
     }
@@ -271,6 +275,24 @@ describe('タイトルが読めないもの', () => {
     assert.equal(found.skipped, true);
   });
 
+  test('実行時の呼び出しとみなすのは、test の skip・fixme・fail だけ。it と describe（と test.describe）は、宣言', () => {
+    const DECLARATIONS = [
+      'it.skip(title, handler);',
+      'it.fixme(title, handler);',
+      'it.fail(title, handler);',
+      'it.concurrent.skip(title, handler);',
+      'describe.skip(title, registerTests);',
+      'describe.fixme(title, registerTests);',
+      'test.describe.skip(title, registerTests);',
+      'test.describe.fixme(title, registerTests);',
+    ];
+    for (const source of DECLARATIONS) {
+      const found = single(discover(source));
+      assert.equal(found.unreadableTitle, true, source);
+      assert.equal(found.skipped, true, source);
+    }
+  });
+
   test('本体のない宣言は、タイトルが変数でも、宣言として数える（動かさない）。実行時の呼び出しになるのは skip・fixme・fail だけ', () => {
     const CALLEES = [
       'test.todo',
@@ -377,8 +399,12 @@ describe('修飾（skip・only・serial など）', () => {
     assert.equal(substituted.skipped, true);
   });
 
-  test('スキップの呼び出しの、結果を呼ぶ形（it.skip(条件)(…)）は、宣言ではない', () => {
-    assert.deepEqual(discover("it.skip(cond)('t', () => {});"), []);
+  test('スキップの呼び出しの、結果を呼ぶ形（it.skip(条件)(…)）の外側は、宣言ではない。内側は、本体のない宣言', () => {
+    const found = single(discover("it.skip(cond)('t', () => {});"));
+    assert.equal(found.title, undefined);
+    assert.equal(found.unreadableTitle, true);
+    assert.equal(found.skipped, true);
+    assert.deepEqual(discover("test.skip(cond)('t', () => {});"), []);
   });
 
   describe('each・for・skipIf・runIf（呼び出しを2回重ねる書き方）', () => {
@@ -402,6 +428,21 @@ describe('修飾（skip・only・serial など）', () => {
       // 表を、タグつきテンプレートで渡す書き方
       [`it.each\`a | b\`('t %i', ${FN});`, ['each'], 'test', false],
       [`test.skip.each\`a | b\`('t %i', ${FN});`, ['skip', 'each'], 'test', true],
+      // skipIf・runIf は、あとに修飾や each を続けられる
+      [`test.runIf(cond).each([1, 2])('t %i', ${FN});`, ['runIf', 'each'], 'test', true],
+      [`describe.runIf(cond).each([1, 2])('t %i', ${FN});`, ['runIf', 'each'], 'describe', true],
+      [`it.skipIf(cond).each([1, 2])('t %i', ${FN});`, ['skipIf', 'each'], 'test', true],
+      [`it.skipIf(cond).each\`a | b\`('t %i', ${FN});`, ['skipIf', 'each'], 'test', true],
+      [`it.skipIf(cond).for([1, 2])('t %i', ${FN});`, ['skipIf', 'for'], 'test', true],
+      [`it.skipIf(cond).concurrent('t %i', ${FN});`, ['skipIf', 'concurrent'], 'test', true],
+      [`it.runIf(cond).only('t %i', ${FN});`, ['runIf', 'only'], 'test', true],
+      [`it.runIf(a).skipIf(b)('t %i', ${FN});`, ['runIf', 'skipIf'], 'test', true],
+      [
+        `it.concurrent.runIf(a).each([1, 2])('t %i', ${FN});`,
+        ['concurrent', 'runIf', 'each'],
+        'test',
+        true,
+      ],
     ];
     for (const [source, modifiers, kind, skipped] of FACTORIES) {
       test(source, () => {
@@ -416,6 +457,20 @@ describe('修飾（skip・only・serial など）', () => {
     test('表だけを作る呼び出し（test.each(表)）は、宣言ではない', () => {
       assert.deepEqual(discover('test.each([1, 2]);'), []);
       assert.deepEqual(discover('const run = it.skipIf(cond);'), []);
+      assert.deepEqual(discover('const run = it.runIf(cond).each([1, 2]);'), []);
+      assert.deepEqual(discover('const run = it.runIf(a).skipIf(b);'), []);
+    });
+
+    test('each(表)・for(表) のあとには、修飾も、条件も続けられない（Vitest・Playwright の書き方にない）', () => {
+      assert.deepEqual(discover(`it.each([1, 2]).skip('t', ${FN});`), []);
+      assert.deepEqual(discover(`it.each([1, 2]).skipIf(cond)('t', ${FN});`), []);
+      assert.deepEqual(discover(`it.for([1, 2]).each([3])('t', ${FN});`), []);
+    });
+
+    test('skipIf・runIf の呼び出しに、ほかの名前の呼び出しをはさんだものは、宣言ではない', () => {
+      assert.deepEqual(discover(`it.skipIf(cond).other(1)('t', ${FN});`), []);
+      assert.deepEqual(discover(`obj.skipIf(cond)('t', ${FN});`), []);
+      assert.deepEqual(discover(`obj.it.skipIf(cond).each([1])('t', ${FN});`), []);
     });
 
     test('each の本体の中に書いた宣言も、見つける', () => {
@@ -457,6 +512,18 @@ describe('修飾（skip・only・serial など）', () => {
 });
 
 describe('グループの修飾と印の引き継ぎ', () => {
+  test('describe.runIf(条件).each(表) のグループも、中の試験に、動かさないことと印を引き継ぐ', () => {
+    const found = discover(
+      "describe.runIf(cond).each([1, 2])('G @quarantine', () => {",
+      "  it('t @AC-01', () => {});",
+      '});',
+    );
+    assert.deepEqual(outline(found), ['describe:G @quarantine', 'test:t @AC-01']);
+    assert.equal(nth(found, 0).skipped, true);
+    assert.equal(nth(found, 1).skipped, true);
+    assert.deepEqual(nth(found, 1).markers, ['quarantine']);
+  });
+
   test('スキップしたグループの、中のすべての試験（何段でも）は、動かさない。外と隣は、動かす', () => {
     const found = discover(
       "describe('A', () => {",
@@ -690,6 +757,11 @@ describe('ファイルの種類（拡張子で、構文の読み方を変える�
 describe('見つけない書き方（あえてやらなかったこと。いまのリポジトリの書き方にない）', () => {
   test('添字での呼び出し（test["skip"](…)）は、見つけない', () => {
     assert.deepEqual(discover("test['skip']('t', () => {});"), []);
+  });
+
+  test('test.skip(名前, 名前) は、Playwright の実行時の呼び出し（条件, 理由）と、書き方が同じ。見つけない', () => {
+    assert.deepEqual(discover('test.skip(isCi, reason);'), []);
+    assert.deepEqual(discover('test.skip(title, handler);'), []);
   });
 
   test('別名での呼び出し（import { test as t }）は、見つけない', () => {

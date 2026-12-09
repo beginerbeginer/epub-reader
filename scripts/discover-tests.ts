@@ -58,6 +58,8 @@ export interface DiscoveredTest {
 const ROOTS: ReadonlySet<string> = new Set(['test', 'it', 'describe']);
 // 呼び出しを2回重ねる書き方（test.each(表)('タイトル', 本体)）の、1回目の呼び出し
 const FACTORIES: ReadonlySet<string> = new Set(['each', 'for', 'skipIf', 'runIf']);
+// 1回目の呼び出しのうち、あとに修飾や each を続けられるもの（test.runIf(条件).each(表)）。表（each・for）は、続けられない
+const CONDITIONS: ReadonlySet<string> = new Set(['skipIf', 'runIf']);
 const SEGMENTS: ReadonlySet<string> = new Set([
   'describe',
   'skip',
@@ -82,27 +84,41 @@ const NOT_RUN: ReadonlySet<string> = new Set([
   'skipIf',
   'runIf',
 ]);
-// Playwright は、試験の中で、同じ名前を実行時の呼び出しに使う（test.skip(条件, '理由')）。宣言と見分ける
+// Playwright の test は、試験の中で、同じ名前を実行時の呼び出しに使う（test.skip(条件, '理由')）。宣言と見分ける。
+// it と describe（test.describe を含む）には、実行時の呼び出しがないので、見分けない
 const ALSO_RUNTIME_CALL: ReadonlySet<string> = new Set(['skip', 'fixme', 'fail']);
 
 interface Chain {
   /** `test.describe.serial.skip` なら、['describe', 'serial', 'skip']。 */
   readonly segments: readonly string[];
   readonly describe: boolean;
+  /** いちばん左の名前（test・it・describe）。 */
+  readonly root: string;
 }
 
-/** `test`・`it`・`describe` に、修飾を `.` でつないだ式を読む。それ以外の式は、undefined。 */
+/**
+ * `test`・`it`・`describe` に、修飾を `.` でつないだ式を読む。条件の呼び出し（`skipIf(条件)`・`runIf(条件)`）は、
+ * あとに修飾を続けられるので、読み通す。それ以外の式は、undefined。
+ */
 function chainOf(expression: ts.Expression): Chain | undefined {
   if (ts.isIdentifier(expression)) {
     return ROOTS.has(expression.text)
-      ? { segments: [], describe: expression.text === 'describe' }
+      ? { segments: [], describe: expression.text === 'describe', root: expression.text }
       : undefined;
   }
   if (ts.isPropertyAccessExpression(expression) && SEGMENTS.has(expression.name.text)) {
     const base = chainOf(expression.expression);
     if (base === undefined) return undefined;
     const name = expression.name.text;
-    return { segments: [...base.segments, name], describe: base.describe || name === 'describe' };
+    return {
+      ...base,
+      segments: [...base.segments, name],
+      describe: base.describe || name === 'describe',
+    };
+  }
+  if (ts.isCallExpression(expression)) {
+    const inner = chainOf(expression.expression);
+    return inner !== undefined && endsWithCondition(inner) ? inner : undefined;
   }
   return undefined;
 }
@@ -110,6 +126,11 @@ function chainOf(expression: ts.Expression): Chain | undefined {
 function endsWithFactory(chain: Chain): boolean {
   const last = chain.segments.at(-1);
   return last !== undefined && FACTORIES.has(last);
+}
+
+function endsWithCondition(chain: Chain): boolean {
+  const last = chain.segments.at(-1);
+  return last !== undefined && CONDITIONS.has(last);
 }
 
 function isFunctionLike(node: ts.Node): boolean {
@@ -124,9 +145,16 @@ function isStringLike(node: ts.Node): boolean {
   );
 }
 
-/** 本体ではない引数：Vitest・Playwright が受ける、オプションの object と、時間切れの数値。 */
-function isOptionOrTimeout(node: ts.Node): boolean {
-  return ts.isObjectLiteralExpression(node) || ts.isNumericLiteral(node);
+/**
+ * 本体ではない引数：Vitest・Playwright が受ける、オプションの object と、時間切れの数値。
+ * 本体を書かなかったのと同じ `undefined` も、本体ではない。
+ */
+function isNotBody(node: ts.Node): boolean {
+  return (
+    ts.isObjectLiteralExpression(node) ||
+    ts.isNumericLiteral(node) ||
+    (ts.isIdentifier(node) && node.text === 'undefined')
+  );
 }
 
 interface Declaration {
@@ -160,16 +188,20 @@ function declarationOf(call: ts.CallExpression): Declaration | undefined {
   }
   const last = chain.segments.at(-1);
   if (
+    chain.root === 'test' &&
+    !chain.describe &&
     last !== undefined &&
     ALSO_RUNTIME_CALL.has(last) &&
     !isStringLike(first) &&
     !rest.some(isFunctionLike)
   ) {
     // test.skip(条件, '理由') のような、実行時の呼び出し。宣言なら、最初の引数がタイトルの文字列か、
-    // 本体（関数）が続く
+    // 本体（関数）が続く。test.skip(名前, 名前) は、Vitest のタイトルと本体の名前と、書き方が同じで、
+    // 見分けられない。実行時の呼び出しとして、見つけない側に倒す（タイトルが読めない宣言と、誤って
+    // 報告するより、よく書く Playwright の書き方を、邪魔しない）
     return undefined;
   }
-  return { chain, title: first, hasBody: rest.some((argument) => !isOptionOrTimeout(argument)) };
+  return { chain, title: first, hasBody: rest.some((argument) => !isNotBody(argument)) };
 }
 
 interface Inherited {
