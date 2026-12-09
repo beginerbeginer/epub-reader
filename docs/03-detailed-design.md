@@ -1,0 +1,936 @@
+# EPUBリーダー 詳細設計書
+
+| 項目 | 内容 |
+|---|---|
+| 版 | 0.1 |
+| 作成日 | 2026-12-05 |
+| 入力 | 要件定義書 v0.4、基本設計書 v0.3 |
+| 次工程 | UI設計書、テスト計画書、技術スパイク、実装 |
+
+凡例：【推測】は作成者の判断、【要確認】は実機・固定版で確かめる事項（主に技術スパイクで確定する）。本書は実装コードを含まない。型とシグネチャだけを示す。名前・パスは、実装で変える場合は本書を先に直す。
+
+---
+
+## 1. この資料の読み方
+
+- 実装者（Claude Code）は、本書の型・名前・ファイル配置をそのまま使う。
+- 本書に書いていない振る舞いは、要件定義書・基本設計書に従う。それでも決まらない場合は、実装前に質問する（推測で埋めない）。
+- 「決める値」（上限値など）は §13 の定数表に集める。コードに数値を直接書かない。
+
+## 2. リポジトリ構成
+
+```text
+epub-reader/
+├─ CLAUDE.md
+├─ README.md
+├─ package.json                 packageManager で pnpm を固定
+├─ pnpm-workspace.yaml          allowBuilds（ビルドスクリプトの許可）
+├─ .node-version
+├─ electron.vite.config.ts
+├─ electron-builder.yml
+├─ tsconfig.json                全体の基本設定（strict）
+├─ tsconfig.node.json           main・preload・scripts 用
+├─ tsconfig.web.json            renderer 用
+├─ eslint.config.js             依存の向きの規則を含む（§3）
+├─ playwright.config.ts         UI試験・エンジン契約・E2Eのプロジェクト定義
+├─ vitest.config.ts             単体・main単体
+├─ vendor/
+│  └─ foliate-js/               Gitサブモジュール（直接編集しない）
+├─ patches/
+│  └─ foliate-js/               foliate-jsへの変更が必要な場合のパッチ（§3.3）
+├─ src/
+│  ├─ shared/                   main と renderer の両方が使う型・定数・検証スキーマ
+│  │  ├─ ipc/                   IPCの経路名と入出力の型・スキーマ（§6）
+│  │  ├─ types/                 ドメインの型（§4）
+│  │  ├─ constants.ts           §13 の定数
+│  │  └─ result.ts              Result型（§5.1）
+│  ├─ main/                     Electronのmainプロセス
+│  │  ├─ index.ts               起動処理（§7.1）
+│  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓（§7.2）
+│  │  ├─ protocol/              カスタムプロトコル（§7.3）
+│  │  ├─ ipc/                   IPCの受付と検証（§6）
+│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
+│  │  ├─ import/                取り込み、判定表（§9）
+│  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
+│  │  └─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
+│  ├─ preload/
+│  │  └─ index.ts               contextBridge で公開する窓口（§6.3）
+│  └─ renderer/
+│     ├─ index.html
+│     ├─ main.tsx
+│     ├─ domain/                ドメインの規則（純粋関数）
+│     │  ├─ search/             正規化・照合・位置対応（§10）
+│     │  ├─ ordering.ts         並び順（蔵書、注釈）
+│     │  ├─ markdown.ts         Markdown整形（§12）
+│     │  └─ validation.ts
+│     ├─ application/           ユースケース（§11）
+│     │  ├─ ports/              StoragePort, FilePort, ShellPort, ReaderEngine（§5）
+│     │  └─ services/
+│     ├─ adapters/
+│     │  ├─ electron/           ポートのElectron実装（preloadの窓口を呼ぶ）
+│     │  ├─ memory/             UI試験用のメモリ実装
+│     │  ├─ foliate/            ReaderEngineのfoliate-js実装
+│     │  └─ fake-engine/        単体試験用の偽エンジン
+│     ├─ state/                 Zustandのストア（§11.3）
+│     ├─ ui/                    Reactのコンポーネント（UI設計書の部品一覧に対応）
+│     └─ styles/                テーマのCSS変数（UI設計書）
+├─ tests/
+│  ├─ unit/                     Vitest（renderer の domain・application）
+│  ├─ main/                     Vitest（Node環境、main のモジュール）
+│  ├─ ui/                       Playwright（Vite開発サーバー＋メモリ保存）
+│  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験）
+│  ├─ e2e/                      Playwright _electron（パッケージ前のビルド）
+│  ├─ package/                  配布物の検査（署名、ヒューズ）
+│  ├─ fixtures/
+│  │  ├─ build/                 合成EPUBを作るスクリプト
+│  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
+│  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
+│  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
+├─ scripts/                     開発用スクリプト（版の検査、トレーサビリティ検査など）
+└─ docs/                        設計書一式
+```
+
+## 3. 依存の向き
+
+### 3.1 規則
+
+```mermaid
+flowchart LR
+    ui["renderer/ui"] --> state["renderer/state"]
+    ui --> application["renderer/application"]
+    state --> application
+    application --> domain["renderer/domain"]
+    application --> ports["application/ports"]
+    adapters["renderer/adapters"] --> ports
+    adapters --> domain
+    domain --> shared["shared"]
+    ports --> shared
+    main["main"] --> shared
+    preload["preload"] --> shared
+```
+
+| 規則 | 内容 |
+|---|---|
+| D-01 | `domain` は `shared` 以外を import しない。DOM・Electron・foliate-js を使わない |
+| D-02 | `application` は `domain`・`ports`・`shared` だけを import する |
+| D-03 | `ui` と `state` は `adapters` を直接 import しない。アダプタは起動時に組み立てて注入する（§11.1） |
+| D-04 | `vendor/foliate-js` を import してよいのは `adapters/foliate` だけ |
+| D-05 | `main` は `renderer` を import しない。両者の共有物は `shared` に置く |
+| D-06 | `shared` はNode.jsとDOMのどちらにも依存しない |
+
+### 3.2 規則の強制
+
+ESLintの依存の向きを検査する規則（`eslint-plugin-boundaries` などの採用は実装時に決める【推測】）で D-01〜D-06 を検査し、違反はCIで失敗にする。
+
+### 3.3 foliate-js の扱い
+
+- `vendor/foliate-js` はGitサブモジュールで、固定したコミットを指す。サブモジュール内のファイルを直接編集しない。
+- 変更が必要な場合は、`patches/foliate-js/` にパッチを置き、ビルド前に適用するスクリプトを用意する。パッチ1つにつき、理由と対応する試験を記録する。
+- アダプタは、foliate-js の公開している要素とメソッドだけを使う。内部の変数・非公開の関数に触れない。
+
+## 4. ドメインの型
+
+場所：`src/shared/types/`。日時はすべて ISO 8601 の文字列（タイムゾーン付き）。
+
+### 4.1 識別子
+
+```ts
+/** EPUBファイル内容のSHA-256（小文字の16進64文字） */
+type BookId = string & { readonly __brand: 'BookId' };
+
+/** 注釈・しおりの識別子（UUID v4） */
+type AnnotationId = string & { readonly __brand: 'AnnotationId' };
+type BookmarkId = string & { readonly __brand: 'BookmarkId' };
+
+/** バックアップ世代の識別子（作成日時＋乱数。ファイル名に使える文字だけ） */
+type GenerationId = string & { readonly __brand: 'GenerationId' };
+
+/** EPUB CFI（`epubcfi(...)` を含む完全な文字列） */
+type Cfi = string & { readonly __brand: 'Cfi' };
+
+type IsoDateTime = string & { readonly __brand: 'IsoDateTime' };
+
+declare function parseBookId(value: string): Result<BookId, ValidationError>;
+declare function parseCfi(value: string): Result<Cfi, ValidationError>;
+```
+
+`BookId` の検証は正規表現 `^[0-9a-f]{64}$`。mainは、パスを組み立てる前に必ずこの検証を通す。
+
+### 4.2 書籍
+
+```ts
+type PageProgressionDirection = 'ltr' | 'rtl' | 'default';
+
+interface Book {
+  id: BookId;
+  title: string;
+  authors: string[];                 // 0件可。表示時に「著者不明」
+  language: string | null;           // BCP 47。取得できなければ null
+  pageProgressionDirection: PageProgressionDirection;
+  coverPath: string | null;          // 世代フォルダからの相対パス
+  originalFileName: string;          // 表示用。パスは保存しない
+  fileSize: number;                  // バイト
+  importedAt: IsoDateTime;
+  lastOpenedAt: IsoDateTime | null;  // 未読は null
+}
+```
+
+### 4.3 読書データ（本ごと）
+
+```ts
+interface ReadingPosition {
+  cfi: Cfi;
+  progress: number;                  // 0〜1
+  chapterTitle: string | null;
+  updatedAt: IsoDateTime;
+}
+
+interface Bookmark {
+  id: BookmarkId;
+  cfi: Cfi;
+  label: string;                     // 空文字可
+  chapterTitle: string | null;
+  createdAt: IsoDateTime;
+}
+
+type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple';
+
+interface Highlight {
+  id: AnnotationId;
+  cfi: Cfi;                          // 範囲CFI
+  text: string;                      // 選択した原文（正規化しない）
+  color: HighlightColor;
+  note: string;                      // 空文字可
+  chapterTitle: string | null;
+  createdAt: IsoDateTime;
+  updatedAt: IsoDateTime;
+}
+
+interface BookUserData {
+  schemaVersion: number;
+  bookId: BookId;
+  position: ReadingPosition | null;  // 初回は null
+  bookmarks: Bookmark[];
+  highlights: Highlight[];
+}
+```
+
+位置不明かどうかは保存しない。本を開いたときにエンジンで解決できたかで、その都度決める（§11.2）。
+
+### 4.4 設定
+
+```ts
+type Theme = 'light' | 'dark' | 'sepia';
+type ThemePreference = Theme | 'system';
+type FontFamily = 'mincho' | 'gothic' | 'book';    // book＝本の指定に従う
+type HorizontalFlow = 'paginated' | 'scrolled';
+
+interface Settings {
+  schemaVersion: number;
+  theme: ThemePreference;            // 既定 'system'
+  fontFamily: FontFamily;            // 既定 'book'
+  fontScale: number;                 // 既定 1.0。範囲は §13
+  lineHeight: number;                // 既定 1.7。範囲は §13
+  margin: number;                    // 既定 2（段階値）。範囲は §13
+  horizontalFlow: HorizontalFlow;    // 既定 'paginated'。横書きにだけ効く
+}
+```
+
+### 4.5 保存ファイルの形
+
+| ファイル | 型 |
+|---|---|
+| `ReaderData/active.json` | `{ schemaVersion: number; generationId: GenerationId; switchedAt: IsoDateTime }` |
+| `sets/<世代>/meta.json` | `{ schemaVersion: number; createdAt: IsoDateTime; appVersion: string }` |
+| `sets/<世代>/library.json` | `{ schemaVersion: number; books: Book[] }` |
+| `sets/<世代>/settings.json` | `Settings` |
+| `sets/<世代>/userdata/<bookId>.json` | `BookUserData` |
+
+形式の版は `SCHEMA_VERSION`（§13）で一元管理する。初版は `1`。
+
+## 5. ポート（アプリケーション層のインターフェース）
+
+場所：`src/renderer/application/ports/`。すべて非同期で、失敗は例外ではなく `Result` で返す。
+
+### 5.1 共通の型
+
+```ts
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+
+/** 利用者に見せる失敗の種類。表示文言は UI設計書 §「メッセージ一覧」 */
+type AppErrorCode =
+  | 'VALIDATION'            // 入力値が不正
+  | 'NOT_FOUND'             // 対象の本・注釈がない
+  | 'DISK_FULL'
+  | 'PERMISSION_DENIED'
+  | 'IO'                    // その他の読み書き失敗
+  | 'IMPORT_REJECTED'       // §9 の判定で拒否
+  | 'BACKUP_INVALID'        // 復元するZIPが不正
+  | 'SCHEMA_UNKNOWN'        // 未知の保存形式の版
+  | 'CANCELLED'             // 利用者がダイアログで取消
+  | 'BUSY'                  // 排他中（復元中など）
+  | 'ENGINE';               // 描画エンジンの失敗
+
+interface AppError {
+  code: AppErrorCode;
+  detail?: string;          // ログ用。画面には出さない
+  rejectReason?: ImportRejectReason;
+}
+```
+
+### 5.2 StoragePort
+
+```ts
+interface StoragePort {
+  loadLibrary(): Promise<Result<Book[], AppError>>;
+  loadSettings(): Promise<Result<Settings, AppError>>;
+  saveSettings(settings: Settings): Promise<Result<void, AppError>>;
+
+  loadUserData(bookId: BookId): Promise<Result<BookUserData, AppError>>;
+  /** 読書位置だけを更新する。他の項目は置き換えない */
+  savePosition(bookId: BookId, position: ReadingPosition): Promise<Result<void, AppError>>;
+  /** しおり・注釈を1件追加・更新する。同じIDの再送は1件として扱う（冪等） */
+  upsertBookmark(bookId: BookId, bookmark: Bookmark): Promise<Result<void, AppError>>;
+  deleteBookmark(bookId: BookId, id: BookmarkId): Promise<Result<void, AppError>>;
+  upsertHighlight(bookId: BookId, highlight: Highlight): Promise<Result<void, AppError>>;
+  deleteHighlight(bookId: BookId, id: AnnotationId): Promise<Result<void, AppError>>;
+  markOpened(bookId: BookId, at: IsoDateTime): Promise<Result<void, AppError>>;
+
+  importBooks(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
+  deleteBook(bookId: BookId): Promise<Result<void, AppError>>;
+
+  /** 書籍本体を取得するURL（カスタムプロトコル）。メモリ実装では blob: URL */
+  bookUrl(bookId: BookId): string;
+  coverUrl(bookId: BookId): string | null;
+
+  exportBackup(target: SaveTarget): Promise<Result<void, AppError>>;
+  restoreBackup(source: OpenSource): Promise<Result<void, AppError>>;
+  dataFolderPath(): Promise<Result<string, AppError>>;
+}
+```
+
+### 5.3 FilePort・ShellPort
+
+```ts
+/** ファイル選択の結果。中身のパスは renderer では扱わず、main が持つ不透明な識別子で受け渡す */
+type ImportSource = { kind: 'token'; token: string };
+type OpenSource = { kind: 'token'; token: string };
+type SaveTarget = { kind: 'token'; token: string };
+
+interface FilePort {
+  pickEpubs(): Promise<Result<ImportSource[], AppError>>;              // 取消は CANCELLED
+  /** ドロップされた File を main が扱える識別子に変える（preload で webUtils.getPathForFile を使う） */
+  fromDroppedFiles(files: File[]): Promise<Result<ImportSource[], AppError>>;
+  pickBackupZip(): Promise<Result<OpenSource, AppError>>;
+  pickSaveTarget(kind: 'markdown' | 'backup', suggestedName: string): Promise<Result<SaveTarget, AppError>>;
+  writeText(target: SaveTarget, text: string): Promise<Result<void, AppError>>;
+}
+
+interface ShellPort {
+  /** 利用者が明示的に選んだ外部リンク。main で http/https を再検証してからOSへ渡す */
+  openExternal(url: string): Promise<Result<void, AppError>>;
+  showDataFolder(): Promise<Result<void, AppError>>;
+}
+```
+
+ファイルのパスを renderer に渡さない（基本設計§8.1）。ダイアログとドロップの結果は、mainが発行する使い捨ての識別子（`token`）にする。tokenは発行から一定時間（§13）で無効になり、1回使うと無効になる。
+
+### 5.4 ReaderEngine
+
+```ts
+type WritingAxis = 'horizontal' | 'vertical';
+type EngineFlow = 'paginated' | 'scrolled';
+
+interface TocItem {
+  label: string;
+  href: string;
+  children: TocItem[];
+}
+
+interface Relocation {
+  cfi: Cfi;
+  progress: number;                     // 0〜1（本全体）
+  chapterTitle: string | null;
+  sectionIndex: number;
+}
+
+interface SectionInfo {
+  sectionIndex: number;
+  axis: WritingAxis;                    // 表示中の本文文書の実効 writing-mode から判定
+  pageProgression: PageProgressionDirection;
+}
+
+interface EngineSelection {
+  cfi: Cfi;
+  text: string;
+  rect: DOMRectReadOnly;                // ポップアップの位置決め用（画面座標）
+}
+
+interface RenderSettings {
+  theme: Theme;
+  fontFamily: FontFamily;
+  fontScale: number;
+  lineHeight: number;
+  margin: number;
+  flow: EngineFlow;                     // 縦書きの文書ではアダプタが 'scrolled' に固定する
+}
+
+/** 検索用の本文テキスト。照合はアプリ側（§10）が行う */
+interface SectionText {
+  sectionIndex: number;
+  chapterTitle: string | null;
+  text: string;                         // rt・rp を除いた本文の連結
+}
+
+interface TextRange { sectionIndex: number; start: number; end: number }  // SectionText.text 上の位置
+
+type EngineEvent =
+  | { type: 'relocate'; relocation: Relocation }
+  | { type: 'section-change'; section: SectionInfo }
+  | { type: 'selection'; selection: EngineSelection | null }
+  | { type: 'annotation-click'; id: AnnotationId; rect: DOMRectReadOnly }
+  | { type: 'internal-link'; href: string; isFootnote: boolean }
+  | { type: 'external-link'; url: string }
+  | { type: 'error'; error: AppError };
+
+interface ReaderEngine {
+  /** 本文を表示する要素を返す。UI層がこれを配置する */
+  element(): HTMLElement;
+  open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>>;
+  close(): Promise<void>;
+
+  goToCfi(cfi: Cfi): Promise<Result<void, AppError>>;      // 解決できなければ NOT_FOUND
+  goToHref(href: string): Promise<Result<void, AppError>>;
+  goToStart(): Promise<void>;
+  next(): Promise<void>;
+  prev(): Promise<void>;
+  nextSection(): Promise<void>;
+  prevSection(): Promise<void>;
+
+  applySettings(settings: RenderSettings): Promise<void>;
+
+  /** 注釈を描画する。解決できなかった注釈のIDを返す（位置不明） */
+  drawAnnotations(items: Array<{ id: AnnotationId; cfi: Cfi; color: HighlightColor }>): Promise<AnnotationId[]>;
+  removeAnnotation(id: AnnotationId): Promise<void>;
+
+  /** 検索用：本文テキストを章ごとに順に返す。signal で中止できる */
+  sectionTexts(signal: AbortSignal): AsyncIterable<SectionText>;
+  /** 検索用：テキスト上の範囲を CFI に変える */
+  textRangeToCfi(range: TextRange): Promise<Result<Cfi, AppError>>;
+  highlightSearchResult(cfi: Cfi): Promise<void>;
+  clearSearchHighlight(): Promise<void>;
+
+  /** 範囲CFIの並び順（文書順）を比較する。負・0・正を返す */
+  compareCfi(a: Cfi, b: Cfi): number;
+
+  subscribe(listener: (event: EngineEvent) => void): () => void;
+}
+```
+
+`sectionTexts` は、表示していない章の文書も読み込む必要がある。foliate-js の book インターフェースの `sections[i].createDocument()` を使う想定【要確認：SP-04】。`textRangeToCfi` は、`createDocument()` で作った文書上で範囲を作り、foliate-js の CFI 変換を使う【要確認：SP-04】。
+
+## 6. IPC
+
+### 6.1 方針
+
+- renderer から main への呼び出しは `ipcRenderer.invoke` / `ipcMain.handle` だけを使う。main から renderer への通知は、終了時の保存依頼（§7.4）だけ。
+- 経路名と入出力は `src/shared/ipc/` に1か所で定義し、main と preload の両方がそれを使う。
+- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数がスキーマに合うこと（実行時検証。Zodの採用は実装時に決める【推測】）、③bookId・token が有効であること。
+- 失敗は `Result` で返す。main の例外は捕まえて `IO` などに変換し、スタックトレースを renderer に渡さない。
+
+### 6.2 経路一覧
+
+| 経路名 | 入力 | 出力 |
+|---|---|---|
+| `library:load` | なし | `Book[]` |
+| `settings:load` / `settings:save` | なし／`Settings` | `Settings`／なし |
+| `userdata:load` | `{ bookId }` | `BookUserData` |
+| `userdata:savePosition` | `{ bookId, position }` | なし |
+| `userdata:upsertBookmark` / `userdata:deleteBookmark` | `{ bookId, bookmark }`／`{ bookId, id }` | なし |
+| `userdata:upsertHighlight` / `userdata:deleteHighlight` | `{ bookId, highlight }`／`{ bookId, id }` | なし |
+| `library:markOpened` | `{ bookId, at }` | なし |
+| `import:pick` | なし | `ImportSource[]` |
+| `import:fromPaths` | `{ paths: string[] }`（preload 内部からのみ） | `ImportSource[]` |
+| `import:run` | `{ sources }` | `ImportOutcome[]` |
+| `library:delete` | `{ bookId }` | なし |
+| `backup:pickZip` / `backup:pickSave` | なし／`{ suggestedName }` | `OpenSource`／`SaveTarget` |
+| `backup:export` / `backup:restore` | `{ target }`／`{ source }` | なし |
+| `file:pickSave` / `file:writeText` | `{ kind, suggestedName }`／`{ target, text }` | `SaveTarget`／なし |
+| `shell:openExternal` | `{ url }` | なし |
+| `shell:showDataFolder` | なし | なし |
+| `app:dataFolderPath` | なし | `string` |
+| `lifecycle:flushRequest`（main→renderer） | `{ requestId }` | renderer が `lifecycle:flushDone` で応答 |
+
+### 6.3 preload の公開窓口
+
+```ts
+/** window.readerApi として公開する。経路名を renderer に直接渡さない */
+interface ReaderApi {
+  library: {
+    load(): Promise<Result<Book[], AppError>>;
+    markOpened(bookId: BookId, at: IsoDateTime): Promise<Result<void, AppError>>;
+    delete(bookId: BookId): Promise<Result<void, AppError>>;
+  };
+  settings: { load(): Promise<Result<Settings, AppError>>; save(s: Settings): Promise<Result<void, AppError>> };
+  userdata: {
+    load(bookId: BookId): Promise<Result<BookUserData, AppError>>;
+    savePosition(bookId: BookId, p: ReadingPosition): Promise<Result<void, AppError>>;
+    upsertBookmark(bookId: BookId, b: Bookmark): Promise<Result<void, AppError>>;
+    deleteBookmark(bookId: BookId, id: BookmarkId): Promise<Result<void, AppError>>;
+    upsertHighlight(bookId: BookId, h: Highlight): Promise<Result<void, AppError>>;
+    deleteHighlight(bookId: BookId, id: AnnotationId): Promise<Result<void, AppError>>;
+  };
+  import: {
+    pick(): Promise<Result<ImportSource[], AppError>>;
+    fromDroppedFiles(files: File[]): Promise<Result<ImportSource[], AppError>>;
+    run(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
+  };
+  backup: {
+    pickZip(): Promise<Result<OpenSource, AppError>>;
+    pickSave(suggestedName: string): Promise<Result<SaveTarget, AppError>>;
+    export(target: SaveTarget): Promise<Result<void, AppError>>;
+    restore(source: OpenSource): Promise<Result<void, AppError>>;
+  };
+  file: {
+    pickSave(kind: 'markdown', suggestedName: string): Promise<Result<SaveTarget, AppError>>;
+    writeText(target: SaveTarget, text: string): Promise<Result<void, AppError>>;
+  };
+  shell: { openExternal(url: string): Promise<Result<void, AppError>>; showDataFolder(): Promise<Result<void, AppError>> };
+  app: { dataFolderPath(): Promise<Result<string, AppError>> };
+  lifecycle: { onFlushRequest(handler: () => Promise<void>): () => void };
+}
+```
+
+`fromDroppedFiles` は preload の中で `webUtils.getPathForFile(file)` を呼び、得たパスを `import:fromPaths` に渡す。renderer はパスを受け取らない。Electron 32 で `File.path` は削除されている。
+
+## 7. mainプロセス
+
+### 7.1 起動の順序
+
+1. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
+2. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
+3. 試験用ビルドに限り、環境変数 `READER_TEST_USER_DATA` があれば `app.setPath('userData', ...)` で切り替える。本番ビルドではビルド時の定数でこの処理を取り除く。
+4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。
+5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。
+
+### 7.2 セキュリティ設定
+
+```ts
+declare function installSecurity(session: Electron.Session, options: { devServerOrigin: string | null }): void;
+```
+
+| 対象 | 設定 |
+|---|---|
+| CSP | `session.webRequest.onHeadersReceived` で、アプリの文書に次のCSPを付ける：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: app:; font-src 'self' blob: data: app:; connect-src 'self' app: blob:; media-src 'none'; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'`。カスタムプロトコルの応答にも同じヘッダを付ける。`style-src` の `'unsafe-inline'` は書籍のCSSに必要【要確認：SP-05で、なくても表示できるか確かめる】 |
+| 通信の遮断 | `session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] })` で、スキームが `app:`・`blob:`・`data:`・`devtools:` 以外を取り消す。開発時だけ `devServerOrigin` を許可する |
+| 権限 | `setPermissionRequestHandler` と `setPermissionCheckHandler` は常に拒否する |
+| 遷移 | `will-navigate`、`will-frame-navigate` で、遷移先のオリジンが自アプリ以外なら止める。オリジンは `new URL()` で比較し、文字列の前方一致で比べない |
+| 新規窓 | `setWindowOpenHandler` は常に `{ action: 'deny' }`。外部リンクは renderer の明示操作から `shell:openExternal` で受ける |
+| 外部リンク | `shell:openExternal` は、`new URL()` で解析でき、スキームが `http:` か `https:` で、長さが上限（§13）以内のURLだけを `shell.openExternal` に渡す |
+
+### 7.3 カスタムプロトコル
+
+```ts
+declare function registerAppScheme(): void;               // app の準備完了前に呼ぶ
+declare function installAppProtocol(ctx: { dataRoot: () => string; appRoot: string }): void;
+```
+
+- `protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }])`。`bypassCSP` は付けない。
+- 経路：
+  - `app://ui/<path>`：アプリのUI（ビルド済みの renderer）。
+  - `app://book/<bookId>`：有効世代の `books/<bookId>/book.epub`。
+  - `app://cover/<bookId>`：有効世代の表紙。
+- パスの検証（すべての経路）：①URLをデコードする、②`path.resolve(root, '.' + pathname)` で解決する、③解決したパスが `root + path.sep` で始まらなければ 403、④`fs.realpath` でシンボリックリンクを解決して③をもう一度行う、⑤GET・HEAD以外は 405。`book`・`cover` は bookId を §4.1 の規則で検証してからパスを作る。
+- 応答には `Content-Type` と §7.2 のCSPを付ける。
+
+### 7.4 終了時の保存待ち
+
+```mermaid
+sequenceDiagram
+    participant OS as macOS
+    participant M as main
+    participant R as renderer
+    OS->>M: 終了要求（before-quit）
+    M->>M: 終了を一旦止める
+    M->>R: lifecycle:flushRequest
+    R->>R: 保留中の位置・入力中の注釈を保存
+    R-->>M: lifecycle:flushDone（結果）
+    alt 成功、または時間切れ
+        M->>OS: 終了を続ける
+    else 未保存がある
+        R-->>R: 未保存の選択肢を表示（基本設計§6.4）
+    end
+```
+
+時間切れは `FLUSH_TIMEOUT_MS`（§13）。時間切れのときも、確定済みのデータは失われない（保存は原子的）。
+
+## 8. 保存（main/storage）
+
+### 8.1 データフォルダ
+
+`<userData>/ReaderData/`。レイアウトは基本設計§6.3。`userData` は macOS では `~/Library/Application Support/<productName>/`。
+
+### 8.2 原子的な書き込み
+
+```ts
+declare function writeFileAtomic(path: string, data: string | Uint8Array): Promise<Result<void, AppError>>;
+```
+
+1. 同じフォルダに一時ファイル（`.<名前>.<乱数>.tmp`）を作る。
+2. 書き込み、`fsync` する。
+3. `rename` で置き換える。
+4. フォルダを開いて `fsync` する【推測：macOSでの効果は限定的だが害はない】。
+5. 失敗したら一時ファイルを消し、`ENOSPC` は `DISK_FULL`、`EACCES`・`EPERM` は `PERMISSION_DENIED`、それ以外は `IO` を返す。
+
+`.bak` は持たない。世代方式（§8.6）と原子的な置き換えで一貫性を保つ【推測：基本設計v0.2の「古い `.bak` を単独で復活させない」に合わせた】。
+
+### 8.3 書き込みの直列化
+
+```ts
+interface WriteQueue {
+  /** 同じキー（例：'library'、'userdata:<bookId>'）の処理を順番に実行する */
+  run<T>(key: string, task: () => Promise<T>): Promise<T>;
+  /** 全キーの処理が終わるのを待つ（終了・バックアップ前） */
+  drain(): Promise<void>;
+}
+```
+
+`library.json` の更新、本ごとの `userdata` の更新は、それぞれのキーで直列化する。復元の間は全キーを止める（`BUSY` を返す）。
+
+### 8.4 userdata の部分更新
+
+`savePosition`・`upsert*`・`delete*` は、①現在の `BookUserData` を読む、②該当の部分だけを変える、③§8.2 で書く、を `userdata:<bookId>` のキューで行う。同じIDの `upsert` は置き換え（冪等）。
+
+### 8.5 起動時の検証と回収
+
+1. `active.json` を読む。なければ新しい世代を作り、空の `library.json`・既定の `settings.json` を置く。
+2. 有効世代の `meta.json` の `schemaVersion` を確かめる。新しい版（アプリが知らない版）なら `SCHEMA_UNKNOWN` を返し、読み取りも書き込みもせずに案内画面を出す。古い版なら移行（§8.7）。
+3. `library.json` に載っていない `books/<id>/`・`userdata/<id>.json` と、残った `.tmp`・作業フォルダを回収する（基本設計§6.4）。
+4. 有効世代以外の `sets/<世代>/` を回収する。ただし、検証できない状態（`active.json` が読めないなど）では消さない。
+
+### 8.6 バックアップ（main/backup）
+
+```ts
+declare function exportBackup(target: string): Promise<Result<void, AppError>>;
+declare function restoreBackup(zipPath: string): Promise<Result<void, AppError>>;
+```
+
+- ZIP の構成：直下に `meta.json`・`library.json`・`settings.json`、`books/<id>/book.epub`・`books/<id>/cover.*`、`userdata/<id>.json`。
+- 書き出し：書き込みキューを `drain` → 全キーを止める → ZIPを一時ファイルに作る → 完成したら保存先へ置き換える → キューを再開。
+- 復元の検証（すべて満たさなければ `BACKUP_INVALID`）：
+  1. エントリ数が `ZIP_MAX_ENTRIES` 以下。
+  2. 各エントリ名を正規化し、絶対パス・`..`・ドライブ名・バックスラッシュ・重複を含まない。シンボリックリンクのエントリを拒否する。
+  3. 許可するパスの形（上の構成）に一致する。
+  4. 展開しながら合計サイズを数え、`ZIP_MAX_TOTAL_BYTES` を超えたら中止する。1エントリは `ZIP_MAX_ENTRY_BYTES` 以下。
+  5. `meta.json` の版を確かめ、JSONをスキーマで検証する。
+  6. `library.json` の全書籍について本体があり、本体のSHA-256がIDと一致する。
+- 切替：検証済みの新世代を `sets/<新世代>/` に置き、`active.json` を §8.2 で置き換える。これが確定点。
+
+### 8.7 保存形式の移行
+
+```ts
+type Migration = { from: number; to: number; migrate(set: RawDataSet): Result<RawDataSet, AppError> };
+declare const MIGRATIONS: readonly Migration[];
+```
+
+古い版は、新しい世代を作ってそこへ変換し、検証後に `active.json` を切り替える。旧世代は次回起動の回収まで残る。初版は版1だけなので、移行は0件。
+
+## 9. 取り込み（main/import）
+
+### 9.1 処理の型
+
+```ts
+type ImportRejectReason =
+  | 'NOT_EPUB'                 // ZIPでない、mimetype が違う
+  | 'CORRUPT'                  // ZIPが壊れている、container.xml・OPF・spine が読めない
+  | 'UNSUPPORTED_VERSION'      // EPUB 2 など
+  | 'INVALID_VERSION'          // 版値が不正
+  | 'FIXED_LAYOUT'             // 1項目でも固定レイアウト
+  | 'DRM'                      // 識別できたDRM
+  | 'UNKNOWN_PROTECTION'       // 未知の暗号化
+  | 'TOO_LARGE'                // §13 の上限を超えた
+  | 'DISK_FULL'
+  | 'PERMISSION_DENIED';
+
+type ImportOutcome =
+  | { status: 'imported'; book: Book; fileName: string }
+  | { status: 'duplicate'; bookId: BookId; fileName: string }
+  | { status: 'rejected'; reason: ImportRejectReason; fileName: string };
+
+declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedEpub, ImportRejectReason>>;
+```
+
+### 9.2 判定の順序
+
+| 順 | 検査 | 失敗時 |
+|---|---|---|
+| 1 | ファイルサイズが `IMPORT_MAX_FILE_BYTES` 以下 | `TOO_LARGE` |
+| 2 | 作業領域へコピーしながら SHA-256 を計算する（ストリーム） | `DISK_FULL`・`PERMISSION_DENIED` |
+| 3 | ZIPとして開ける。最初のエントリが無圧縮の `mimetype` で、内容が `application/epub+zip` | `NOT_EPUB` |
+| 4 | エントリ数・展開後サイズが上限以内（§13） | `TOO_LARGE` |
+| 5 | `META-INF/container.xml` から最初の `rootfile` の OPF を読める | `CORRUPT` |
+| 6 | OPF の `package/@version` | `3.0`・`3.1` は次へ。`2.0` などは `UNSUPPORTED_VERSION`。数値として不正な値は `INVALID_VERSION` |
+| 7 | 保護の判定（§9.3） | `DRM`・`UNKNOWN_PROTECTION` |
+| 8 | spine が1項目以上あり、各 `itemref` が manifest を参照している | `CORRUPT` |
+| 9 | レイアウト：`rendition:layout` が package で `pre-paginated`、または spine の `itemref` の `properties` に `rendition:layout-pre-paginated` が1つでもある | `FIXED_LAYOUT` |
+| 10 | 書誌（タイトル、著者、言語、ページ進行方向、表紙）を読む。表紙は `properties="cover-image"` の項目 | 欠落は正常として扱う |
+
+### 9.3 保護の判定
+
+| 条件 | 判定 |
+|---|---|
+| `META-INF/license.lcpl` がある | `DRM`（Readium LCP） |
+| `META-INF/encryption.xml` がない | 保護なし |
+| `encryption.xml` のすべての `EncryptedData` の `EncryptionMethod/@Algorithm` が `http://www.idpf.org/2008/embedding`（IDPFのフォント難読化）か `http://ns.adobe.com/pdf/enc#RC`（Adobeのフォント難読化）で、対象がフォントの資源である | 保護なし（フォント難読化だけ） |
+| 上以外の暗号化があり、`META-INF/rights.xml` に Adobe ADEPT の名前空間がある | `DRM`（Adobe） |
+| 上以外の暗号化がある | `UNKNOWN_PROTECTION` |
+| `rights.xml` だけがあり、暗号化がない | 保護なし（権利情報だけでは拒否しない） |
+
+アルゴリズムの値と名前空間は、W3C EPUB 3.3 の該当節と Readium LCP の仕様で実装前に確認する【要確認】。
+
+### 9.4 登録
+
+基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。
+
+## 10. 検索（renderer/domain/search）
+
+### 10.1 型と関数
+
+```ts
+interface NormalizedText {
+  text: string;            // 正規化後の文字列
+  toOriginal: Int32Array;  // 正規化後の各UTF-16位置 → 元の文字列の位置。長さは text.length + 1
+}
+
+/** 書記素ごとに NFKC と小文字化を行い、位置の対応表を作る */
+declare function normalizeWithMap(original: string): NormalizedText;
+
+/** 検索語の正規化（位置の対応は不要） */
+declare function normalizeQuery(query: string): string;
+
+interface SearchHit {
+  sectionIndex: number;
+  start: number;            // 元の SectionText.text 上の位置
+  end: number;
+  before: string;           // 前の文脈（最大 SEARCH_CONTEXT_CHARS 文字）
+  match: string;            // 元の文字列のまま
+  after: string;
+}
+
+declare function findAll(section: SectionText, query: string): SearchHit[];
+```
+
+### 10.2 正規化の規則
+
+1. `Intl.Segmenter('ja', { granularity: 'grapheme' })` で書記素に分ける。
+2. 書記素ごとに `normalize('NFKC')` → `toLowerCase()` する。
+3. 出力の各文字を、その書記素の開始位置に対応付ける。終端（`text.length` の位置）は元の文字列の長さに対応付ける。
+4. 照合は正規化後の文字列で行い、一致した区間 `[s, e)` を `toOriginal[s]`・`toOriginal[e]` で元の位置に戻す。
+
+半角カナと濁点（「ｶ」「ﾞ」）は、書記素の分け方によっては別の書記素になる【要確認：`Intl.Segmenter` の実装でまとまるか。まとまらない場合は、半角カナの直後の濁点・半濁点を同じ単位にまとめる処理を足す】。AC-30 の「ガ」が「ｶﾞ」全体に一致することを単体試験で確かめる。
+
+### 10.3 検索の実行（application/services/search）
+
+```ts
+interface SearchService {
+  /** 新しい検索を始める。前の検索は中止する。結果は章ごとに onBatch で届く */
+  start(query: string, handlers: {
+    onBatch(hits: SearchHit[]): void;
+    onProgress(done: number, total: number): void;
+    onDone(total: number): void;
+  }): void;
+  cancel(): void;
+  /** 結果を選んだとき：CFIに変えて移動し、強調する */
+  select(hit: SearchHit): Promise<Result<void, AppError>>;
+}
+```
+
+- 検索ごとに世代番号を持ち、届いた結果の世代番号が現在と違えば捨てる（基本設計§7.4）。
+- 入力の確定は、入力が止まってから `SEARCH_DEBOUNCE_MS` 後。
+- 空の検索語は、一覧と強調を消すだけで検索しない。
+
+## 11. renderer のアプリケーション層と状態
+
+### 11.1 組み立て
+
+```ts
+interface Ports {
+  storage: StoragePort;
+  file: FilePort;
+  shell: ShellPort;
+  createEngine(): ReaderEngine;
+  clock(): IsoDateTime;
+  newId(): string;              // UUID v4
+}
+
+declare function createElectronPorts(api: ReaderApi): Ports;
+declare function createMemoryPorts(seed?: MemorySeed): Ports;   // UI試験用
+```
+
+`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。
+
+### 11.2 サービス
+
+```ts
+interface LibraryService {
+  load(): Promise<Result<Book[], AppError>>;
+  import(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
+  delete(bookId: BookId): Promise<Result<void, AppError>>;
+}
+
+interface ReaderService {
+  open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
+  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる
+  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える
+}
+
+interface OpenedBook {
+  book: Book;
+  toc: TocItem[];
+  userData: BookUserData;
+  unresolvedHighlightIds: AnnotationId[];            // 位置不明
+  positionRestore: 'start' | 'restored' | 'failed';
+}
+
+interface PositionSaver {
+  /** エンジンの位置変更を受ける。復元中は無視する */
+  onRelocate(r: Relocation): void;
+  setRestoring(restoring: boolean): void;
+  flush(): Promise<Result<void, AppError>>;
+}
+
+interface AnnotationService {
+  addHighlight(input: { cfi: Cfi; text: string; color: HighlightColor; note: string }): Promise<Result<Highlight, AppError>>;
+  updateHighlight(id: AnnotationId, patch: { color?: HighlightColor; note?: string }): Promise<Result<Highlight, AppError>>;
+  deleteHighlight(id: AnnotationId): Promise<Result<void, AppError>>;
+  addBookmark(label: string): Promise<Result<Bookmark, AppError>>;
+  renameBookmark(id: BookmarkId, label: string): Promise<Result<Bookmark, AppError>>;
+  deleteBookmark(id: BookmarkId): Promise<Result<void, AppError>>;
+  /** 章順・位置順に並べる（engine.compareCfi を使う） */
+  sortedHighlights(): Highlight[];
+}
+
+interface ExportService {
+  exportMarkdown(): Promise<Result<void, AppError>>;  // §12
+}
+```
+
+**PositionSaver の規則（Q9）**：位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）の通知は捨てる。位置の解決に失敗して開いた本では、利用者が移動するまで保存しない（元のCFIを保つ）。
+
+**注釈の保存の規則**：保存が成功してから描画と一覧に反映する（基本設計§7.3）。失敗したら入力を保持し、再試行できる。再試行は同じIDで送る。
+
+### 11.3 状態（Zustand）
+
+| ストア | 持つもの | 更新する者 |
+|---|---|---|
+| `libraryStore` | 書籍の配列、絞り込み文字列、取り込み中の状態、取り込み結果 | LibraryService |
+| `readerStore` | 開いている本、目次、現在位置、表示中の文書の組み方向、選択、開いているパネル、位置不明の注釈ID | ReaderService、エンジンのイベント |
+| `annotationStore` | しおり、ハイライト、保存待ち・未保存の項目 | AnnotationService |
+| `searchStore` | 検索語、世代番号、結果、進捗、選択中の結果 | SearchService |
+| `settingsStore` | 設定、OSの外観（ライト・ダーク） | 設定画面、OSの外観変化 |
+| `uiStore` | 画面（蔵書／リーダー／データ管理）、ダイアログ、通知、フォーカスの戻り先 | UI層 |
+
+- ストアは表示用の状態だけを持つ。保存はサービスを通す。
+- エンジンのインスタンスはストアに入れない（`ReaderService` が持つ）。
+
+## 12. Markdown書き出し
+
+### 12.1 ファイル名
+
+`<書名>_ハイライト_<YYYYMMDD>.md`。書名の中の、ファイル名に使えない文字（`/`、`:`、制御文字）と前後の空白を取り除き、長さを `EXPORT_TITLE_MAX_CHARS` 文字までに切る。空になったら `book`。
+
+### 12.2 形式
+
+```markdown
+# <書名>
+
+著者: <著者1>、<著者2>        （0件なら「著者不明」）
+書き出し日時: <ISO 8601>
+
+## <章名>                     （章名がなければ「章名なし」）
+
+> <原文。複数行は各行の先頭に「> 」>
+
+- メモ: <メモ>                （空なら行を出さない）
+- 色: <色の識別子>
+- 作成日時: <ISO 8601>
+
+## 位置を特定できない注釈       （該当があれば最後に）
+```
+
+並びは `AnnotationService.sortedHighlights()` の順。位置不明の注釈は、保存されている章名で、最後の節にまとめる。原文中の Markdown の記号はエスケープしない（引用として読めることを優先する）【推測】。
+
+## 13. 定数
+
+場所：`src/shared/constants.ts`。【Q7】の値は SP-06 の実測後に決める。それまでは下の仮の値を使い、試験はこの定数を参照する。
+
+| 名前 | 仮の値 | 意味 |
+|---|---|---|
+| `SCHEMA_VERSION` | 1 | 保存形式の版 |
+| `IMPORT_MAX_FILE_BYTES` | 200 MB【Q7】 | 取り込める最大のファイルサイズ |
+| `ZIP_MAX_ENTRIES` | 10,000【Q7】 | EPUB・バックアップZIPの最大エントリ数 |
+| `ZIP_MAX_ENTRY_BYTES` | 200 MB【Q7】 | 1エントリの最大展開サイズ |
+| `ZIP_MAX_TOTAL_BYTES` | 書籍は 1 GB、バックアップは 50 GB【Q7】 | 合計の最大展開サイズ |
+| `POSITION_DEBOUNCE_MS` | 1,000 | 位置の保存をまとめる待ち時間 |
+| `POSITION_MAX_INTERVAL_MS` | 5,000 | 連続移動中の最大保存間隔（Q9） |
+| `FLUSH_TIMEOUT_MS` | 3,000 | 終了時の保存待ちの上限 |
+| `SEARCH_DEBOUNCE_MS` | 250 | 検索語の入力が止まってから検索を始めるまで |
+| `SEARCH_CONTEXT_CHARS` | 30 | 検索結果の前後の文脈の文字数 |
+| `TOKEN_TTL_MS` | 60,000 | ファイル選択の識別子の有効期間 |
+| `EXTERNAL_URL_MAX_LENGTH` | 2,048 | 外部に渡すURLの最大長 |
+| `EXPORT_TITLE_MAX_CHARS` | 80 | 書き出しファイル名の書名部分の最大文字数 |
+| `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
+| `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
+| `MARGIN_RANGE` | 0〜5の段階 | 余白 |
+
+## 14. エッジケース
+
+| 状況 | 振る舞い |
+|---|---|
+| 目次のない本 | 目次パネルに「目次がありません」。本文は開ける |
+| 表紙のない本 | 代替表紙（書名を描いた画面部品）を表示する |
+| タイトルのない本 | 元のファイル名（拡張子なし）を書名として使う |
+| 本文が画像だけの章 | 表示する。検索は0件。注釈は作れない（選択できる文字がない） |
+| 非常に長い1章（単一章で数MB） | 表示する。性能はSP-06で測る |
+| 同じ本を2回ドロップ | 2件目は `duplicate` |
+| 取り込み中にアプリを終了 | 基本設計§6.4の確定点に従う。次回起動で作業領域を回収 |
+| 外部リンクが `mailto:`・`file:`・`javascript:` | 何もしない（OSへ渡さない）。通知も出さない |
+| 本文内リンクの先が spine にない | 「リンク先が見つかりません」と通知し、位置を保つ |
+| 選択範囲が2つの章にまたがる | foliate-js の仕様上起きない想定【要確認】。起きたら注釈を作らない |
+| 保存中に容量不足 | 入力を保持し、未保存を表示する（基本設計§6.4） |
+| 起動時に `schemaVersion` が新しい | 読み書きせず、案内画面を出す（§8.5） |
+| OSの外観がダーク・ライトに変わった | 設定が `system` なら、テーマを切り替える |
+
+## 15. 試験のための決まりごと
+
+| 決まり | 内容 |
+|---|---|
+| 要素の目印 | 試験で操作・確認する要素には `data-testid` を付ける。名前は UI設計書の部品一覧に合わせる |
+| 本文の目印 | 合成EPUBの段落には `id="p-<章>-<段落>"` を付け、試験は「画面内にあるか」を `getBoundingClientRect` で判定する |
+| 時刻 | `Ports.clock` を差し替えて固定する |
+| 乱数 | `Ports.newId` を差し替えて固定する |
+| データフォルダ | 実Electronの試験では `READER_TEST_USER_DATA` で一時フォルダを指定する（試験用ビルドだけ） |
+| ダイアログ | 実Electronの試験では、main の `dialog.showOpenDialog`・`showSaveDialog` を Playwright の `electronApp.evaluate` で置き換え、選択・取消の結果だけを返す |
+| 外部ブラウザ | 実Electronの試験では `shell.openExternal` を置き換え、呼ばれたURLと回数を記録する |
+
+## 16. 未確定事項
+
+| 項目 | 確定方法 |
+|---|---|
+| foliate-js で、表示していない章のテキスト取得と CFI 変換ができるか（§5.4） | SP-04 |
+| 本文の無害化を差し込む場所（基本設計§8.1 層2） | SP-05 |
+| `style-src 'unsafe-inline'` を外せるか（§7.2） | SP-05 |
+| 半角カナと濁点の書記素の扱い（§10.2） | 単体試験 |
+| 保護の判定のアルゴリズム値・名前空間（§9.3） | 実装前に仕様で確認 |
+| §13 の【Q7】の値 | SP-06 |
+
+## 参考資料
+
+- [R1] foliate-js：https://github.com/johnfactotum/foliate-js
+- [R2] Electron セキュリティ：https://www.electronjs.org/docs/latest/tutorial/security
+- [R3] Electron protocol：https://www.electronjs.org/docs/latest/api/protocol
+- [R4] Electron webUtils（`getPathForFile`）：https://www.electronjs.org/docs/latest/api/web-utils
+- [R5] Electron 32 のリリース（`File.path` の削除）：https://www.electronjs.org/blog/electron-32-0
+- [R6] Playwright Electron：https://playwright.dev/docs/api/class-electron
+- [R7] W3C EPUB 3.3：https://www.w3.org/TR/epub-33/
+- [R8] EPUB CFI：https://w3c.github.io/epub-specs/epub33/epubcfi/
