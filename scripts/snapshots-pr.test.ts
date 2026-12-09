@@ -237,6 +237,20 @@ describe('基準画像が変わったとき：新しいブランチにコミッ�
     assert.match(option(call, '--title'), /基準画像を更新/);
   });
 
+  // イシューにも PR にも、ラベルを必ず貼る（実装計画書§1.2）。この PR は GitHub Actions が作るので、
+  // 人が貼り忘れるのではなく、作る時点で付けておく。ラベルは GITHUB_TOKEN で PR を作る gh の --label で貼る。
+  // 作ったあとに別の呼び出しで貼ると、PR は残ってラベルだけ付かない中途半端な失敗がありうる
+  test('PR に、種別（運用）と領域（テスト）のラベルを付けて作る', () => {
+    const sandbox = createSandbox();
+    put(sandbox.work, baseline('reader-light.png'), png);
+    assert.equal(runScript(sandbox).status, 0);
+
+    const [call] = ghCalls(sandbox);
+    assert.ok(call);
+    const labels = call.flatMap((arg, at) => (arg === '--label' ? [call[at + 1]] : []));
+    assert.deepEqual(labels, ['種別:運用', '領域:テスト']);
+  });
+
   test('PR の向き先は、起動したブランチ（GITHUB_REF_NAME）。機能ブランチから起動すれば、そのブランチ向けになる', () => {
     const sandbox = createSandbox();
     put(sandbox.work, baseline('reader-light.png'), png);

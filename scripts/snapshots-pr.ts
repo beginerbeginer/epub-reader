@@ -15,6 +15,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 //  - PR の自動マージ。基準画像を変えてよいかは、差分画像を見て人が決める（テスト計画書§5.2 の3）。
 //  - 環境変数の既定値。GITHUB_REF_NAME などが無ければ止める。手元で誤って動かしても、origin に
 //    ブランチを push しないため。
+//  - PR を作ったあとの、ラベルだけの貼り足し（gh pr edit）。作成と貼り付けが別の呼び出しになると、
+//    間で失敗したときに、ラベルのない PR だけが残る。作成の呼び出しで一緒に付ける。
 
 /**
  * 基準画像の置き場所。playwright.config.ts の vrt プロジェクトが基準画像を書く場所と同じ。
@@ -26,6 +28,13 @@ export const SNAPSHOT_DIR = 'tests/ui/__screenshots__';
 const DIFF_ARTIFACT = 'snapshot-diffs';
 
 const BRANCH_PREFIX = 'update-snapshots';
+
+/**
+ * 作る PR に貼るラベル（実装計画書§1.2。イシューにも PR にも、ラベルを必ず貼る）。この PR は、人ではなく
+ * ワークフローが作るので、貼り忘れが起きないよう、作る時点で付ける。名前は scripts/check-labels.ts の
+ * 一覧と、docs/07 の表にある。無い名前を渡すと gh が失敗するので、貼り間違いは試験とワークフローの実行で気づく
+ */
+const PR_LABELS = ['種別:運用', '領域:テスト'];
 const BOT_NAME = 'github-actions[bot]';
 const BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
 
@@ -163,6 +172,7 @@ function main(env: NodeJS.ProcessEnv): number {
       branch,
       '--title',
       `chore(snapshots): 基準画像を更新する（${base}）`,
+      ...PR_LABELS.flatMap((label) => ['--label', label]),
       '--body',
       pullRequestBody(changes, base, runUrl),
     ],

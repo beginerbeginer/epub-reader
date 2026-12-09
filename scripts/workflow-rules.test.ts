@@ -572,3 +572,103 @@ describe('update-snapshots.yml の内容（docs/10 §5、テスト計画書§5.2
     assert.ok(setup < run.indexOf('node scripts/snapshots-pr.ts'), 'スクリプトより後ろにある');
   });
 });
+
+describe('labels.yml の内容（docs/10 §5、実装計画書§1.2）', () => {
+  type Step = Record<string, unknown>;
+  interface Job {
+    permissions?: unknown;
+    steps: Step[];
+  }
+  const doc = parse(readFileSync(`${workflowDir}labels.yml`, 'utf-8')) as Record<string, unknown>;
+  const job = (doc.jobs as Record<string, Job>).labels;
+  const steps = job?.steps ?? [];
+  const withOf = (step: Step | undefined) => (step?.with ?? {}) as Record<string, unknown>;
+  const envOf = (step: Step | undefined) => (step?.env ?? {}) as Record<string, unknown>;
+  const indexOfUses = (name: string) =>
+    steps.findIndex((s) => typeof s.uses === 'string' && s.uses.startsWith(`${name}@`));
+  const indexOfCheck = () =>
+    steps.findIndex(
+      (s) => typeof s.run === 'string' && s.run.includes('node scripts/check-labels.ts'),
+    );
+
+  test('PR のイベントだけで動く。main への push や手動では動かない（見るべき PR が無い）', () => {
+    const on = doc.on;
+    assert.ok(typeof on === 'object' && on !== null, 'on が書かれていない');
+    assert.deepEqual(Object.keys(on), ['pull_request']);
+  });
+
+  // 既定の3つだけだと、ラベルを貼っても検査がやり直されず、赤いまま残る。説明の編集も、
+  // Closes の書き換え（閉じるイシューの変更）になりうる
+  test('PR を開く・直す・再オープン・説明の編集・ラベルの貼り外しで、検査をやり直す', () => {
+    const on = doc.on as Record<string, { types?: string[] }>;
+    assert.deepEqual([...(on.pull_request?.types ?? [])].sort(), [
+      'edited',
+      'labeled',
+      'opened',
+      'reopened',
+      'synchronize',
+      'unlabeled',
+    ]);
+  });
+
+  test('権限は、最上位もジョブも読み取りだけ。PR とイシューを読めればよい', () => {
+    assert.deepEqual(doc.permissions, { contents: 'read' });
+    assert.deepEqual(job?.permissions, {
+      contents: 'read',
+      'pull-requests': 'read',
+      issues: 'read',
+    });
+  });
+
+  test('同じ PR の古い実行は取り消す（ラベルは続けて何個も貼るので、実行が重なる）', () => {
+    const concurrency = doc.concurrency as Record<string, unknown>;
+    assert.match(String(concurrency.group), /github\.event\.pull_request\.number/);
+    assert.equal(concurrency['cancel-in-progress'], true);
+  });
+
+  test('チェックアウト → Node.js の用意 → 検査の順に実行する', () => {
+    const order = [
+      indexOfUses('actions/checkout'),
+      indexOfUses('actions/setup-node'),
+      indexOfCheck(),
+    ];
+    assert.ok(
+      order.every((i) => i >= 0),
+      `見つからない手順がある：${JSON.stringify(order)}`,
+    );
+    assert.deepEqual(
+      order,
+      [...order].sort((a, b) => a - b),
+      '順序が違う',
+    );
+  });
+
+  // トークンは、検査のステップだけに渡す。PR の番号は、式を run に埋め込まず、環境変数で渡す
+  test('トークンと PR の番号は、検査のステップの環境変数で渡す。チェックアウトは認証情報を残さない', () => {
+    const check = steps[indexOfCheck()];
+    assert.equal(envOf(check).GH_TOKEN, '${{ github.token }}');
+    assert.equal(envOf(check).PR_NUMBER, '${{ github.event.pull_request.number }}');
+    assert.doesNotMatch(String(check?.run), /\$\{\{/);
+
+    const holders = steps.filter((s) => JSON.stringify(s).includes('github.token'));
+    assert.deepEqual(holders, [check]);
+    assert.equal(withOf(steps[indexOfUses('actions/checkout')])['persist-credentials'], false);
+  });
+
+  // ワークフローは pnpm install を呼ばない。検査のスクリプトが、Node.js の組み込みの部品だけで
+  // 動くことが前提になる。外のパッケージを使いたくなったら、ここで気づいて、インストールを足す
+  test('検査のスクリプトは、node: の部品と、同じフォルダのファイルだけを読み込む（インストール不要）', () => {
+    const source = readFileSync(`${root}scripts/check-labels.ts`, 'utf-8');
+    const specifiers = [...source.matchAll(/^import\s[^;]*?from\s+'([^']+)'/gm)].map(
+      (match) => match[1] ?? '',
+    );
+    assert.ok(specifiers.length > 0, 'import が1つも見つからない');
+    for (const specifier of specifiers) {
+      assert.match(specifier, /^(node:|\.\/)/, `${specifier} はインストールが要る`);
+    }
+    assert.equal(
+      steps.some((s) => typeof s.run === 'string' && /pnpm\s+install/.test(s.run)),
+      false,
+    );
+  });
+});
