@@ -3,16 +3,27 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { checkTestTags } from './check-test-tags.ts';
 import { discoverRepositoryTests, type RepositoryTests } from './discover-tests.ts';
-import { type Layer, LAYERS, type Stage, STAGES } from './traceability-vocabulary.ts';
+import {
+  CURRENT_STAGES,
+  type CurrentStage,
+  isCurrentStage,
+  type Layer,
+  LAYERS,
+  NO_STAGE,
+  type Stage,
+  STAGES,
+} from './traceability-vocabulary.ts';
 
 // 要件定義書と、要件・設計・テストの対応表（docs/12-traceability.md）の、食い違いの検査と、試験のタグの検査（docs/05 §10）。
-// 使い方：node scripts/check-traceability.ts [--root <リポジトリの根>]（pnpm check:trace。CI の Linux ジョブ）
+// 使い方：node scripts/check-traceability.ts [--root <リポジトリの根>] [--stage <R1|R2|R3|なし>]
+// （pnpm check:trace。CI の Linux ジョブは、引数なし。--stage は、手元で、別の段階の場合を試すためだけ）
 // 試験は scripts/check-traceability.test.ts。
-// 試験のタグの規則（TR-01 など）は scripts/check-test-tags.ts にある。ここでは、文書から読んだ AC の番号と、試験の一覧
-// （discover-tests.ts）を、つなぐだけにした。
+// 試験のタグの規則（TR-01 など）は scripts/check-test-tags.ts にある。ここでは、文書から読んだ AC の番号・段階・現在の
+// 段階と、試験の一覧（discover-tests.ts）を、つなぐだけにした。
 //
-// 読む表は、次の3つだけ。
+// 読む表は、次の4つだけ。
 // - 要件定義書§10（受け入れ基準）の、AC の一覧
+// - 対応表の冒頭の表（最初の「## 」より前）の、「現在の段階」の行
 // - 対応表§4（受け入れ基準から見た一覧）の、AC ごとの段階と層
 // - 対応表§1・§2（機能要件・非機能要件）の、要件ごとの AC
 // 突き合わせるのは、AC の番号の過不足と、段階・層の書き方。どれかの表が読めなければ、合格と見なさず失敗にする。
@@ -42,6 +53,11 @@ import { type Layer, LAYERS, type Stage, STAGES } from './traceability-vocabular
 //   問題にして、直す人に、決まった書き方を示す。
 // - 食い違いを、最初の1件で止めない。直す人が、何度も動かさずに済むように、すべて示す。
 // - 自動で直さない。どちらの文書が正しいかは、人が決める。
+// - 「現在の段階」が読めないときに、段階を推測しない。「なし」として扱い（試験のない AC の検査をしない）、読めない問題を
+//   示して失敗にする。R1 などと推測すると、文書の書き間違いが、無関係な「試験がない」の問題の山になって、直す場所が
+//   埋もれる。
+// - 「現在の段階」を、環境変数や CI の設定で渡さない。段階は、対応表の1か所に置く（段階の完了確認のタスクが書き換える）。
+//   --stage は、手元で試すための、一時的な上書きで、文書は変えない。
 // - 表の直後に、空行なしで置いた `|` のない行（表計算から貼った、タブ区切りの行など）は、読まない。GFM では、
 //   表の1セルの行になるが、ここでは、`|` のない行で表が終わるとした。ブロックの終わりを正しく見分けるには、
 //   Markdown のパーサが要る。
@@ -286,9 +302,50 @@ export interface RequirementRow {
 }
 
 export interface Traceability {
+  /** 冒頭の表の「現在の段階」。読めなかったときは「なし」（読めなかった問題は、problems に入る）。 */
+  readonly currentStage: CurrentStage;
   readonly acRows: readonly AcRow[];
   readonly requirementRows: readonly RequirementRow[];
   readonly problems: readonly string[];
+}
+
+/** 冒頭の表の、現在の段階の行の見出し（1列目）。 */
+const CURRENT_STAGE_LABEL = '現在の段階';
+const HEAD_WHERE = '対応表：冒頭';
+
+/** 最初の `## ` の見出しより前の行（文書の題と、冒頭の表）。 */
+function headLines(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const end = lines.findIndex((line) => line.startsWith('## '));
+  return end === -1 ? lines : lines.slice(0, end);
+}
+
+/**
+ * 冒頭の表の、「現在の段階」の行を読む。行は、ちょうど1つで、値は、R1・R2・R3・なし のどれか。
+ * 読めなければ、問題にして、「なし」を返す（試験のない AC の検査をしない側に倒す）。
+ */
+function parseCurrentStage(text: string, problems: string[]): CurrentStage {
+  const rows = readTables(headLines(text), '項目', HEAD_WHERE, problems, false)
+    .flatMap((table) => usableRows(table, HEAD_WHERE, problems))
+    .filter((cells) => cells[0] === CURRENT_STAGE_LABEL);
+  if (rows.length === 0) {
+    problems.push(
+      `${HEAD_WHERE}の表に、「${CURRENT_STAGE_LABEL}」の行がありません（「| ${CURRENT_STAGE_LABEL} | ${NO_STAGE} |」の形。値は ${CURRENT_STAGES.join('、')}）`,
+    );
+    return NO_STAGE;
+  }
+  if (rows.length > 1) {
+    problems.push(`${HEAD_WHERE}の表に、「${CURRENT_STAGE_LABEL}」の行が2回以上あります`);
+    return NO_STAGE;
+  }
+  const value = rows[0]?.[1] ?? '';
+  if (!isCurrentStage(value)) {
+    problems.push(
+      `${HEAD_WHERE}の表の現在の段階「${value}」が読めません（${CURRENT_STAGES.join('、')}）`,
+    );
+    return NO_STAGE;
+  }
+  return value;
 }
 
 /** 「R1」「R2・R3」「R1〜R3」を、段階の並びにする。読めなければ undefined。 */
@@ -438,13 +495,16 @@ function parseRequirementRows(text: string, problems: string[]): RequirementRow[
   return requirementRows;
 }
 
-/** 対応表から、§4の AC の行と、§1・§2の要件の行を読む。 */
+/** 対応表から、冒頭の表の現在の段階と、§4の AC の行と、§1・§2の要件の行を読む。 */
 export function parseTraceability(text: string): Traceability {
+  // 冒頭の表の問題は、入れ物を分ける。要件の行が1件もない問題は、ほかの問題がないときだけ示す
+  // （parseRequirementRows）ので、冒頭の問題が、その判断を変えないようにする。示す順は、文書の順
+  const headProblems: string[] = [];
+  const currentStage = parseCurrentStage(text, headProblems);
   const problems: string[] = [];
-  // 文書の順（§1・§2、§4）に読む
   const requirementRows = parseRequirementRows(text, problems);
   const acRows = parseAcRows(text, problems);
-  return { acRows, requirementRows, problems };
+  return { currentStage, acRows, requirementRows, problems: [...headProblems, ...problems] };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -455,11 +515,17 @@ export interface CheckResult {
   readonly problems: readonly string[];
   readonly acCount: number;
   readonly requirementCount: number;
+  /** 要件定義書§10の AC の番号。表の順。 */
+  readonly acIds: readonly string[];
+  /** 対応表§4の AC の行（段階つき）。試験のない AC の検査（TR-03）に渡す。 */
+  readonly acRows: readonly AcRow[];
+  /** 対応表の「現在の段階」。読めなかったときは「なし」。 */
+  readonly currentStage: CurrentStage;
 }
 
 /**
- * 要件定義書と対応表を突き合わせる。問題は、すべて返す。順序は、要件定義書の読み取り、対応表の読み取り、
- * 突き合わせ（§4の過不足、要件の行の AC）。読めなかった表に関わる突き合わせは、しない
+ * 要件定義書と対応表を突き合わせる。問題は、すべて返す。順序は、要件定義書の読み取り、対応表の読み取り
+ * （冒頭の表、§1・§2、§4）、突き合わせ（§4の過不足、要件の行の AC）。読めなかった表に関わる突き合わせは、しない
  * （読めた側のすべてを「ない」と言う、大量の問題で、本当の問題が埋もれるため）。
  */
 export function checkDocuments(documents: {
@@ -497,6 +563,9 @@ export function checkDocuments(documents: {
     problems,
     acCount: requirements.ids.length,
     requirementCount: traceability.requirementRows.length,
+    acIds: requirements.ids,
+    acRows: traceability.acRows,
+    currentStage: traceability.currentStage,
   };
 }
 
@@ -530,19 +599,38 @@ export const REAL_ENVIRONMENT: Environment = {
 
 export interface Options {
   readonly root: string;
+  /** --stage で指定した「現在の段階」。あれば、対応表の値より先に使う。なければ、キー自体がない。 */
+  readonly stage?: CurrentStage;
 }
 
-/** コマンドの引数を読む。--root は、絶対のパスにする。 */
+/** コマンドの引数を読む。--root は、絶対のパスにする。--stage は、R1・R2・R3・なし のどれか。 */
 export function parseOptions(args: readonly string[], defaultRoot: string): Options {
   const { values, positionals } = parseArgs({
     args: [...args],
-    options: { root: { type: 'string' } },
+    options: { root: { type: 'string' }, stage: { type: 'string' } },
     allowPositionals: true,
   });
   if (positionals.length > 0) {
     throw new Error(`余分な引数があります：${positionals.join(' ')}`);
   }
-  return { root: values.root === undefined ? defaultRoot : resolve(values.root) };
+  const root = values.root === undefined ? defaultRoot : resolve(values.root);
+  if (values.stage === undefined) {
+    return { root };
+  }
+  if (!isCurrentStage(values.stage)) {
+    throw new Error(
+      `--stage には、${CURRENT_STAGES.join('・')} のどれかを指定してください：${values.stage}`,
+    );
+  }
+  return { root, stage: values.stage };
+}
+
+/** 成功の出力に添える、現在の段階と、試験のない AC の検査（TR-03）をしたかどうか。 */
+function describeStage(stage: CurrentStage, overridden: boolean, dueAcCount: number): string {
+  const how = overridden ? '--stage で指定。' : '';
+  const what =
+    stage === NO_STAGE ? 'TR-03 は検査しない' : `TR-03：AC ${String(dueAcCount)} 件を検査`;
+  return `現在の段階 ${stage}（${how}${what}）`;
 }
 
 function messageOf(error: unknown): string {
@@ -564,10 +652,13 @@ export function main(args: readonly string[], environment: Environment = REAL_EN
       throw new Error(`対応表（${traceabilityPath}）がありません`);
     }
     const result = checkDocuments({ requirements, traceability });
-    // AC の番号は、checkDocuments の中でも読む。その結果の形を変えないために、ここで、もう一度読む
+    // --stage は、文書の現在の段階を、この実行だけ上書きする
+    const stage = options.stage ?? result.currentStage;
     const tags = checkTestTags({
       ...environment.findTests(options.root),
-      knownAcs: parseRequirements(requirements).ids,
+      knownAcs: result.acIds,
+      acRows: result.acRows,
+      currentStage: stage,
     });
     const problems = [
       ...result.problems,
@@ -581,7 +672,7 @@ export function main(args: readonly string[], environment: Environment = REAL_EN
       return 1;
     }
     environment.log(
-      `追跡の検査：AC ${String(result.acCount)} 件、要件の行 ${String(result.requirementCount)} 行、試験のファイル ${String(tags.fileCount)} 件（試験 ${String(tags.testCount)} 件）。食い違いはありません`,
+      `追跡の検査：AC ${String(result.acCount)} 件、要件の行 ${String(result.requirementCount)} 行、試験のファイル ${String(tags.fileCount)} 件（試験 ${String(tags.testCount)} 件）、${describeStage(stage, options.stage !== undefined, tags.dueAcCount)}。食い違いはありません`,
     );
     return 0;
   } catch (error) {

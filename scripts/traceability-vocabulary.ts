@@ -24,6 +24,17 @@ export type Layer = (typeof LAYERS)[number];
 export const STAGES = ['R1', 'R2', 'R3'] as const;
 export type Stage = (typeof STAGES)[number];
 
+/** 「現在の段階」が、まだどの段階も始まっていないときの値（対応表の冒頭の表。テスト計画書§10）。 */
+export const NO_STAGE = 'なし';
+
+/** 「現在の段階」に書ける値：段階（R1・R2・R3）か、「なし」。 */
+export const CURRENT_STAGES = [...STAGES, NO_STAGE] as const;
+export type CurrentStage = (typeof CURRENT_STAGES)[number];
+
+export function isCurrentStage(value: string): value is CurrentStage {
+  return (CURRENT_STAGES as readonly string[]).includes(value);
+}
+
 /**
  * 印（タイトルに書く、AC 以外のタグ。テスト計画書§10・§11）。
  * - spike：技術スパイク（docs/06）。合格したらタグを外して、本番の試験にする

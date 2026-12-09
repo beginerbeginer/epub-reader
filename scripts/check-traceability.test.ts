@@ -17,6 +17,7 @@ import {
   STAGES,
 } from './check-traceability.ts';
 import { discoverTests, type RepositoryTests } from './discover-tests.ts';
+import { CURRENT_STAGES } from './traceability-vocabulary.ts';
 
 // scripts/check-traceability.ts（要件定義書と対応表の食い違いの検査。docs/05 §10）の試験。
 // 実行：node --test "scripts/*.test.ts"（pnpm test:scripts）。
@@ -81,7 +82,11 @@ const GOOD_AC_ROWS = [
   '| AC-03 | NFR-01, 07 | R1〜R3 | PERF |',
 ];
 
+/** 冒頭の表（| 項目 | 内容 |）の行。現在の段階は「なし」。 */
+const GOOD_HEAD_ROWS = ['| 版 | 0.1 |', '| 現在の段階 | なし |'];
+
 interface TraceabilityParts {
+  readonly head?: readonly string[];
   readonly functional?: readonly string[];
   readonly nonFunctional?: readonly string[];
   readonly acRows?: readonly string[];
@@ -91,6 +96,10 @@ interface TraceabilityParts {
 function traceabilityDocument(parts: TraceabilityParts = {}): string {
   return [
     '# 要件・設計・テストの対応表',
+    '',
+    '| 項目 | 内容 |',
+    '|---|---|',
+    ...(parts.head ?? GOOD_HEAD_ROWS),
     '',
     '## 1. 機能要件',
     '',
@@ -521,6 +530,7 @@ describe('parseRequirements（要件定義書§10の AC 一覧）', () => {
 describe('parseTraceability（対応表）', () => {
   test('§4の AC の行（段階・層）と、§1・§2の要件の行（AC）を読む', () => {
     assert.deepEqual(parseTraceability(traceabilityDocument()), {
+      currentStage: 'なし',
       acRows: [
         { id: 'AC-01', stages: ['R1'], layers: ['E2E'] },
         { id: 'AC-02', stages: ['R1', 'R2'], layers: ['MT'] },
@@ -1134,6 +1144,162 @@ describe('parseTraceability（対応表）', () => {
   });
 });
 
+describe('parseTraceability：現在の段階（冒頭の表）', () => {
+  const read = (head: readonly string[]) => parseTraceability(traceabilityDocument({ head }));
+  const MISSING =
+    '対応表：冒頭の表に、「現在の段階」の行がありません（「| 現在の段階 | なし |」の形。値は R1、R2、R3、なし）';
+
+  for (const value of CURRENT_STAGES) {
+    test(`「現在の段階」の行を読む：${value}`, () => {
+      const { currentStage, problems } = read(['| 版 | 0.1 |', `| 現在の段階 | ${value} |`]);
+      assert.equal(currentStage, value);
+      assert.deepEqual(problems, []);
+    });
+  }
+
+  test('行は、表のどこにあってもよい。セルの前後の空白は、読み飛ばす', () => {
+    assert.equal(read(['|  現在の段階  |  R2  |', '| 版 | 0.1 |']).currentStage, 'R2');
+    const rows = ['| 版 | 0.1 |', '| 作成日 | 2026-12-05 |', '| 現在の段階 | R3 |'];
+    assert.equal(read(rows).currentStage, 'R3');
+  });
+
+  test('「現在の段階」の行がなければ、問題にして、「なし」として扱う', () => {
+    const { currentStage, problems } = read(['| 版 | 0.1 |']);
+    assert.equal(currentStage, 'なし');
+    assert.deepEqual(problems, [MISSING]);
+  });
+
+  test('冒頭の表がなくても、同じ問題にする', () => {
+    const headTable = ['| 項目 | 内容 |', '|---|---|', ...GOOD_HEAD_ROWS].join('\n');
+    const text = replaceOnce(traceabilityDocument(), `${headTable}\n\n`, '');
+    const { currentStage, problems } = parseTraceability(text);
+    assert.equal(currentStage, 'なし');
+    assert.deepEqual(problems, [MISSING]);
+  });
+
+  test('「現在の段階」の行が2つ以上あれば、値が同じでも、問題にして、「なし」として扱う', () => {
+    for (const rows of [
+      ['| 現在の段階 | R1 |', '| 現在の段階 | R2 |'],
+      ['| 現在の段階 | R1 |', '| 版 | 0.1 |', '| 現在の段階 | R1 |'],
+    ]) {
+      const { currentStage, problems } = read(rows);
+      assert.equal(currentStage, 'なし');
+      assert.deepEqual(problems, ['対応表：冒頭の表に、「現在の段階」の行が2回以上あります']);
+    }
+  });
+
+  for (const value of ['R4', 'r1', 'R1・R2', 'R1〜R3', '完了', '', 'なし。', 'none']) {
+    test(`読めない値は、問題にして、「なし」として扱う：「${value}」`, () => {
+      const { currentStage, problems } = read([`| 現在の段階 | ${value} |`]);
+      assert.equal(currentStage, 'なし');
+      assert.deepEqual(problems, [
+        `対応表：冒頭の表の現在の段階「${value}」が読めません（R1、R2、R3、なし）`,
+      ]);
+    });
+  }
+
+  test('「|」が欠けた行は、問題にして、「現在の段階」の行に数えない', () => {
+    const { currentStage, problems } = read(['| 版 | 0.1 |', '| 現在の段階 | R1']);
+    assert.equal(currentStage, 'なし');
+    assert.deepEqual(problems, [
+      '対応表：冒頭の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：| 現在の段階 | R1',
+      MISSING,
+    ]);
+  });
+
+  test('列の数が見出しと違う行は、問題にして、「現在の段階」の行に数えない', () => {
+    const { currentStage, problems } = read(['| 現在の段階 | R1 | 余分 |']);
+    assert.equal(currentStage, 'なし');
+    assert.deepEqual(problems, [
+      '対応表：冒頭の行の列の数が、見出し（2列）と違います：| 現在の段階 | R1 | 余分 |',
+      MISSING,
+    ]);
+  });
+
+  test('冒頭の表のほかの表は、問題にする', () => {
+    const text = replaceOnce(
+      traceabilityDocument(),
+      '## 1. 機能要件',
+      '| 別の表 | 内容 |\n|---|---|\n| a | b |\n\n## 1. 機能要件',
+    );
+    assert.deepEqual(parseTraceability(text).problems, [
+      '対応表：冒頭の表のほかに、見出しの1列目が「項目」でない表があります（この節には、1列目が「項目」の表だけを置きます）：| 別の表 | 内容 |',
+    ]);
+  });
+
+  test('空行で切れた、表の行のような行は、問題にして、「現在の段階」の行に数えない', () => {
+    const { currentStage, problems } = read(['| 版 | 0.1 |', '', '| 現在の段階 | R1 |']);
+    assert.equal(currentStage, 'なし');
+    assert.deepEqual(problems, [
+      '対応表：冒頭の表の外に、表の行のような行があります（空行・地の文・コメントで、表が切れていませんか。全角の「｜」ではありませんか）：| 現在の段階 | R1 |',
+      MISSING,
+    ]);
+  });
+
+  test('§1 より後ろにある「現在の段階」の行は、読まない', () => {
+    const text = replaceOnce(
+      traceabilityDocument({ head: ['| 版 | 0.1 |'] }),
+      '| ACのないMust・Should要件 | 0件 |',
+      '| ACのないMust・Should要件 | 0件 |\n| 現在の段階 | R2 |',
+    );
+    const { currentStage, problems } = parseTraceability(text);
+    assert.equal(currentStage, 'なし');
+    assert.deepEqual(problems, [MISSING]);
+  });
+
+  test('最初の見出し（## ）の直後にある「現在の段階」の行も、読まない（冒頭は、最初の「## 」の前まで）', () => {
+    const text = replaceOnce(
+      traceabilityDocument({ head: ['| 版 | 0.1 |'] }),
+      '## 1. 機能要件\n',
+      '## 1. 機能要件\n\n| 項目 | 内容 |\n|---|---|\n| 現在の段階 | R2 |\n',
+    );
+    const { currentStage, problems } = parseTraceability(text);
+    assert.equal(currentStage, 'なし');
+    assert.equal(problems[0], MISSING);
+  });
+
+  test('見出し（## ）が1つもない文書でも、1行目から最後の行まで、冒頭の表を読む', () => {
+    const { currentStage, problems } = parseTraceability(
+      '| 項目 | 内容 |\n|---|---|\n| 現在の段階 | R2 |',
+    );
+    assert.equal(currentStage, 'R2');
+    assert.ok(!problems.some((problem) => problem.includes('冒頭')), problems.join('\n'));
+  });
+
+  test('冒頭の表の最後の行の、すぐ後ろに見出し（## ）が続いても、その行を読む', () => {
+    const { currentStage, problems } = parseTraceability(
+      '| 項目 | 内容 |\n|---|---|\n| 現在の段階 | R2 |\n## 1. 機能要件\n',
+    );
+    assert.equal(currentStage, 'R2');
+    assert.ok(!problems.some((problem) => problem.includes('冒頭')), problems.join('\n'));
+  });
+
+  test('改行が CRLF の文書でも、読む', () => {
+    const text = traceabilityDocument({ head: ['| 現在の段階 | R2 |'] })
+      .split('\n')
+      .join('\r\n');
+    const { currentStage, problems } = parseTraceability(text);
+    assert.equal(currentStage, 'R2');
+    assert.deepEqual(problems, []);
+  });
+
+  test('冒頭の問題は、ほかの問題より先に示す。要件の行が1件もない問題も、冒頭の問題と並べて示す', () => {
+    const { problems } = parseTraceability(
+      traceabilityDocument({
+        head: ['| 版 | 0.1 |'],
+        functional: [],
+        nonFunctional: [],
+        acRows: ['| AC-01 | FR-X | R4 | E2E |'],
+      }),
+    );
+    assert.deepEqual(problems, [
+      MISSING,
+      '対応表：§1・§2に、要件の行が1件もありません',
+      '対応表：§4の AC-01 の段階「R4」が読めません（R1、R2、R3。「R2・R3」「R1〜R3」の書き方もできます）',
+    ]);
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // 突き合わせ
 // ---------------------------------------------------------------------------------------------
@@ -1146,16 +1312,49 @@ describe('checkDocuments（要件定義書と対応表の突き合わせ）', ()
     });
 
   test('食い違いがなければ、問題はなく、数を返す', () => {
-    assert.deepEqual(check(), { problems: [], acCount: 3, requirementCount: 5 });
+    const { problems, acCount, requirementCount } = check();
+    assert.deepEqual(
+      { problems, acCount, requirementCount },
+      {
+        problems: [],
+        acCount: 3,
+        requirementCount: 5,
+      },
+    );
+  });
+
+  test('要件定義書の AC の番号と、対応表§4の AC の行（段階つき）と、現在の段階も、返す', () => {
+    const traceability = traceabilityDocument({ head: ['| 現在の段階 | R2 |'] });
+    const result = check({ traceability });
+    assert.equal(result.currentStage, 'R2');
+    assert.deepEqual(result.acIds, ['AC-01', 'AC-02', 'AC-03']);
+    assert.deepEqual(result.acRows, [
+      { id: 'AC-01', stages: ['R1'], layers: ['E2E'] },
+      { id: 'AC-02', stages: ['R1', 'R2'], layers: ['MT'] },
+      { id: 'AC-03', stages: ['R1', 'R2', 'R3'], layers: ['PERF'] },
+    ]);
+  });
+
+  test('現在の段階の問題は、要件定義書の問題のあと、対応表の問題の先頭に示す', () => {
+    const requirements = requirementsDocument([...GOOD_REQUIREMENT_ROWS, '| AC-5 | FR-X | 手順 |']);
+    const traceability = traceabilityDocument({
+      head: ['| 現在の段階 | R9 |'],
+      acRows: ['| AC-01 | FR-LIB-01, 02 | R4 | E2E |', ...GOOD_AC_ROWS.slice(1)],
+    });
+    assert.deepEqual(check({ requirements, traceability }).problems, [
+      '要件定義書：AC の番号「AC-5」の書き方が違います（AC-NN の形。NN は2桁）',
+      '対応表：冒頭の表の現在の段階「R9」が読めません（R1、R2、R3、なし）',
+      '対応表：§4の AC-01 の段階「R4」が読めません（R1、R2、R3。「R2・R3」「R1〜R3」の書き方もできます）',
+      'AC-01 が、要件定義書にあるのに、対応表§4にありません',
+    ]);
   });
 
   test('要件定義書にあって、対応表§4にない AC は、問題にする', () => {
     const traceability = traceabilityDocument({ acRows: GOOD_AC_ROWS.slice(0, 2) });
-    assert.deepEqual(check({ traceability }), {
-      problems: ['AC-03 が、要件定義書にあるのに、対応表§4にありません'],
-      acCount: 3,
-      requirementCount: 5,
-    });
+    const result = check({ traceability });
+    assert.deepEqual(result.problems, ['AC-03 が、要件定義書にあるのに、対応表§4にありません']);
+    assert.equal(result.acCount, 3);
+    assert.equal(result.requirementCount, 5);
   });
 
   test('対応表§4にあって、要件定義書にない AC は、問題にする', () => {
@@ -1368,6 +1567,26 @@ describe('parseOptions', () => {
     assert.deepEqual(parseOptions(['--root', 'a/b'], '/default'), { root: resolve('a/b') });
   });
 
+  test('--stage は、現在の段階（R1・R2・R3・なし）を、上書きする値として読む。なければ、stage を持たない', () => {
+    for (const stage of CURRENT_STAGES) {
+      assert.deepEqual(parseOptions(['--stage', stage], '/default'), { root: '/default', stage });
+    }
+    assert.deepEqual(parseOptions(['--stage', 'R2', '--root', 'a/b'], '/default'), {
+      root: resolve('a/b'),
+      stage: 'R2',
+    });
+    assert.equal('stage' in parseOptions([], '/default'), false);
+  });
+
+  test('--stage の値が、一覧にないときは、例外にする（綴りの揺れも、通さない）', () => {
+    for (const value of ['R4', 'r1', '', 'none', 'R1・R2']) {
+      assert.throws(() => parseOptions(['--stage', value], '/default'), {
+        message: `--stage には、R1・R2・R3・なし のどれかを指定してください：${value}`,
+      });
+    }
+    assert.throws(() => parseOptions(['--stage'], '/default'), /--stage/);
+  });
+
   test('知らない引数と、余分な引数は、例外にする', () => {
     assert.throws(() => parseOptions(['--unknown'], '/default'), /--unknown/);
     assert.throws(() => parseOptions(['--root'], '/default'), /--root/);
@@ -1380,6 +1599,22 @@ describe('parseOptions', () => {
   });
 });
 
+/** 現在の段階が stage の、要件定義書と対応表（AC は3件。どれも、R1 から割り当てている）。 */
+function docsAt(stage: string): Record<string, string> {
+  return {
+    [requirementsPath]: requirementsDocument(),
+    [traceabilityPath]: traceabilityDocument({
+      head: ['| 版 | 0.1 |', `| 現在の段階 | ${stage} |`],
+    }),
+  };
+}
+
+const THREE_TESTS = [
+  "test('取り込める @AC-01', () => {});",
+  "test('削除できる @AC-02', () => {});",
+  "test('測る @AC-03', () => {});",
+];
+
 describe('main（コマンド）', () => {
   test('食い違いがなければ、数を標準出力に出して、終了コード0', () => {
     const { environment, logs, errors } = setup({
@@ -1388,9 +1623,152 @@ describe('main（コマンド）', () => {
     });
     assert.equal(main([], environment), 0);
     assert.deepEqual(logs, [
-      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）。食い違いはありません',
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）、現在の段階 なし（TR-03 は検査しない）。食い違いはありません',
     ]);
     assert.deepEqual(errors, []);
+  });
+
+  test('現在の段階が R1：段階までの AC に、動かしている試験がなければ、TR-03 を、規則の番号を付けて示す', () => {
+    const { environment, logs, errors } = setup(
+      docsAt('R1'),
+      uiTests("test('取り込める @AC-01', () => {});"),
+    );
+    assert.equal(main([], environment), 1);
+    assert.deepEqual(logs, []);
+    assert.deepEqual(errors, [
+      '✘ [TR-03] AC-02（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-02 のタグがあって、動かしている試験が、1つもありません',
+      '✘ [TR-03] AC-03（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-03 のタグがあって、動かしている試験が、1つもありません',
+      'エラー：食い違いが 2 件あります',
+    ]);
+  });
+
+  test('現在の段階が R1：段階までのすべての AC に試験があれば、検査した AC の数を、成功の出力に添える', () => {
+    const { environment, logs, errors } = setup(docsAt('R1'), uiTests(...THREE_TESTS));
+    assert.equal(main([], environment), 0);
+    assert.deepEqual(logs, [
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 3 件）、現在の段階 R1（TR-03：AC 3 件を検査）。食い違いはありません',
+    ]);
+    assert.deepEqual(errors, []);
+  });
+
+  test('現在の段階より後の段階から始まる AC には、まだ試験を求めない', () => {
+    const { environment, logs } = setup(
+      {
+        [requirementsPath]: requirementsDocument(),
+        [traceabilityPath]: traceabilityDocument({
+          head: ['| 現在の段階 | R1 |'],
+          acRows: [
+            '| AC-01 | FR-LIB-01, 02 | R1 | E2E |',
+            '| AC-02 | FR-LIB-02、NFR-07 | R2 | MT |',
+            '| AC-03 | NFR-01, 07 | R3 | PERF |',
+          ],
+        }),
+      },
+      uiTests("test('取り込める @AC-01', () => {});"),
+    );
+    assert.equal(main([], environment), 0);
+    assert.deepEqual(logs, [
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 1 件）、現在の段階 R1（TR-03：AC 1 件を検査）。食い違いはありません',
+    ]);
+  });
+
+  test('--stage は、文書の現在の段階を、上に上書きできる（文書は「なし」）。成功の出力に、指定を示す', () => {
+    const failing = setup(docsAt('なし'));
+    assert.equal(main(['--stage', 'R1'], failing.environment), 1);
+    assert.equal(failing.errors.length, 4);
+    assert.ok(failing.errors[0]?.startsWith('✘ [TR-03] AC-01（R1 から）：'), failing.errors[0]);
+    assert.equal(failing.errors[3], 'エラー：食い違いが 3 件あります');
+
+    const passing = setup(docsAt('なし'), uiTests(...THREE_TESTS));
+    assert.equal(main(['--stage', 'R1'], passing.environment), 0);
+    assert.deepEqual(passing.logs, [
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 3 件）、現在の段階 R1（--stage で指定。TR-03：AC 3 件を検査）。食い違いはありません',
+    ]);
+  });
+
+  test('--stage は、文書の現在の段階を、下にも上書きできる（文書は R1）。成功の出力に、指定を示す', () => {
+    const { environment, logs, errors } = setup(docsAt('R1'));
+    assert.equal(main(['--stage', 'なし'], environment), 0);
+    assert.deepEqual(logs, [
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）、現在の段階 なし（--stage で指定。TR-03 は検査しない）。食い違いはありません',
+    ]);
+    assert.deepEqual(errors, []);
+  });
+
+  test('--stage が、文書と同じ段階でも、指定したことを示す', () => {
+    const { environment, logs } = setup(docsAt('R2'), uiTests(...THREE_TESTS));
+    assert.equal(main(['--stage', 'R2'], environment), 0);
+    assert.match(logs[0] ?? '', /、現在の段階 R2（--stage で指定。TR-03：AC 3 件を検査）。/);
+  });
+
+  test('--stage は、--root と一緒に使える', () => {
+    const base = resolve('/elsewhere');
+    const { environment, searched, errors } = setup({
+      [join(base, 'docs', '01-requirements.md')]: requirementsDocument(),
+      [join(base, 'docs', '12-traceability.md')]: traceabilityDocument(),
+    });
+    assert.equal(main(['--root', base, '--stage', 'R3'], environment), 1);
+    assert.deepEqual(searched, [base]);
+    assert.equal(errors.length, 4);
+  });
+
+  test('文書の「現在の段階」が読めなければ、その問題を示して失敗する。TR-03 は、検査しない', () => {
+    const { environment, logs, errors } = setup(
+      {
+        [requirementsPath]: requirementsDocument(),
+        [traceabilityPath]: traceabilityDocument({ head: ['| 版 | 0.1 |'] }),
+      },
+      uiTests("test('取り込める @AC-01', () => {});"),
+    );
+    assert.equal(main([], environment), 1);
+    assert.deepEqual(logs, []);
+    assert.deepEqual(errors, [
+      '✘ 対応表：冒頭の表に、「現在の段階」の行がありません（「| 現在の段階 | なし |」の形。値は R1、R2、R3、なし）',
+      'エラー：食い違いが 1 件あります',
+    ]);
+  });
+
+  test('文書の「現在の段階」が読めなくても、--stage があれば、その段階で TR-03 を検査する。文書の問題も示す', () => {
+    const { environment, errors } = setup(
+      {
+        [requirementsPath]: requirementsDocument(),
+        [traceabilityPath]: traceabilityDocument({ head: ['| 版 | 0.1 |'] }),
+      },
+      uiTests("test('取り込める @AC-01', () => {});"),
+    );
+    assert.equal(main(['--stage', 'R1'], environment), 1);
+    assert.equal(errors.length, 4);
+    assert.ok(errors[0]?.startsWith('✘ 対応表：冒頭の表に、「現在の段階」の行がありません'));
+    assert.ok(errors[1]?.startsWith('✘ [TR-03] AC-02（R1 から）：'), errors[1]);
+    assert.ok(errors[2]?.startsWith('✘ [TR-03] AC-03（R1 から）：'), errors[2]);
+    assert.equal(errors[3], 'エラー：食い違いが 3 件あります');
+  });
+
+  test('TR-03 は、TR-02 のあと、TR-04 の前に示す', () => {
+    const { environment, errors } = setup(
+      docsAt('R1'),
+      uiTests(
+        "test('タグがない', () => {});",
+        "test('存在しない AC @AC-99', () => {});",
+        'test(`${name} @AC-01`, () => {});',
+      ),
+    );
+    assert.equal(main([], environment), 1);
+    assert.deepEqual(
+      errors.slice(0, -1).map((error) => error.slice(2).split(' ')[0]),
+      ['[TR-01]', '[TR-02]', '[TR-03]', '[TR-03]', '[TR-03]', '[TR-04]'],
+    );
+    assert.equal(errors.at(-1), 'エラー：食い違いが 6 件あります');
+  });
+
+  test('--stage の値が、一覧にないときは、何も読まずに、終了コード1', () => {
+    const { environment, logs, errors, searched } = setup(docsAt('R1'));
+    assert.equal(main(['--stage', 'R4'], environment), 1);
+    assert.deepEqual(logs, []);
+    assert.deepEqual(errors, [
+      'エラー：--stage には、R1・R2・R3・なし のどれかを指定してください：R4',
+    ]);
+    assert.deepEqual(searched, []);
   });
 
   test('試験のファイルと試験の数を、成功の出力に添える', () => {
@@ -1408,7 +1786,7 @@ describe('main（コマンド）', () => {
     );
     assert.equal(main([], environment), 0);
     assert.deepEqual(logs, [
-      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 2 件）。食い違いはありません',
+      '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 2 件）、現在の段階 なし（TR-03 は検査しない）。食い違いはありません',
     ]);
     assert.deepEqual(errors, []);
   });
@@ -1635,8 +2013,46 @@ describe('コマンドとして動かす（node scripts/check-traceability.ts）
     assert.deepEqual(run(['--root', directory]), {
       status: 0,
       stdout:
-        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）。食い違いはありません\n',
+        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 0 件（試験 0 件）、現在の段階 なし（TR-03 は検査しない）。食い違いはありません\n',
       stderr: '',
+    });
+  });
+
+  test('--stage で現在の段階を上書きできる：試験のない AC があれば、終了コード 1', () => {
+    const directory = writeDocs('stage-bad', requirementsDocument(), traceabilityDocument());
+    writeTests(directory, { 'tests/ui/a.spec.ts': "test('取り込める @AC-01', () => {});\n" });
+    assert.deepEqual(run(['--root', directory, '--stage', 'R1']), {
+      status: 1,
+      stdout: '',
+      stderr: [
+        '✘ [TR-03] AC-02（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-02 のタグがあって、動かしている試験が、1つもありません',
+        '✘ [TR-03] AC-03（R1 から）：現在の段階 R1 までに割り当てた AC ですが、@AC-03 のタグがあって、動かしている試験が、1つもありません',
+        'エラー：食い違いが 2 件あります',
+        '',
+      ].join('\n'),
+    });
+  });
+
+  test('--stage を付けても、段階までの AC のすべてに試験があれば、終了コード 0', () => {
+    const directory = writeDocs('stage-good', requirementsDocument(), traceabilityDocument());
+    writeTests(directory, {
+      'tests/ui/a.spec.ts':
+        "test('取り込める @AC-01', () => {});\ntest('削除できる @AC-02', () => {});\ntest('測る @AC-03', () => {});\n",
+    });
+    assert.deepEqual(run(['--root', directory, '--stage', 'R3']), {
+      status: 0,
+      stdout:
+        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 1 件（試験 3 件）、現在の段階 R3（--stage で指定。TR-03：AC 3 件を検査）。食い違いはありません\n',
+      stderr: '',
+    });
+  });
+
+  test('--stage の値が、一覧にないときは、終了コード 1', () => {
+    const directory = writeDocs('stage-invalid', requirementsDocument(), traceabilityDocument());
+    assert.deepEqual(run(['--root', directory, '--stage', 'R4']), {
+      status: 1,
+      stdout: '',
+      stderr: 'エラー：--stage には、R1・R2・R3・なし のどれかを指定してください：R4\n',
     });
   });
 
@@ -1650,7 +2066,7 @@ describe('コマンドとして動かす（node scripts/check-traceability.ts）
     assert.deepEqual(run(['--root', directory]), {
       status: 0,
       stdout:
-        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 3 件（試験 3 件）。食い違いはありません\n',
+        '追跡の検査：AC 3 件、要件の行 5 行、試験のファイル 3 件（試験 3 件）、現在の段階 なし（TR-03 は検査しない）。食い違いはありません\n',
       stderr: '',
     });
   });
@@ -1712,7 +2128,7 @@ describe('コマンドとして動かす（node scripts/check-traceability.ts）
     assert.equal(result.status, 0, result.stderr);
     assert.match(
       result.stdout,
-      /^追跡の検査：AC \d+ 件、要件の行 \d+ 行、試験のファイル \d+ 件（試験 \d+ 件）。食い違いはありません\n$/,
+      /^追跡の検査：AC \d+ 件、要件の行 \d+ 行、試験のファイル \d+ 件（試験 \d+ 件）、現在の段階 (?:R[123]|なし)（[^）]+）。食い違いはありません\n$/,
     );
   });
 });
