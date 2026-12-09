@@ -367,6 +367,118 @@ describe('D-06 shared は Node.js にも DOM にも依存しない', () => {
   ]);
 });
 
+// Codex の指摘への対応：import() 、globalThis 経由、adapters 直下のファイル、未知のディレクトリ。
+describe('静的な import 以外の抜け道', () => {
+  violates('D-01', [
+    {
+      title: 'domain の動的 import（adapters）',
+      file: domain,
+      code: "export async function load() {\n  return import('../adapters/memory/storage');\n}\n",
+    },
+    {
+      title: 'domain の動的 import（指定が文字列リテラルでない）',
+      file: domain,
+      code: 'export async function load(name: string) {\n  return import(name);\n}\n',
+    },
+    {
+      title: 'domain の動的 import（テンプレートリテラル）',
+      file: domain,
+      code: 'export async function load(name: string) {\n  return import(`../adapters/${name}`);\n}\n',
+    },
+    {
+      title: 'domain で globalThis.document',
+      file: domain,
+      code: 'export const x = globalThis.document.title;\n',
+    },
+    {
+      title: 'domain で globalThis を変数に入れる',
+      file: domain,
+      code: 'const g = globalThis;\nexport const x = g;\n',
+    },
+    { title: 'domain で self', file: domain, code: 'export const x = self;\n' },
+  ]);
+  violates('D-02', [
+    {
+      title: 'application の動的 import（ui）',
+      file: application,
+      code: "export async function load() {\n  return import('../../ui/App');\n}\n",
+    },
+    {
+      title: 'application で globalThis.window',
+      file: application,
+      code: 'export const x = globalThis.window;\n',
+    },
+  ]);
+  violates('D-04', [
+    {
+      title: 'ui の動的 import（vendor/foliate-js）',
+      file: ui,
+      code: "export async function load() {\n  return import('../../../vendor/foliate-js/view.js');\n}\n",
+    },
+    {
+      title: 'ui の動的 import（foliate-js のパッケージ指定）',
+      file: ui,
+      code: "export async function load() {\n  return import('foliate-js/view.js');\n}\n",
+    },
+    {
+      title: 'ui の動的 import（指定が文字列リテラルでない）',
+      file: ui,
+      code: 'export async function load(name: string) {\n  return import(name);\n}\n',
+    },
+    {
+      title: 'adapters 直下のファイルから foliate-js',
+      file: 'src/renderer/adapters/index.ts',
+      code: "import { a } from 'foliate-js/view.js';\nexport const x = a;\n",
+    },
+    {
+      title: '未知のディレクトリから foliate-js',
+      file: 'src/renderer/unknown/x.ts',
+      code: "import { a } from '../../../vendor/foliate-js/view.js';\nexport const x = a;\n",
+    },
+  ]);
+  violates('D-05', [
+    {
+      title: 'main の動的 import（renderer）',
+      file: main,
+      code: "export async function load() {\n  return import('../../renderer/domain/ordering');\n}\n",
+    },
+    {
+      title: 'adapters 直下のファイルから main',
+      file: 'src/renderer/adapters/index.ts',
+      code: "import { a } from '../../main/index';\nexport const x = a;\n",
+    },
+  ]);
+  violates('D-06', [
+    {
+      title: 'shared で globalThis.process',
+      file: shared,
+      code: 'export const x = globalThis.process;\n',
+    },
+    {
+      title: 'shared の動的 import（node:fs）',
+      file: shared,
+      code: "export async function load() {\n  return import('node:fs');\n}\n",
+    },
+  ]);
+  complies([
+    {
+      title: 'ui の動的 import（application）',
+      file: ui,
+      code: "export async function load() {\n  return import('../application/services/library');\n}\n",
+    },
+    {
+      title: 'adapters/foliate の動的 import（vendor/foliate-js）',
+      file: foliateAdapter,
+      code: "export async function load() {\n  return import('../../../../vendor/foliate-js/view.js');\n}\n",
+    },
+    {
+      title: 'adapters 直下のファイルから ports',
+      file: 'src/renderer/adapters/index.ts',
+      code: "import type { StoragePort } from '../application/ports/storage';\nexport type X = StoragePort;\n",
+    },
+  ]);
+});
+
 // 規則を作っても eslint.config.js に繋ぎ忘れると、pnpm lint では何も検査されない。
 // 実際の設定で、各層のファイルに規則が効いていることを確かめる。
 describe('eslint.config.js に組み込まれている', () => {
