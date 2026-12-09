@@ -12,26 +12,38 @@ import { parseArgs } from 'node:util';
 // - 対応表§1・§2（機能要件・非機能要件）の、要件ごとの AC
 // 突き合わせるのは、AC の番号の過不足と、段階・層の書き方。どれかの表が読めなければ、合格と見なさず失敗にする。
 // 表は、見出しの行（1列目が決まった文字の行）から、`|` のない行（空行・地の文）の前まで。表の中の行は、`|` で
-// 始まって `|` で終わる行だけを、読める行とする。
+// 始まって `|` で終わる行だけを、読める行とする（セルの中の `|` は `\|` と書く）。読む節の中の、表に入らない行
+// （行頭か行末が `|` か全角の `｜` の行）と、見出しの1列目が違う表は、読み飛ばさず、問題にする。ただし、要件定義書§10は、
+// 見出しの1列目が違う別の表を許す（AC の一覧どうしの突き合わせで、落ちた行は見つかる）。
 //
-// あえてやらなかったこと：
+// 次のことは、あえてやらなかった。
 // - Markdown を、パーサ（remark など）で読まない。表の行を `|` で分けるだけにした。読む表は、この2つの文書の、
-//   決まった形の表だけで、依存を足すほうが重い。表の形が変われば、読めない表として失敗するので、
-//   見落とすことはない。
+//   決まった形の表だけで、依存を足すほうが重い。表の形が変われば、読めない表として失敗する。見落とすのは、
+//   下に挙げた限界のときだけ。
 // - AC の番号を、文中の言及（`AC-13` という文字）から探さない。番号は、表の行だけから読む。文中まで拾うと、
 //   変更履歴の「AC-01〜23を補正し」のような文が、AC の一覧に混ざる。
 // - 対応表§4の「要件」の列と、要件定義書の「対応要件」の列は、突き合わせない。書き方が違う（範囲の「〜」など）。
 //   要件の行が挙げる AC（§1・§2）と、要件定義書の AC 一覧の突き合わせで、足りるとした。
 // - 読めない行を、読み飛ばさない。行末の `|` が欠けた行を、表の行ではないと見て捨てると、その行が挙げる
 //   無効な AC の番号が、検査をすり抜ける（しかも、そこで表が終わったと見ると、あとの行まで落ちる）。表の中の、
-//   `|` を含むのに `|` で始まって終わらない行は、問題にして、表は続ける。逆に、表の外の、`|` を含む地の文（「A | B」）は、
-//   読まず、問題にもしない。表の外では、壊れた表の行と、地の文の `|` を見分けられない。そこで、表の中だけを厳しく読む。
-// - AC の欄の項目から、番号だけを拾わない。欄は「、」で区切った項目の並びで、「AC」を含む項目は、「AC-01」か
-//   「AC-01, 31」の書き方どおりに読む。文字列の中から番号を探す読み方だと、「AC-31x」から「AC-31」を取り出して、
-//   書き間違いを、正しい番号として受け付けてしまう。「AC-01, AC-02」のような、書き方の揺れも、問題にして、
-//   直す人に、決まった書き方を示す。
+//   `|` を含むのに `|` で始まって終わらない行は、問題にして、表は続ける。表の外でも、行頭か行末が `|`（全角の
+//   `｜` も）の行は、表から切れた行として、問題にする。読まないのは、行頭にも行末にも `|` がない、地の文の `|`
+//   （「A | B」）だけ。これは、壊れた表の行と見分けられない。
+// - AC の欄の項目から、番号だけを拾わない。欄は「、」で区切った項目の並びで、AC なら「AC-01」か「AC-01, 31」、
+//   AC でなければ `SEC-02`・`SEC-01〜10`・「－」（か空）の書き方どおりに読む。文字列の中から番号を探す読み方だと、
+//   「AC-31x」から「AC-31」を取り出して、書き間違いを、正しい番号として受け付けてしまう。「AC」の文字を含むかどうかで
+//   分けて、含まない項目を捨てる読み方だと、「99」「ac-99」「未定」のような書き間違いが、黙ってすり抜ける。
+//   書き方の一覧（許可リスト）にして、どれにも合わない項目は、問題にする。「AC-01, AC-02」のような、書き方の揺れも、
+//   問題にして、直す人に、決まった書き方を示す。
 // - 食い違いを、最初の1件で止めない。直す人が、何度も動かさずに済むように、すべて示す。
 // - 自動で直さない。どちらの文書が正しいかは、人が決める。
+// - 表の直後に、空行なしで置いた `|` のない行（表計算から貼った、タブ区切りの行など）は、読まない。GFM では、
+//   表の1セルの行になるが、ここでは、`|` のない行で表が終わるとした。ブロックの終わりを正しく見分けるには、
+//   Markdown のパーサが要る。
+// - 見出しの行と区切り行の、列の数が違う表（GFM では、表にならない）や、区切り行のない表は、検査しない。
+//   データは読めていて、崩れるのは見た目だけ。
+// - コードフェンスの中の表や見出し、同じ語を含む見出しの節が2つあるときの、後ろの節は、考えない。いまの設計書では
+//   起きず、そこまで厳密に読むと、パーサを作ることになる。
 
 /** 試験の層（テスト計画書§2）。 */
 export const LAYERS = ['UT', 'PT', 'MT', 'UI', 'VRT', 'EC', 'E2E', 'PKG', 'PERF'] as const;
@@ -56,24 +68,31 @@ const AC_ID_HINT = 'AC-NN の形。NN は2桁';
 // Markdown の表
 // ---------------------------------------------------------------------------------------------
 
+/** 表の縦線。半角の `|` と、全角の `｜`（日本語入力で打ちやすく、見た目も近い）。 */
+const BAR = /[|｜]/;
+
+/** 表の行のつもりの行（行頭か行末が、縦線）。 */
+const TABLE_LIKE = /^[|｜]|[|｜]$/;
+
 /**
- * `|` を含む行を、セルに分ける。`|` を含まない行は、表の行ではないので undefined。セルの中に `|` は書かない前提。
- * 行頭か行末の `|` が欠けた行も、分ける（wellFormed が false）。欠けた行を、表の行ではないと見て捨てると、
- * 壊れた行が、黙って検査をすり抜ける。捨てるか問題にするかは、呼ぶ側が決める。
+ * 縦線を含む行を、セルに分ける。含まない行は、表の行ではないので undefined。セルの中の `\|` は、区切りにせず、
+ * `|` の文字として読む（GFM の書き方）。行頭か行末の `|` が欠けた行や、全角の `｜` で書いた行も、分ける
+ * （wellFormed が false）。欠けた行を、表の行ではないと見て捨てると、壊れた行が、黙って検査をすり抜ける。
+ * 捨てるか問題にするかは、呼ぶ側が決める。
  */
 function splitRow(
   line: string,
 ): { readonly cells: string[]; readonly wellFormed: boolean } | undefined {
   const trimmed = line.trim();
-  if (!trimmed.includes('|')) {
+  if (!BAR.test(trimmed)) {
     return undefined;
   }
   return {
     cells: trimmed
       .replace(/^\|/, '')
       .replace(/\|$/, '')
-      .split('|')
-      .map((cell) => cell.trim()),
+      .split(/(?<!\\)\|/)
+      .map((cell) => cell.trim().replaceAll('\\|', '|')),
     wellFormed: trimmed.startsWith('|') && trimmed.endsWith('|'),
   };
 }
@@ -114,18 +133,39 @@ interface Table {
   readonly rows: Row[];
 }
 
+/** 次の行が、区切り行（表の見出しの行の、すぐ下の行）か。 */
+function isSeparatorLine(line: string | undefined): boolean {
+  const row = line === undefined ? undefined : splitRow(line);
+  return row !== undefined && row.wellFormed && isSeparator(row.cells);
+}
+
 /**
  * 節の中の、見出しの1列目が headerFirstCell である表を、すべて読む。
- * 表は、見出しの行から、`|` のない行（空行・地の文）の前まで。表の外の行は、読み飛ばす。
- * 表の中の、行頭か行末の `|` が欠けた行は、読み飛ばさず、読めない行（wellFormed が false）として残す。
+ * 表は、見出しの行から、`|` のない行（空行・地の文）の前まで。表の中の、行頭か行末の `|` が欠けた行は、
+ * 読み飛ばさず、読めない行（wellFormed が false）として残す。
+ *
+ * 表に入らない行は、読み飛ばさず、問題にして problems に足す。where は、問題の文の頭に付ける、どの表かを示す言葉。
+ * - 表から切れた、表の行のつもりの行（行頭か行末が縦線）。切れたあとの行を捨てると、その行が挙げる無効な AC が、
+ *   検査をすり抜ける。
+ * - 見出しの1列目が違う、ほかの表（見出しの行と区切り行の組で見分ける）。allowOtherTables が false のとき。
+ *   見出しの書き間違いで、表が黙って読まれなくなるのを防ぐ。ほかの表の行は、問題にしない。
+ * 行頭にも行末にも縦線がない、地の文の縦線（「A | B」）は、表の行と見分けられないので、読まず、問題にもしない。
  */
-function readTables(lines: readonly string[], headerFirstCell: string): Table[] {
+function readTables(
+  lines: readonly string[],
+  headerFirstCell: string,
+  where: string,
+  problems: string[],
+  allowOtherTables: boolean,
+): Table[] {
   const tables: Table[] = [];
   let current: Table | undefined;
-  for (const line of lines) {
+  let inOtherTable = false;
+  for (const [index, line] of lines.entries()) {
     const row = splitRow(line);
     if (row === undefined) {
       current = undefined;
+      inOtherTable = false;
       continue;
     }
     const { cells, wellFormed } = row;
@@ -135,9 +175,22 @@ function readTables(lines: readonly string[], headerFirstCell: string): Table[] 
     if (cells[0] === headerFirstCell) {
       current = { header: cells, brokenHeaderLine: wellFormed ? undefined : line.trim(), rows: [] };
       tables.push(current);
-      continue;
+    } else if (current !== undefined) {
+      current.rows.push({ cells, line: line.trim(), wellFormed });
+    } else if (inOtherTable) {
+      // ほかの表の行は、読まない
+    } else if (isSeparatorLine(lines[index + 1])) {
+      inOtherTable = true;
+      if (!allowOtherTables) {
+        problems.push(
+          `${where}の表のほかに、見出しの1列目が「${headerFirstCell}」でない表があります（この節には、1列目が「${headerFirstCell}」の表だけを置きます）：${line.trim()}`,
+        );
+      }
+    } else if (TABLE_LIKE.test(line.trim())) {
+      problems.push(
+        `${where}の表の外に、表の行のような行があります（空行・地の文・コメントで、表が切れていませんか。全角の「｜」ではありませんか）：${line.trim()}`,
+      );
     }
-    current?.rows.push({ cells, line: line.trim(), wellFormed });
   }
   return tables;
 }
@@ -188,9 +241,9 @@ export function parseRequirements(text: string): Requirements {
       ],
     };
   }
-  const tables = readTables(lines, 'ID');
   const ids: string[] = [];
   const problems: string[] = [];
+  const tables = readTables(lines, 'ID', '要件定義書：受け入れ基準の節', problems, true);
   const duplicated = new Set<string>();
   for (const table of tables) {
     for (const cells of usableRows(table, '要件定義書：受け入れ基準の節', problems)) {
@@ -264,7 +317,7 @@ function parseAcRows(text: string, problems: string[]): AcRow[] {
     );
     return [];
   }
-  const tables = readTables(lines, 'AC');
+  const tables = readTables(lines, 'AC', '対応表：§4', problems, false);
   const acRows: AcRow[] = [];
   const duplicated = new Set<string>();
   for (const table of tables) {
@@ -311,20 +364,28 @@ function parseAcRows(text: string, problems: string[]): AcRow[] {
 const AC_REFERENCE = /^AC-(\d+)((?:,\s*\d+)*)$/;
 
 /**
+ * AC ではない項目の書き方。試験 ID など（`SEC-02`、`SEC-01〜10`。大文字の英字と数字の ID）と、「－」と、空。
+ * 「AC」で始まる ID は、AC の参照と区別がつかないので、含めない（「AC-31x」を、別の ID として通さない）。
+ */
+const OTHER_ITEM = /^(?:|[－-]|(?!AC)[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+(?:〜\d+)?)$/;
+
+const AC_CELL_HINT =
+  '（AC は「AC-01」「AC-01, 31」の形。AC でない項目は「SEC-02」「SEC-01〜10」「－」の形。項目は「、」で区切ります）';
+
+/**
  * 要件の行の、AC の欄を読む。欄は「、」で区切った項目の並び（「AC-21, 27、SEC-02」）。
- * 「AC」の文字を含む項目は、AC の参照として、AC_REFERENCE の書き方どおりに読む。書き方が違う項目は、
- * 読めない項目として返す（「AC-31x」から「AC-31」を取り出さない）。「AC」を含まない項目（SEC-02、－）は、AC に数えない。
+ * 項目は、AC の参照（AC_REFERENCE）か、AC ではない項目（OTHER_ITEM。AC に数えない）のどちらかでなければならない。
+ * どちらでもない項目は、読めない項目として返す（「AC-31x」から「AC-31」を取り出さず、「99」を黙って捨てない）。
  */
 function readAcCell(cell: string): { readonly acs: string[]; readonly unreadable: string[] } {
   const acs: string[] = [];
   const unreadable: string[] = [];
   for (const item of cell.split('、').map((item) => item.trim())) {
-    if (!item.includes('AC')) {
-      continue;
-    }
     const match = AC_REFERENCE.exec(item);
     if (match === null) {
-      unreadable.push(item);
+      if (!OTHER_ITEM.test(item)) {
+        unreadable.push(item);
+      }
       continue;
     }
     acs.push(`AC-${match[1] ?? ''}`);
@@ -350,7 +411,7 @@ function parseRequirementRows(text: string, problems: string[]): RequirementRow[
       );
       continue;
     }
-    for (const table of readTables(lines, '要件')) {
+    for (const table of readTables(lines, '要件', '対応表：§1・§2の要件', problems, false)) {
       const acColumn = table.header.findIndex((cell) => cell === 'AC' || cell === 'AC・試験ID');
       if (acColumn === -1) {
         problems.push(
@@ -362,9 +423,7 @@ function parseRequirementRows(text: string, problems: string[]): RequirementRow[
         const id = (cells[0] ?? '').split(/\s+/)[0] ?? '';
         const { acs, unreadable } = readAcCell(cells[acColumn] ?? '');
         for (const item of unreadable) {
-          problems.push(
-            `対応表：要件 ${id} の AC の欄の「${item}」が読めません（「AC-01」「AC-01, 31」の形。ほかの項目とは「、」で区切ります）`,
-          );
+          problems.push(`対応表：要件 ${id} の AC の欄の「${item}」が読めません${AC_CELL_HINT}`);
         }
         requirementRows.push({ id, acs });
       }
