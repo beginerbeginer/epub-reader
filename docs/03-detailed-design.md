@@ -89,7 +89,7 @@ epub-reader/
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成）
 │  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプト（版の検査、トレーサビリティ検査など）
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、トレーサビリティ検査など
 └─ docs/                        設計書一式
 ```
 

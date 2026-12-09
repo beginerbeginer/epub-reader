@@ -1,0 +1,87 @@
+# 基準画像を更新する手動ワークフロー（テスト計画書§5.2、docs/10-setup-build.md §5）。
+# ここで基準画像を作り、プルリクエストにする。手元の Mac では作らない。手元と CI の Mac では、
+# 描画が微妙に異なりうるため。約束は §5.1（W-01〜W-08）で、scripts/workflow-rules.test.ts が検査する。
+name: Update snapshots
+
+on:
+  # 手動起動だけ。pull_request や push では動かさない。画像比較が落ちるたびに基準画像を自動で
+  # 書き換えると、崩れた見た目が、そのまま新しい基準になってしまう。更新してよいかは、差分画像を見て人が決める
+  workflow_dispatch:
+
+# 最上位の権限は読み取りだけ（W-03）。書き込みは、下の update ジョブにだけ付ける
+permissions:
+  contents: read
+
+jobs:
+  update:
+    # ci.yml の macos ジョブと同じ実行環境で作る。基準画像は、比べる環境で作らないと、CI の画像比較で
+    # 合わなくなる（テスト計画書§5.1）。ラベルを変えるときは、ci.yml と一緒に変える
+    # （scripts/workflow-rules.test.ts が、2つが同じことを見張る）
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      # contents はブランチの push、pull-requests は PR の作成に使う。ほかの権限は付けない
+      contents: write
+      pull-requests: write
+    steps:
+      # タグを選んで起動すると、PR の向き先にできない。試験を回してブランチを push したあとで落ちるより、
+      # 最初に止める
+      - name: ブランチから起動したことを確かめる
+        if: github.ref_type != 'branch'
+        run: |
+          echo "::error::ブランチを選んで起動してください（${GITHUB_REF_TYPE} は選べません）"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          # チェックアウトに、書き込みのトークンを残さない。残すと、あとの依存のインストール（ビルドの
+          # スクリプトを含む）や、ブラウザの取得が、トークンを読める。push に使うトークンは、最後の
+          # ステップにだけ渡す
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Playwright のブラウザは、ci.yml の macos ジョブと同じ版を、同じ場所から取る（画像比較は
+      # Chromium の版で変わるため）。Electron は、画像比較に使わないので用意しない
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm exec playwright install chromium
+
+      # 1回目：いまの基準画像と比べて、差分画像（期待・実際・差分の3枚）を出す。差分があると落ちるが、
+      # 続ける。次の --update-snapshots の実行は、実際の画像を書くだけで、期待・差分の画像を作らない
+      - name: いまの基準画像と比べる
+        continue-on-error: true
+        run: pnpm test:vrt
+
+      # 次の実行が test-results/ を消すので、その前に保存する。差分が無ければ、保存するものも無い
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot-diffs
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # 2回目：基準画像を更新する。pnpm は `--` をそのまま Playwright に渡すので、`-- --update-snapshots`
+      # とは書かない（フラグが効かず、更新されないまま落ちる）。値なしの --update-snapshots は、変わった
+      # 画像の更新と、まだ無い画像の作成の両方をする。ここで落ちたら、PR は作らない
+      - name: 基準画像を更新する
+        run: pnpm test:vrt --update-snapshots
+
+      # 変わった基準画像を、新しいブランチにコミットして push し、PR にする。変更が無ければ、何もせず
+      # 正常終了する。書き込みのトークンを渡すのは、このステップだけ。gh を git の認証にして push に使う
+      - name: ブランチにして、プルリクエストにする
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          node scripts/snapshots-pr.ts

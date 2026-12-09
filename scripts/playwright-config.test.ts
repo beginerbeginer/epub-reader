@@ -1,6 +1,8 @@
 import type { PlaywrightTestConfig } from '@playwright/test';
 import assert from 'node:assert/strict';
+import { posix } from 'node:path';
 import { describe, test } from 'node:test';
+import { SNAPSHOT_DIR } from './snapshots-pr.ts';
 
 // playwright.config.ts のうち、CI かどうか（環境変数 CI）で変わる設定を確かめる（docs/10 §5）。
 // 実行：node --test "scripts/*.test.ts"（pnpm test:scripts）。
@@ -48,5 +50,20 @@ describe('手元（CI が無い）のとき', () => {
     const webServer = config.webServer;
     assert.ok(webServer && !Array.isArray(webServer));
     assert.equal(webServer.reuseExistingServer, true);
+  });
+});
+
+describe('基準画像の置き場所', () => {
+  // scripts/snapshots-pr.ts は、この場所の変更だけをコミットする。設定を変えたのにスクリプトを直し忘れると、
+  // 基準画像が更新されても「変更はありません」で正常終了してしまい、気づけない
+  test('vrt プロジェクトが基準画像を書く場所は、scripts/snapshots-pr.ts が集める場所（SNAPSHOT_DIR）と同じ', async () => {
+    const config = await loadConfig(false);
+    const vrt = config.projects?.find((project) => project.name === 'vrt');
+    assert.ok(
+      vrt?.testDir && vrt.snapshotPathTemplate,
+      'vrt に testDir か snapshotPathTemplate が無い',
+    );
+    const template = vrt.snapshotPathTemplate.replace('{testDir}', vrt.testDir);
+    assert.equal(posix.dirname(posix.normalize(template)), SNAPSHOT_DIR);
   });
 });
