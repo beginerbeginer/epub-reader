@@ -40,7 +40,8 @@
 
 ```mermaid
 flowchart TD
-    A[利用者がタスクIDを指定] --> B[Claude: タスクの計画を書く]
+    A[利用者がタスクIDを指定] --> A2[Claude: イシューを先に作る<br/>大きければ子に分ける]
+    A2 --> B[Claude: タスクの計画を書く]
     B --> C{Codexの計画レビュー<br/>対象のタスクか}
     C -->|はい| D[Codex: 計画をレビュー]
     D --> E[Claude: 指摘を反映]
