@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { checkWorkflow } from './workflow-rules.ts';
 
 // 実行：node --test "scripts/*.test.ts"（pnpm test:scripts）。
-// 約束の一覧は docs/10-setup-build.md §5.1（W-01〜W-07）。ここでは、守っている見本は違反なし、
+// 約束の一覧は docs/10-setup-build.md §5.1（W-01〜W-08）。ここでは、守っている見本は違反なし、
 // 破った見本はその約束だけが違反になることを確かめ、最後に実際のワークフローへ当てる。
 const root = fileURLToPath(new URL('..', import.meta.url));
 const workflowDir = `${root}.github/workflows/`;
@@ -86,6 +86,31 @@ describe('W-01 runs-on は版つきの名前', () => {
       ['W-01'],
     );
     assert.match(violations[0]?.message ?? '', /runs-on が無い/);
+  });
+});
+
+describe('W-08 macOS は Apple Silicon の標準ランナー', () => {
+  // -intel は Intel、-large は Intel の大きなランナー、-xlarge は有料の大きなランナー。macos-13 以前は Intel
+  for (const name of [
+    'macos-26-intel',
+    'macos-15-intel',
+    'macos-15-large',
+    'macos-26-xlarge',
+    'macos-13',
+  ]) {
+    test(`${name} は違反`, () => {
+      assert.deepEqual(rulesOf(replaced('ubuntu-24.04', name)), ['W-08']);
+    });
+  }
+
+  for (const name of ['macos-26', 'macos-15']) {
+    test(`${name} は守っている`, () => {
+      assert.deepEqual(rulesOf(replaced('ubuntu-24.04', name)), []);
+    });
+  }
+
+  test('macos-latest は、W-01 で止まり、W-08 は重ねて出さない', () => {
+    assert.deepEqual(rulesOf(replaced('ubuntu-24.04', 'macos-latest')), ['W-01']);
   });
 });
 
@@ -331,6 +356,68 @@ describe('ci.yml の内容（docs/10 §5）', () => {
     ]) {
       assert.ok(commands.includes(expected), `${expected} を実行していない`);
     }
+  });
+
+  describe('macos ジョブ（T1：案A、GitHub の macOS 実行環境）', () => {
+    const jobs = record.jobs as Record<
+      string,
+      { 'runs-on'?: string; steps: Record<string, unknown>[] }
+    >;
+    const macos = jobs.macos;
+    const steps = macos?.steps ?? [];
+    const runs = steps.map((s) => s.run).filter((r): r is string => typeof r === 'string');
+    const usesOf = (name: string) => steps.filter((s) => String(s.uses).startsWith(`${name}@`));
+    const withOf = (step: Record<string, unknown>) =>
+      (step.with ?? {}) as Record<string, string | undefined>;
+
+    // 基準画像は、この環境で作り、この環境で比べる（テスト計画書§5.1）。版が変わったら、基準画像を作り直す
+    // 専用のPRが要る（§5.2 の4）ので、ラベルを変えるときは、この試験も一緒に直すことになる
+    test('Apple Silicon の macos-26 で動く', () => {
+      assert.equal(macos?.['runs-on'], 'macos-26');
+    });
+
+    test('ブラウザと Electron を用意してから、UI・画像比較・エンジン契約・ビルド・E2E の順に実行する', () => {
+      const wanted = [
+        'pnpm install --frozen-lockfile',
+        'pnpm exec playwright install chromium',
+        'pnpm exec install-electron',
+        'pnpm test:ui',
+        'pnpm test:vrt',
+        'pnpm test:engine',
+        'pnpm build',
+        'pnpm test:e2e',
+      ];
+      const positions = wanted.map((command) => runs.indexOf(command));
+      assert.deepEqual(
+        positions.filter((p) => p < 0),
+        [],
+        `実行していない：${wanted.filter((_, i) => (positions[i] ?? -1) < 0).join(', ')}`,
+      );
+      assert.deepEqual(
+        positions,
+        [...positions].sort((a, b) => a - b),
+        '順序が違う',
+      );
+    });
+
+    test('Playwright のブラウザと Electron のバイナリを、ロックファイルのハッシュをキーにしてキャッシュする', () => {
+      const paths = usesOf('actions/cache').map((s) => withOf(s).path);
+      assert.deepEqual(paths.sort(), [
+        '~/Library/Caches/electron',
+        '~/Library/Caches/ms-playwright',
+      ]);
+      for (const cache of usesOf('actions/cache')) {
+        assert.match(withOf(cache).key ?? '', /hashFiles\('pnpm-lock\.yaml'\)/);
+      }
+    });
+
+    test('失敗したときに、HTMLレポートと試験の出力（差分画像）を成果物に保存する', () => {
+      const [upload] = usesOf('actions/upload-artifact');
+      assert.ok(upload, 'upload-artifact が無い');
+      assert.equal(upload.if, 'failure()');
+      const path = withOf(upload).path ?? '';
+      assert.ok(path.includes('playwright-report/') && path.includes('test-results/'), path);
+    });
   });
 
   // 同じ concurrency のグループは、実行中1つと待ち1つしか持てない。cancel-in-progress が false でも、

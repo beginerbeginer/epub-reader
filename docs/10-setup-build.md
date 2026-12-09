@@ -148,13 +148,13 @@ pnpm test:package   # 署名とヒューズを検査
 |---|---|
 | 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す。`main` の実行は、コミットごとに別のグループにして、互いに取り消さない（同じグループでは、待っている実行が新しい実行に置き換えられて消えるため） |
 | Linuxのジョブ | Node.jsとpnpmの版をそろえる → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main`。M0-07 で `pnpm fixtures`（Javaも用意）、M0-08 で `check:trace` を足す（まだ無いスクリプトは呼ばない。W-05） |
-| macOSのジョブ | 上に加えて `playwright install chromium` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e` → `package` → `test:package` |
+| macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。Linuxのジョブの完了は待たず、並べて動かす |
 | 基準画像の更新 | 手動起動のワークフローで `test:vrt -- --update-snapshots` を実行し、生成物をプルリクエストにする（テスト計画書§5.2） |
-| 成果物 | 試験の結果、差分画像、性能の記録。HTMLのレポートは成果物としてだけ保存し、リポジトリにはコミットしない |
-| キャッシュ | pnpmのストア、Playwrightのブラウザ、Electronのバイナリ |
+| 成果物 | 失敗したときだけ、HTMLのレポート（`playwright-report/`）と試験の出力（`test-results/`。画像比較の期待・実際・差分の3枚を含む）を `playwright-results` として14日間保存する。HTMLのレポートはリポジトリにはコミットしない。性能の記録は、PERF のタスクで足す |
+| キャッシュ | pnpmのストア（`actions/setup-node`）、Playwrightのブラウザ（`~/Library/Caches/ms-playwright`）、Electronのバイナリ（`~/Library/Caches/electron`）。後ろの2つは `actions/cache` で、ロックファイルのハッシュをキーにする |
 | サブモジュール | チェックアウトで `submodules: recursive` |
 
-macOSのジョブをどこで実行するか（GitHubの実行環境か、自分のMacを登録した実行環境か）は、テスト計画書のT1で決める。
+macOSのジョブをどこで実行するか（T1）は、GitHubの実行環境（案A）に決めた。理由と見直す条件は、テスト計画書§9.2。
 
 ### 5.1 ワークフローの約束
 
@@ -169,6 +169,7 @@ macOSのジョブをどこで実行するか（GitHubの実行環境か、自分
 | W-05 | `pnpm <名前>` で呼ぶスクリプトは、`package.json` の `scripts` にある。例外は `pnpm install` と `pnpm exec` | まだ無いスクリプトを呼ぶと、CIが常に落ちる。スクリプトができたタスクで足す |
 | W-06 | すべてのジョブに `timeout-minutes` を書く | 止まったジョブが長時間居座るのを防ぐ |
 | W-07 | Node.js の版は `.node-version`（`node-version-file`）、pnpm の版は `packageManager` から読む。ワークフローに版を直書きしない（`node-version`、`pnpm/action-setup` の `version` を使わない） | 版の置き場所を §6.1 の1か所にする |
+| W-08 | macOS の `runs-on` は、Apple Silicon の標準ランナー（`macos-<主版>`、14以上。`macos-26` など）。`-intel`・`-large`・`-xlarge` を使わない | 基準画像と描画は Apple Silicon の環境でそろえる（テスト計画書§9.2）。`-intel`・`-large` は Intel、`-xlarge` は有料の大きなランナー |
 
 アクションを新しい版へ上げるときは、依存と同じく（§6.2）、1回に1つ、専用のプルリクエストで行う。
 

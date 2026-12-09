@@ -13,7 +13,9 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: [['list']],
+  // CI では HTML のレポートも出し、失敗したときの成果物として保存する（docs/10 §5）。
+  // playwright-report/ は .gitignore に入れてあり、リポジトリにはコミットしない
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   // 開発サーバーは、どのプロジェクトを選んでも起動する。ui・vrt だけで起動するようにすると、
   // 実行するプロジェクトを引数から読み取る仕組みが要り、--project の書き方の違いで壊れる。
   // e2e のときは使わないが、起動の数秒を払うほうが、設定が単純で確実なので採った。
