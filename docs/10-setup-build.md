@@ -54,11 +54,9 @@ pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:main
 
 pnpm 12 では、依存のインストール時に実行されるビルドスクリプトを、`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけに限る。許可していないビルドスクリプトがあると、インストールが `ERR_PNPM_IGNORED_BUILDS` で失敗する（pnpm 12.28.0 と esbuild 0.28.0 で確認済み。許可すれば成功し、ビルドが実行される）。
 
-| パッケージ | 許可 | 理由 |
-|---|---|---|
-| `electron` | 許可 | Electron本体のバイナリを取得するため |
-| `esbuild` | 許可 | Viteが使うバイナリのため |
-| その他 | 原則拒否 | 必要になったら理由を書いて追加する |
+2026-12-09時点（M0-02）では、実行が必要なビルドスクリプトを持つ依存はなく、`allowBuilds` は空（`{}`）。Electron 45 はインストール時のスクリプトを持たず、Viteは esbuild ではなく rolldown を使う。許可が必要な依存を足すときは、理由を書いて追加する（原則は拒否）。
+
+Electronのバイナリは、初めて起動するときに取得される。先に取りたいときは `pnpm exec install-electron` を実行する。
 
 Playwrightのブラウザは、インストールスクリプトではなく、§2 の手順4で明示的に入れる。
 
@@ -69,6 +67,7 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | やりたいこと | コマンド |
 |---|---|
 | Electronで起動 | `pnpm dev` |
+| ビルド（`out/`） | `pnpm build` |
 | rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
 | 型検査・lint | `pnpm typecheck`、`pnpm lint` |
 | 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
@@ -85,6 +84,10 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | 実Electronの試験 | `READER_TEST_USER_DATA` で指定した一時フォルダ（試験用ビルドだけで有効） |
 
 開発中に製品のデータフォルダを壊さないよう、`pnpm dev` と製品で場所を分ける。
+
+### 3.2 Linuxで実Electronの試験を動かすとき
+
+E2Eは本来macOSで動かす（テスト計画書§9）。Linuxの開発用コンテナで確かめるときは、画面を持たないので `xvfb-run -a pnpm test:e2e` で動かす。試験は、Linuxのときだけ Chromium のサンドボックスを切る引数（`--no-sandbox`）を付ける。macOSでは付けない。
 
 ## 4. ビルドとパッケージ
 
@@ -163,6 +166,8 @@ macOSのジョブをどこで実行するか（GitHubの実行環境か、自分
 | CIの実行環境 | ワークフローの `runs-on` に版つきの名前を書く（`latest` を使わない） |
 
 ### 6.2 依存を上げる手順
+
+pnpm 12 は、公開から日の浅い版の導入を止める（サプライチェーン対策の既定の設定）。最新の版が新しすぎて止まったときは、pnpm が `pnpm-workspace.yaml` の `minimumReleaseAgeExclude` に、その版（完全な版の指定）を書く。書かれた版は、公開元と版を確かめたうえで、プルリクエストの説明に記録する（M0-02：electron 45.6.2、vite 8.4.2）。
 
 **基本の方針（利用者の決定）：** 設計書に版が書いてあっても、最新の安定版を使えるなら最新を採用し、同じプルリクエストで設計書を更新する。互換性（ほかの依存の対応範囲など）で最新にできないときだけ、理由を設計書に書いて1つ前に留める。
 
