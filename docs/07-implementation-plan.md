@@ -111,7 +111,7 @@ flowchart LR
 | M0-03 | ESLint、Prettier、依存の向きの規則（詳細設計§3） | 規則に違反する見本のコードで lint が失敗することを試験で確かめる |
 | M0-04 | Vitest（Node環境とjsdomなし）、Playwright（UI、エンジン、E2E、VRTのプロジェクト定義） | 各層の雛形の試験が1件ずつ合格 |
 | M0-05 | CIの設定（Linuxの層とmacOSの層。テスト計画書§9）。テスト計画書のT1を決める | プルリクエストで全ジョブが動き、合格する |
-| M0-06 | foliate-js をサブモジュールとして追加し、コミットを固定。`patches/` の適用スクリプト | 固定したSHAが `docs/spikes/SP-00.md` の雛形に記録されている |
+| M0-06 | foliate-js をサブモジュールとして追加し、コミットを固定。`patches/` の適用スクリプト | 固定したSHAが `docs/spikes/SP-00.md` の雛形に記録されている。パッチの適用スクリプトの試験が合格している（詳細設計§3.3） |
 | M0-07 | 合成EPUBの生成スクリプトの土台（F-03の最小版）、EPUBCheckの実行 | 生成した本がEPUBCheckでエラー0件 |
 | M0-08 | 追跡の自動検査スクリプト（テスト計画書§10） | ACタグのない試験・試験のないACを検出する試験が合格 |
 | M0-09 | Claude Codeの設定（`.claude/settings.json` のフック、`CLAUDE.md`） | ファイル編集のたびに型検査と lint が走る |
