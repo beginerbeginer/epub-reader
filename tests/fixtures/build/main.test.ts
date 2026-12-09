@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { buildF03 } from './f03.ts';
+import {
+  buildAll,
+  DEFAULT_OUTPUT_DIRECTORY,
+  type FixtureBook,
+  parseOptions,
+  writeFixtures,
+} from './main.ts';
+
+// tests/fixtures/build/main.ts（合成EPUBの生成の入り口。docs/05 §3.2）の試験。
+// 実行：node --test "tests/fixtures/build/*.test.ts"（pnpm test:scripts）。
+//
+// 書き出す先は、いつも作りたての一時フォルダ。リポジトリの tests/fixtures/generated/ には書かない。
+
+const root = mkdtempSync(join(tmpdir(), 'fixtures-main-'));
+after(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+let counter = 0;
+/** 中身のない、新しいフォルダの場所（フォルダ自体は、まだ作らない）。 */
+function freshDirectory(): string {
+  counter += 1;
+  return join(root, String(counter));
+}
+
+const mainPath = join(import.meta.dirname, 'main.ts');
+
+const book = buildF03();
+const sample: FixtureBook = { id: 'F-99', epub: Uint8Array.of(1, 2, 3), expected: { value: 'あ' } };
+
+describe('buildAll（生成する本の一覧）', () => {
+  test('いまは F-03 だけ。本の名前は重ならず、ファイル名にそのまま使える', () => {
+    const books = buildAll();
+    assert.deepEqual(
+      books.map((entry) => entry.id),
+      ['F-03'],
+    );
+    for (const entry of books) {
+      assert.match(entry.id, /^[A-Za-z0-9][A-Za-z0-9-]*$/);
+    }
+  });
+});
+
+describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', () => {
+  test('<ID>.epub と <ID>.expected.json と manifest.json を書き、一覧を返す', () => {
+    const directory = freshDirectory();
+    const manifest = writeFixtures(directory, [sample]);
+    assert.deepEqual(manifest, {
+      fixtures: [{ id: 'F-99', epub: 'F-99.epub', expected: 'F-99.expected.json' }],
+    });
+    assert.deepEqual(readdirSync(directory).sort(), [
+      'F-99.epub',
+      'F-99.expected.json',
+      'manifest.json',
+    ]);
+    assert.deepEqual([...readFileSync(join(directory, 'F-99.epub'))], [1, 2, 3]);
+  });
+
+  test('JSON は、2つの空白で字下げし、末尾を改行にする（日本語は、そのまま書く）', () => {
+    const directory = freshDirectory();
+    writeFixtures(directory, [sample]);
+    assert.equal(
+      readFileSync(join(directory, 'F-99.expected.json'), 'utf8'),
+      '{\n  "value": "あ"\n}\n',
+    );
+    assert.equal(
+      readFileSync(join(directory, 'manifest.json'), 'utf8'),
+      [
+        '{',
+        '  "fixtures": [',
+        '    {',
+        '      "id": "F-99",',
+        '      "epub": "F-99.epub",',
+        '      "expected": "F-99.expected.json"',
+        '    }',
+        '  ]',
+        '}',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('本を渡さなければ、buildAll の本を書く（F-03 のEPUBと期待値が、そのまま入る）', () => {
+    const directory = freshDirectory();
+    const manifest = writeFixtures(directory);
+    assert.deepEqual(manifest, {
+      fixtures: [{ id: 'F-03', epub: 'F-03.epub', expected: 'F-03.expected.json' }],
+    });
+    assert.ok(readFileSync(join(directory, 'F-03.epub')).equals(book.epub));
+    assert.deepEqual(
+      JSON.parse(readFileSync(join(directory, 'F-03.expected.json'), 'utf8')),
+      JSON.parse(JSON.stringify(book.expected)),
+    );
+  });
+
+  test('本が複数あれば、一覧は与えた順', () => {
+    const directory = freshDirectory();
+    const manifest = writeFixtures(directory, [
+      { ...sample, id: 'F-02' },
+      { ...sample, id: 'F-01' },
+    ]);
+    assert.deepEqual(
+      manifest.fixtures.map((entry) => entry.id),
+      ['F-02', 'F-01'],
+    );
+  });
+
+  test('出力先のフォルダがなければ、親ごと作る', () => {
+    const directory = join(freshDirectory(), 'a', 'b');
+    writeFixtures(directory, [sample]);
+    assert.ok(existsSync(join(directory, 'manifest.json')));
+  });
+
+  test('出力先にある、ほかのファイルは消さない。同じ名前のファイルは、上書きする', () => {
+    const directory = freshDirectory();
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'keep.txt'), '残す');
+    writeFileSync(join(directory, 'F-99.epub'), '古い');
+    writeFixtures(directory, [sample]);
+    assert.equal(readFileSync(join(directory, 'keep.txt'), 'utf8'), '残す');
+    assert.deepEqual([...readFileSync(join(directory, 'F-99.epub'))], [1, 2, 3]);
+  });
+
+  test('本の名前が、ファイル名として危ない（空、/ や .. を含む、空白など）なら、何も書かずに例外にする', () => {
+    for (const id of ['', '../x', 'a/b', 'F 03', '.hidden', 'a\\b', '-x']) {
+      const directory = freshDirectory();
+      assert.throws(
+        () => writeFixtures(directory, [sample, { ...sample, id }]),
+        /本の名前/,
+        JSON.stringify(id),
+      );
+      assert.ok(
+        !existsSync(join(directory, 'F-99.epub')),
+        `${JSON.stringify(id)}：先の本を書いてしまった`,
+      );
+    }
+  });
+
+  test('本の名前が重なったら、何も書かずに例外にする（片方が、もう片方を上書きしてしまう）', () => {
+    const directory = freshDirectory();
+    assert.throws(() => writeFixtures(directory, [sample, sample]), /重なって/);
+    assert.ok(!existsSync(directory));
+  });
+});
+
+describe('parseOptions（引数）', () => {
+  test('引数なしなら、出力先は、既定の tests/fixtures/generated/', () => {
+    assert.deepEqual(parseOptions([]), { outputDirectory: DEFAULT_OUTPUT_DIRECTORY });
+    assert.equal(DEFAULT_OUTPUT_DIRECTORY, resolve(import.meta.dirname, '..', 'generated'));
+    assert.ok(DEFAULT_OUTPUT_DIRECTORY.endsWith(join('tests', 'fixtures', 'generated')));
+  });
+
+  test('--out で、出力先を決める（相対の場所は、いまのフォルダからの場所として、絶対にする）', () => {
+    assert.deepEqual(parseOptions(['--out', 'x/y']), { outputDirectory: resolve('x/y') });
+    assert.deepEqual(parseOptions(['--out', '/tmp/z']), { outputDirectory: resolve('/tmp/z') });
+  });
+
+  test('知らない引数、値のない --out、余分な位置引数は、例外にする（黙って既定の場所へ書かない）', () => {
+    assert.throws(() => parseOptions(['--unknown']));
+    assert.throws(() => parseOptions(['--out']));
+    assert.throws(() => parseOptions(['extra']), /引数/);
+    assert.throws(() => parseOptions(['--out', 'a', 'extra']), /引数/);
+  });
+});
+
+describe('コマンドとして動かす（node tests/fixtures/build/main.ts）', () => {
+  function run(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}) {
+    return spawnSync(process.execPath, [mainPath, ...args], {
+      cwd: options.cwd ?? root,
+      env: { ...process.env, ...options.env },
+      encoding: 'utf8',
+    });
+  }
+
+  test('--out の場所に、3つのファイルを書き、終了コードは 0。何を書いたかを標準出力に出す', () => {
+    const directory = freshDirectory();
+    const result = run(['--out', directory]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(readdirSync(directory).sort(), [
+      'F-03.epub',
+      'F-03.expected.json',
+      'manifest.json',
+    ]);
+    assert.ok(result.stdout.includes('F-03'));
+    assert.ok(result.stdout.includes(directory));
+  });
+
+  test('引数が不正なら、何も書かず、理由を標準エラーに出して、終了コードは 1', () => {
+    const directory = freshDirectory();
+    const result = run(['--out', directory, 'extra']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /エラー：/);
+    assert.ok(!existsSync(directory));
+  });
+
+  test('いつ・どこで・どの設定で動かしても、同じバイト列になる（時刻、タイムゾーン、ロケール、いまのフォルダ、出力先）', async () => {
+    const first = freshDirectory();
+    const second = freshDirectory();
+    const cwd = join(root, 'cwd');
+    mkdirSync(cwd, { recursive: true });
+
+    const one = run(['--out', first], { env: { TZ: 'Pacific/Kiritimati', LC_ALL: 'C' } });
+    assert.equal(one.status, 0, one.stderr);
+    // ZIP の日時の細かさは 2 秒。時刻が入り込んでいれば、2 回目は、ここで必ず違う値になる
+    await sleep(2200);
+    const two = run(['--out', second], {
+      cwd,
+      env: { TZ: 'Pacific/Pago_Pago', LC_ALL: 'ja_JP.UTF-8' },
+    });
+    assert.equal(two.status, 0, two.stderr);
+
+    for (const name of ['F-03.epub', 'F-03.expected.json', 'manifest.json']) {
+      assert.ok(
+        readFileSync(join(first, name)).equals(readFileSync(join(second, name))),
+        `${name} が、動かし方で変わった`,
+      );
+    }
+  });
+});
