@@ -11,6 +11,8 @@ import { parseArgs } from 'node:util';
 // - 対応表§4（受け入れ基準から見た一覧）の、AC ごとの段階と層
 // - 対応表§1・§2（機能要件・非機能要件）の、要件ごとの AC
 // 突き合わせるのは、AC の番号の過不足と、段階・層の書き方。どれかの表が読めなければ、合格と見なさず失敗にする。
+// 表は、見出しの行（1列目が決まった文字の行）から、`|` のない行（空行・地の文）の前まで。表の中の行は、`|` で
+// 始まって `|` で終わる行だけを、読める行とする。
 //
 // あえてやらなかったこと：
 // - Markdown を、パーサ（remark など）で読まない。表の行を `|` で分けるだけにした。読む表は、この2つの文書の、
@@ -20,6 +22,14 @@ import { parseArgs } from 'node:util';
 //   変更履歴の「AC-01〜23を補正し」のような文が、AC の一覧に混ざる。
 // - 対応表§4の「要件」の列と、要件定義書の「対応要件」の列は、突き合わせない。書き方が違う（範囲の「〜」など）。
 //   要件の行が挙げる AC（§1・§2）と、要件定義書の AC 一覧の突き合わせで、足りるとした。
+// - 読めない行を、読み飛ばさない。行末の `|` が欠けた行を、表の行ではないと見て捨てると、その行が挙げる
+//   無効な AC の番号が、検査をすり抜ける（しかも、そこで表が終わったと見ると、あとの行まで落ちる）。表の中の、
+//   `|` を含むのに `|` で始まって終わらない行は、問題にして、表は続ける。逆に、表の外の、`|` を含む地の文（「A | B」）は、
+//   読まず、問題にもしない。表の外では、壊れた表の行と、地の文の `|` を見分けられない。そこで、表の中だけを厳しく読む。
+// - AC の欄の項目から、番号だけを拾わない。欄は「、」で区切った項目の並びで、「AC」を含む項目は、「AC-01」か
+//   「AC-01, 31」の書き方どおりに読む。文字列の中から番号を探す読み方だと、「AC-31x」から「AC-31」を取り出して、
+//   書き間違いを、正しい番号として受け付けてしまう。「AC-01, AC-02」のような、書き方の揺れも、問題にして、
+//   直す人に、決まった書き方を示す。
 // - 食い違いを、最初の1件で止めない。直す人が、何度も動かさずに済むように、すべて示す。
 // - 自動で直さない。どちらの文書が正しいかは、人が決める。
 
@@ -46,16 +56,26 @@ const AC_ID_HINT = 'AC-NN の形。NN は2桁';
 // Markdown の表
 // ---------------------------------------------------------------------------------------------
 
-/** 表の行を、セルに分ける。表の行でなければ undefined。セルの中に `|` は書かない前提。 */
-function splitRow(line: string): string[] | undefined {
+/**
+ * `|` を含む行を、セルに分ける。`|` を含まない行は、表の行ではないので undefined。セルの中に `|` は書かない前提。
+ * 行頭か行末の `|` が欠けた行も、分ける（wellFormed が false）。欠けた行を、表の行ではないと見て捨てると、
+ * 壊れた行が、黙って検査をすり抜ける。捨てるか問題にするかは、呼ぶ側が決める。
+ */
+function splitRow(
+  line: string,
+): { readonly cells: string[]; readonly wellFormed: boolean } | undefined {
   const trimmed = line.trim();
-  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) {
+  if (!trimmed.includes('|')) {
     return undefined;
   }
-  return trimmed
-    .slice(1, -1)
-    .split('|')
-    .map((cell) => cell.trim());
+  return {
+    cells: trimmed
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((cell) => cell.trim()),
+    wellFormed: trimmed.startsWith('|') && trimmed.endsWith('|'),
+  };
 }
 
 function isSeparator(cells: readonly string[]): boolean {
@@ -81,36 +101,70 @@ function sectionLines(text: string, isHeading: (title: string) => boolean): stri
 
 interface Row {
   readonly cells: readonly string[];
-  /** 元の行。問題を示すときに使う。 */
+  /** 元の行（前後の空白は除く）。問題を示すときに使う。 */
   readonly line: string;
+  /** 行頭と行末に `|` があるか。なければ、表の行として読めない。 */
+  readonly wellFormed: boolean;
 }
 
 interface Table {
   readonly header: readonly string[];
-  readonly rows: readonly Row[];
+  /** 見出しの行に、行頭か行末の `|` がなかったときの、その行。そろっていれば undefined。 */
+  readonly brokenHeaderLine: string | undefined;
+  readonly rows: Row[];
 }
 
-/** 節の中の、見出しの1列目が headerFirstCell である表を、すべて読む。表の外の行は、読み飛ばす。 */
+/**
+ * 節の中の、見出しの1列目が headerFirstCell である表を、すべて読む。
+ * 表は、見出しの行から、`|` のない行（空行・地の文）の前まで。表の外の行は、読み飛ばす。
+ * 表の中の、行頭か行末の `|` が欠けた行は、読み飛ばさず、読めない行（wellFormed が false）として残す。
+ */
 function readTables(lines: readonly string[], headerFirstCell: string): Table[] {
-  const tables: { header: string[]; rows: Row[] }[] = [];
-  let current: { header: string[]; rows: Row[] } | undefined;
+  const tables: Table[] = [];
+  let current: Table | undefined;
   for (const line of lines) {
-    const cells = splitRow(line);
-    if (cells === undefined) {
+    const row = splitRow(line);
+    if (row === undefined) {
       current = undefined;
       continue;
     }
-    if (isSeparator(cells)) {
+    const { cells, wellFormed } = row;
+    if (wellFormed && isSeparator(cells)) {
       continue;
     }
     if (cells[0] === headerFirstCell) {
-      current = { header: cells, rows: [] };
+      current = { header: cells, brokenHeaderLine: wellFormed ? undefined : line.trim(), rows: [] };
       tables.push(current);
       continue;
     }
-    current?.rows.push({ cells, line: line.trim() });
+    current?.rows.push({ cells, line: line.trim(), wellFormed });
   }
   return tables;
+}
+
+const ROW_HINT = '行は「|」で始まり、「|」で終わります';
+
+/**
+ * 表のデータの行のうち、読めて、列の数が見出しと同じものを返す。そうでない行と、読めない見出しは、問題にして、
+ * 返さない。where は、問題の文の頭に付ける、どの表かを示す言葉。
+ */
+function usableRows(table: Table, where: string, problems: string[]): (readonly string[])[] {
+  if (table.brokenHeaderLine !== undefined) {
+    problems.push(`${where}の表の見出しが読めません（${ROW_HINT}）：${table.brokenHeaderLine}`);
+  }
+  const usable: (readonly string[])[] = [];
+  for (const { cells, line, wellFormed } of table.rows) {
+    if (!wellFormed) {
+      problems.push(`${where}の表に、読めない行があります（${ROW_HINT}）：${line}`);
+    } else if (cells.length !== table.header.length) {
+      problems.push(
+        `${where}の行の列の数が、見出し（${String(table.header.length)}列）と違います：${line}`,
+      );
+    } else {
+      usable.push(cells);
+    }
+  }
+  return usable;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -134,31 +188,25 @@ export function parseRequirements(text: string): Requirements {
       ],
     };
   }
-  const rows = readTables(lines, 'ID').flatMap(({ header, rows }) =>
-    rows.map((row) => ({ ...row, header })),
-  );
-  if (rows.length === 0) {
-    return { ids: [], problems: ['要件定義書：受け入れ基準の節に、AC の行が1件もありません'] };
-  }
+  const tables = readTables(lines, 'ID');
   const ids: string[] = [];
   const problems: string[] = [];
   const duplicated = new Set<string>();
-  for (const { cells, line, header } of rows) {
-    if (cells.length !== header.length) {
-      problems.push(
-        `要件定義書：受け入れ基準の節の行の列の数が、見出し（${String(header.length)}列）と違います：${line}`,
-      );
-      continue;
+  for (const table of tables) {
+    for (const cells of usableRows(table, '要件定義書：受け入れ基準の節', problems)) {
+      const id = cells[0] ?? '';
+      if (!AC_ID.test(id)) {
+        problems.push(`要件定義書：AC の番号「${id}」の書き方が違います（${AC_ID_HINT}）`);
+      } else if (!ids.includes(id)) {
+        ids.push(id);
+      } else if (!duplicated.has(id)) {
+        duplicated.add(id);
+        problems.push(`要件定義書：${id} が2回以上あります`);
+      }
     }
-    const id = cells[0] ?? '';
-    if (!AC_ID.test(id)) {
-      problems.push(`要件定義書：AC の番号「${id}」の書き方が違います（${AC_ID_HINT}）`);
-    } else if (!ids.includes(id)) {
-      ids.push(id);
-    } else if (!duplicated.has(id)) {
-      duplicated.add(id);
-      problems.push(`要件定義書：${id} が2回以上あります`);
-    }
+  }
+  if (tables.every((table) => table.rows.length === 0)) {
+    problems.push('要件定義書：受け入れ基準の節に、AC の行が1件もありません');
   }
   return { ids, problems };
 }
@@ -217,20 +265,10 @@ function parseAcRows(text: string, problems: string[]): AcRow[] {
     return [];
   }
   const tables = readTables(lines, 'AC');
-  if (tables.every((table) => table.rows.length === 0)) {
-    problems.push('対応表：§4に、AC の行が1件もありません');
-    return [];
-  }
   const acRows: AcRow[] = [];
   const duplicated = new Set<string>();
-  for (const { header, rows } of tables) {
-    for (const { cells, line } of rows) {
-      if (cells.length !== header.length) {
-        problems.push(
-          `対応表：§4の行の列の数が、見出し（${String(header.length)}列）と違います：${line}`,
-        );
-        continue;
-      }
+  for (const table of tables) {
+    for (const cells of usableRows(table, '対応表：§4', problems)) {
       const id = cells[0] ?? '';
       if (!AC_ID.test(id)) {
         problems.push(`対応表：§4の AC の番号「${id}」の書き方が違います（${AC_ID_HINT}）`);
@@ -263,19 +301,38 @@ function parseAcRows(text: string, problems: string[]): AcRow[] {
       acRows.push({ id, stages, layers });
     }
   }
+  if (tables.every((table) => table.rows.length === 0)) {
+    problems.push('対応表：§4に、AC の行が1件もありません');
+  }
   return acRows;
 }
 
-/** 「AC-01」「AC-01, 31」「AC-21, 27、SEC-02」から、AC の番号を取り出す。「,」でつないだ番号は、AC の続き。 */
-function acReferences(cell: string): string[] {
-  const found: string[] = [];
-  for (const match of cell.matchAll(/AC-(\d+)((?:,\s*\d+)*)/g)) {
-    found.push(`AC-${match[1] ?? ''}`);
+/** AC の参照の書き方。「AC-01」と、「,」でつないだ「AC-01, 31」（31 は AC-31 のこと）。 */
+const AC_REFERENCE = /^AC-(\d+)((?:,\s*\d+)*)$/;
+
+/**
+ * 要件の行の、AC の欄を読む。欄は「、」で区切った項目の並び（「AC-21, 27、SEC-02」）。
+ * 「AC」の文字を含む項目は、AC の参照として、AC_REFERENCE の書き方どおりに読む。書き方が違う項目は、
+ * 読めない項目として返す（「AC-31x」から「AC-31」を取り出さない）。「AC」を含まない項目（SEC-02、－）は、AC に数えない。
+ */
+function readAcCell(cell: string): { readonly acs: string[]; readonly unreadable: string[] } {
+  const acs: string[] = [];
+  const unreadable: string[] = [];
+  for (const item of cell.split('、').map((item) => item.trim())) {
+    if (!item.includes('AC')) {
+      continue;
+    }
+    const match = AC_REFERENCE.exec(item);
+    if (match === null) {
+      unreadable.push(item);
+      continue;
+    }
+    acs.push(`AC-${match[1] ?? ''}`);
     for (const continued of (match[2] ?? '').matchAll(/\d+/g)) {
-      found.push(`AC-${continued[0]}`);
+      acs.push(`AC-${continued[0]}`);
     }
   }
-  return found;
+  return { acs, unreadable };
 }
 
 function parseRequirementRows(text: string, problems: string[]): RequirementRow[] {
@@ -293,23 +350,23 @@ function parseRequirementRows(text: string, problems: string[]): RequirementRow[
       );
       continue;
     }
-    for (const { header, rows } of readTables(lines, '要件')) {
-      const acColumn = header.findIndex((cell) => cell === 'AC' || cell === 'AC・試験ID');
+    for (const table of readTables(lines, '要件')) {
+      const acColumn = table.header.findIndex((cell) => cell === 'AC' || cell === 'AC・試験ID');
       if (acColumn === -1) {
         problems.push(
           '対応表：§1・§2の要件の表に、AC の列（見出しが「AC」または「AC・試験ID」）がありません',
         );
         continue;
       }
-      for (const { cells, line } of rows) {
-        if (cells.length !== header.length) {
-          problems.push(
-            `対応表：§1・§2の要件の行の列の数が、見出し（${String(header.length)}列）と違います：${line}`,
-          );
-          continue;
-        }
+      for (const cells of usableRows(table, '対応表：§1・§2の要件', problems)) {
         const id = (cells[0] ?? '').split(/\s+/)[0] ?? '';
-        requirementRows.push({ id, acs: acReferences(cells[acColumn] ?? '') });
+        const { acs, unreadable } = readAcCell(cells[acColumn] ?? '');
+        for (const item of unreadable) {
+          problems.push(
+            `対応表：要件 ${id} の AC の欄の「${item}」が読めません（「AC-01」「AC-01, 31」の形。ほかの項目とは「、」で区切ります）`,
+          );
+        }
+        requirementRows.push({ id, acs });
       }
     }
   }

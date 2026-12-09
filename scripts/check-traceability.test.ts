@@ -213,23 +213,78 @@ describe('parseRequirements（要件定義書§10の AC 一覧）', () => {
     assert.deepEqual(result.problems, ['要件定義書：AC-02 が2回以上あります']);
   });
 
-  test('表の行は、| で始まって | で終わる行。行の前後の空白は、無視する', () => {
-    const read = (row: string) =>
-      parseRequirements(requirementsDocument([...GOOD_REQUIREMENT_ROWS, row]));
-    assert.deepEqual(read('   | AC-04 | FR-X | 手順 |   ').ids, [
-      'AC-01',
-      'AC-02',
-      'AC-03',
-      'AC-04',
-    ]);
-    // どちらかの | がなければ、表の行ではない（文中の | を、区切りと取り違えない）
-    assert.deepEqual(read('| AC-04 | FR-X | 末尾の | がない'), {
-      ids: ['AC-01', 'AC-02', 'AC-03'],
-      problems: [],
+  test('表の行の前後の空白は、無視する', () => {
+    const result = parseRequirements(
+      requirementsDocument([...GOOD_REQUIREMENT_ROWS, '   | AC-04 | FR-X | 手順 |   ']),
+    );
+    assert.deepEqual(result, { ids: ['AC-01', 'AC-02', 'AC-03', 'AC-04'], problems: [] });
+  });
+
+  test('表の中の、「|」を含むのに「|」で始まって終わらない行は、読めない行として問題にする（黙って読み飛ばさない）。そのあとの行は、読む', () => {
+    const result = parseRequirements(
+      requirementsDocument([
+        ...GOOD_REQUIREMENT_ROWS,
+        '| AC-04 | FR-X | 末尾の | がない',
+        '説明 | AC-05 | FR-X | 先頭の | がない |',
+        '| AC-06 | FR-X | 手順 |',
+      ]),
+    );
+    assert.deepEqual(result, {
+      ids: ['AC-01', 'AC-02', 'AC-03', 'AC-06'],
+      problems: [
+        '要件定義書：受け入れ基準の節の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：| AC-04 | FR-X | 末尾の | がない',
+        '要件定義書：受け入れ基準の節の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：説明 | AC-05 | FR-X | 先頭の | がない |',
+      ],
     });
-    assert.deepEqual(read('説明 | AC-04 | FR-X | 先頭の | がない |'), {
+  });
+
+  test('区切り行の「|」が欠けていても、読めない行として問題にする', () => {
+    const text = replaceOnce(requirementsDocument(), '|---|---|---|', '|---|---|---');
+    assert.deepEqual(parseRequirements(text), {
       ids: ['AC-01', 'AC-02', 'AC-03'],
-      problems: [],
+      problems: [
+        '要件定義書：受け入れ基準の節の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：|---|---|---',
+      ],
+    });
+  });
+
+  test('「|」のない行（空行・地の文）で、表は終わる。表の外の、「|」を含む行は、読まず、問題にもしない', () => {
+    const result = parseRequirements(
+      requirementsDocument([
+        ...GOOD_REQUIREMENT_ROWS,
+        '地の文（空行なし）で、表は終わる。',
+        '| AC-04 | 表のあとの行は、表の行ではない |',
+        '',
+        'A | B のような地の文は、表の行ではない。',
+        '| AC-05 | 表の外の行は、末尾の | がなくても、問題にしない',
+      ]),
+    );
+    assert.deepEqual(result, { ids: ['AC-01', 'AC-02', 'AC-03'], problems: [] });
+  });
+
+  test('見出しの行の「|」が欠けていても、表として読み、見出しの行を、読めない行として問題にする', () => {
+    const header = '| ID | 対応要件 | 検証手順（操作 → 期待結果） |';
+    const noTrailing = replaceOnce(
+      requirementsDocument(),
+      header,
+      '| ID | 対応要件 | 検証手順（操作 → 期待結果）',
+    );
+    const noLeading = replaceOnce(
+      requirementsDocument(),
+      header,
+      '  ID | 対応要件 | 検証手順（操作 → 期待結果） |  ',
+    );
+    assert.deepEqual(parseRequirements(noTrailing), {
+      ids: ['AC-01', 'AC-02', 'AC-03'],
+      problems: [
+        '要件定義書：受け入れ基準の節の表の見出しが読めません（行は「|」で始まり、「|」で終わります）：| ID | 対応要件 | 検証手順（操作 → 期待結果）',
+      ],
+    });
+    assert.deepEqual(parseRequirements(noLeading), {
+      ids: ['AC-01', 'AC-02', 'AC-03'],
+      problems: [
+        '要件定義書：受け入れ基準の節の表の見出しが読めません（行は「|」で始まり、「|」で終わります）：ID | 対応要件 | 検証手順（操作 → 期待結果） |',
+      ],
     });
   });
 
@@ -270,6 +325,36 @@ describe('parseRequirements（要件定義書§10の AC 一覧）', () => {
       '| AC-03 | NFR-01 | 測る |',
       '\n### 続き\n\n| ID | 対応要件 | 検証手順 |\n|---|---|---|\n| AC-03 | NFR-01 | 測る |',
     );
+    assert.deepEqual(parseRequirements(text), { ids: ['AC-01', 'AC-02', 'AC-03'], problems: [] });
+  });
+
+  test('節に、見出しが「ID」の表が1つもなければ、AC の行が1件もない、と問題にする', () => {
+    const text = replaceOnce(
+      requirementsDocument(),
+      '| ID | 対応要件 | 検証手順（操作 → 期待結果） |',
+      '| 番号 | 対応要件 | 検証手順（操作 → 期待結果） |',
+    );
+    assert.deepEqual(parseRequirements(text), {
+      ids: [],
+      problems: ['要件定義書：受け入れ基準の節に、AC の行が1件もありません'],
+    });
+  });
+
+  test('行のない表があっても、ほかの表に行があれば、AC の行が1件もない、とは言わない', () => {
+    const header = '| ID | 対応要件 | 検証手順 |';
+    const text = requirementsDocument([
+      '',
+      '### 空の表',
+      '',
+      header,
+      '|---|---|---|',
+      '',
+      '### 続きの表',
+      '',
+      header,
+      '|---|---|---|',
+      ...GOOD_REQUIREMENT_ROWS,
+    ]);
     assert.deepEqual(parseRequirements(text), { ids: ['AC-01', 'AC-02', 'AC-03'], problems: [] });
   });
 
@@ -409,6 +494,45 @@ describe('parseTraceability（対応表）', () => {
     ]);
   });
 
+  test('§4の表の中の、「|」を含むのに「|」で始まって終わらない行は、読めない行として問題にする。そのあとの行は、読む', () => {
+    const { acRows, problems } = parseTraceability(
+      traceabilityDocument({
+        acRows: [
+          '| AC-01 | FR-X | R1 | E2E',
+          '| AC-02 | FR-X | R1 | MT |',
+          'AC-03 | FR-X | R1 | PERF |',
+          '| AC-04 | FR-X | R1 | UT |',
+        ],
+      }),
+    );
+    assert.deepEqual(
+      acRows.map((row) => row.id),
+      ['AC-02', 'AC-04'],
+    );
+    assert.deepEqual(problems, [
+      '対応表：§4の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：| AC-01 | FR-X | R1 | E2E',
+      '対応表：§4の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：AC-03 | FR-X | R1 | PERF |',
+    ]);
+  });
+
+  test('§4の表が、「|」のない行で終わったあとの、「|」を含む行は、読まず、問題にもしない', () => {
+    const { acRows, problems } = parseTraceability(
+      traceabilityDocument({
+        acRows: [
+          ...GOOD_AC_ROWS,
+          '地の文で、表は終わる。',
+          '| AC-04 | FR-X | R1 | E2E',
+          '| AC-05 | FR-X | R1 | E2E |',
+        ],
+      }),
+    );
+    assert.deepEqual(
+      acRows.map((row) => row.id),
+      ['AC-01', 'AC-02', 'AC-03'],
+    );
+    assert.deepEqual(problems, []);
+  });
+
   test('§4の AC の番号が、書き方が違う・重なるときは、問題にする', () => {
     const { acRows, problems } = parseTraceability(
       traceabilityDocument({
@@ -492,6 +616,107 @@ describe('parseTraceability（対応表）', () => {
       }),
     );
     assert.deepEqual(requirementRows[0], { id: 'FR-A-01', acs: ['AC-1', 'AC-2'] });
+  });
+
+  test('AC の欄の項目（「、」で区切る）のうち、「AC」を含むものは、「AC-01」「AC-01, 31」の形でなければ、問題にする（読み違えて受け付けない）', () => {
+    const { requirementRows, problems } = parseTraceability(
+      traceabilityDocument({
+        functional: [
+          '| FR-A-01 a | Must | R1 | 設計 | AC-31x | UI | M3 |',
+          '| FR-A-02 b | Must | R1 | 設計 | AC-04、AC-28x、SEC-02 | UI | M3 |',
+          '| FR-A-03 c | Must | R1 | 設計 | AC-04, 28x | UI | M3 |',
+          '| FR-A-04 d | Must | R1 | 設計 | AC31、xAC-04、（AC-05） | UI | M3 |',
+          '| FR-A-05 e | Must | R1 | 設計 | AC-04〜06、AC-07, AC-08 | UI | M3 |',
+          '| FR-A-06 f | Must | R1 | 設計 | AC-04，28 | UI | M3 |',
+        ],
+      }),
+    );
+    const hint = '（「AC-01」「AC-01, 31」の形。ほかの項目とは「、」で区切ります）';
+    assert.deepEqual(problems, [
+      `対応表：要件 FR-A-01 の AC の欄の「AC-31x」が読めません${hint}`,
+      `対応表：要件 FR-A-02 の AC の欄の「AC-28x」が読めません${hint}`,
+      `対応表：要件 FR-A-03 の AC の欄の「AC-04, 28x」が読めません${hint}`,
+      `対応表：要件 FR-A-04 の AC の欄の「AC31」が読めません${hint}`,
+      `対応表：要件 FR-A-04 の AC の欄の「xAC-04」が読めません${hint}`,
+      `対応表：要件 FR-A-04 の AC の欄の「（AC-05）」が読めません${hint}`,
+      `対応表：要件 FR-A-05 の AC の欄の「AC-04〜06」が読めません${hint}`,
+      `対応表：要件 FR-A-05 の AC の欄の「AC-07, AC-08」が読めません${hint}`,
+      `対応表：要件 FR-A-06 の AC の欄の「AC-04，28」が読めません${hint}`,
+    ]);
+    // 読めない項目だけを捨てる。同じ欄の、読める項目と、行そのものは、残す
+    assert.deepEqual(
+      requirementRows.filter((row) => row.id.startsWith('FR-A')),
+      [
+        { id: 'FR-A-01', acs: [] },
+        { id: 'FR-A-02', acs: ['AC-04'] },
+        { id: 'FR-A-03', acs: [] },
+        { id: 'FR-A-04', acs: [] },
+        { id: 'FR-A-05', acs: [] },
+        { id: 'FR-A-06', acs: [] },
+      ],
+    );
+  });
+
+  test('AC の欄の項目の前後の空白は、無視する。「AC」を含まない項目（SEC-02、－、空）は、AC に数えず、問題にもしない', () => {
+    const { requirementRows, problems } = parseTraceability(
+      traceabilityDocument({
+        functional: [
+          '| FR-A-01 a | Must | R1 | 設計 | AC-04  、  AC-28 、SEC-02、、－ | UI | M3 |',
+          '| FR-A-02 b | Must | R1 | 設計 | SEC-01〜10 | UI | M3 |',
+        ],
+      }),
+    );
+    assert.deepEqual(problems, []);
+    assert.deepEqual(
+      requirementRows.filter((row) => row.id.startsWith('FR-A')),
+      [
+        { id: 'FR-A-01', acs: ['AC-04', 'AC-28'] },
+        { id: 'FR-A-02', acs: [] },
+      ],
+    );
+  });
+
+  test('要件の表の中の、「|」を含むのに「|」で始まって終わらない行は、読めない行として問題にする。そのあとの行は、読む', () => {
+    const { requirementRows, problems } = parseTraceability(
+      traceabilityDocument({
+        functional: [
+          ...GOOD_FUNCTIONAL_ROWS.slice(0, 1),
+          '| FR-LIB-02 書誌の取得 | Must | R1 | 詳細§9.2 | AC-99 | MT、E2E | M2-07',
+          ...GOOD_FUNCTIONAL_ROWS.slice(2),
+        ],
+        nonFunctional: [
+          'NFR-01 起動の速さ | R1 | 基本§8 | AC-03 | PERF | M3-19 |',
+          ...GOOD_NON_FUNCTIONAL_ROWS.slice(1),
+        ],
+      }),
+    );
+    assert.deepEqual(problems, [
+      '対応表：§1・§2の要件の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：| FR-LIB-02 書誌の取得 | Must | R1 | 詳細§9.2 | AC-99 | MT、E2E | M2-07',
+      '対応表：§1・§2の要件の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：NFR-01 起動の速さ | R1 | 基本§8 | AC-03 | PERF | M3-19 |',
+    ]);
+    assert.deepEqual(
+      requirementRows.map((row) => row.id),
+      ['FR-LIB-01', 'FR-LIB-11', 'NFR-07'],
+    );
+  });
+
+  test('見出しの行の「|」が欠けていても、表として読み、見出しの行を、読めない行として問題にする（§4と要件の表）', () => {
+    const text = replaceOnce(
+      replaceOnce(
+        traceabilityDocument(),
+        '| AC | 要件 | 段階 | 主な層 |',
+        '| AC | 要件 | 段階 | 主な層',
+      ),
+      '| 要件 | 段階 | 設計 | AC・試験ID | 試験の層 | タスク |',
+      '要件 | 段階 | 設計 | AC・試験ID | 試験の層 | タスク |',
+    );
+    const result = parseTraceability(text);
+    assert.deepEqual(result.problems, [
+      '対応表：§1・§2の要件の表の見出しが読めません（行は「|」で始まり、「|」で終わります）：要件 | 段階 | 設計 | AC・試験ID | 試験の層 | タスク |',
+      '対応表：§4の表の見出しが読めません（行は「|」で始まり、「|」で終わります）：| AC | 要件 | 段階 | 主な層',
+    ]);
+    // 見出しが読めなくても、表の行は、ふだんどおり読む
+    assert.deepEqual({ ...result, problems: [] }, parseTraceability(traceabilityDocument()));
   });
 
   test('要件の表が、AC の列を持たなければ、問題にする', () => {
@@ -682,6 +907,33 @@ describe('checkDocuments（要件定義書と対応表の突き合わせ）', ()
       'AC-01 が、対応表§4にあるのに、要件定義書にありません',
       '要件 FR-LIB-01 が挙げる AC-01 が、要件定義書にありません',
       '要件 FR-LIB-02 が挙げる AC-01 が、要件定義書にありません',
+    ]);
+  });
+
+  test('「|」が欠けた要件の行は、読み飛ばして合格にせず、問題にする（無効な AC の参照が、検証をすり抜けない）', () => {
+    const traceability = traceabilityDocument({
+      functional: [
+        ...GOOD_FUNCTIONAL_ROWS.slice(0, 1),
+        '| FR-LIB-02 書誌の取得 | Must | R1 | 詳細§9.2 | AC-99 | MT、E2E | M2-07',
+        ...GOOD_FUNCTIONAL_ROWS.slice(2),
+      ],
+    });
+    assert.deepEqual(check({ traceability }).problems, [
+      '対応表：§1・§2の要件の表に、読めない行があります（行は「|」で始まり、「|」で終わります）：| FR-LIB-02 書誌の取得 | Must | R1 | 詳細§9.2 | AC-99 | MT、E2E | M2-07',
+    ]);
+  });
+
+  test('AC の参照の書き間違い（AC-01x）は、AC-01 として受け付けず、合格にしない', () => {
+    const traceability = traceabilityDocument({
+      functional: [
+        '| FR-LIB-01 取り込み | Must | R1 | 基本§7.1 | AC-01x | E2E、UI | M2-08 |',
+        '| FR-LIB-02 書誌の取得 | Must | R1 | 詳細§9.2 | AC-02 | MT、E2E | M2-07 |',
+        ...GOOD_FUNCTIONAL_ROWS.slice(2),
+      ],
+    });
+    assert.deepEqual(check({ traceability }).problems, [
+      '対応表：要件 FR-LIB-01 の AC の欄の「AC-01x」が読めません（「AC-01」「AC-01, 31」の形。ほかの項目とは「、」で区切ります）',
+      'AC-01 を挙げている要件が、対応表の§1・§2にありません',
     ]);
   });
 
