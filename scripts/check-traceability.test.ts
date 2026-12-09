@@ -183,6 +183,24 @@ describe('parseRequirements（要件定義書§10の AC 一覧）', () => {
     ]);
   });
 
+  test('行の列の数が、見出しと違えば、問題にして、AC に数えない', () => {
+    const result = parseRequirements(
+      requirementsDocument([
+        ...GOOD_REQUIREMENT_ROWS,
+        '| AC-04 |',
+        '| AC-05 | FR-X | 手順 | 余分 |',
+        '  | AC-06 | FR-X |  ',
+      ]),
+    );
+    assert.deepEqual(result.ids, ['AC-01', 'AC-02', 'AC-03']);
+    assert.deepEqual(result.problems, [
+      '要件定義書：受け入れ基準の節の行の列の数が、見出し（3列）と違います：| AC-04 |',
+      '要件定義書：受け入れ基準の節の行の列の数が、見出し（3列）と違います：| AC-05 | FR-X | 手順 | 余分 |',
+      // 行の前後の空白は、示さない
+      '要件定義書：受け入れ基準の節の行の列の数が、見出し（3列）と違います：| AC-06 | FR-X |',
+    ]);
+  });
+
   test('同じ番号が2回以上あれば、問題にする（1回だけ数える）', () => {
     const result = parseRequirements(
       requirementsDocument([
@@ -654,6 +672,16 @@ describe('checkDocuments（要件定義書と対応表の突き合わせ）', ()
       'AC-04 が、対応表§4にあるのに、要件定義書にありません',
       '要件 FR-LIB-01 が挙げる AC-99 が、要件定義書にありません',
       'AC-02 を挙げている要件が、対応表の§1・§2にありません',
+    ]);
+  });
+
+  test('要件定義書の AC の行が、セルを欠けば、合格にしない（番号だけの行を、AC として受け付けない）', () => {
+    const requirements = requirementsDocument(['| AC-01 |', ...GOOD_REQUIREMENT_ROWS.slice(1)]);
+    assert.deepEqual(check({ requirements }).problems, [
+      '要件定義書：受け入れ基準の節の行の列の数が、見出し（3列）と違います：| AC-01 |',
+      'AC-01 が、対応表§4にあるのに、要件定義書にありません',
+      '要件 FR-LIB-01 が挙げる AC-01 が、要件定義書にありません',
+      '要件 FR-LIB-02 が挙げる AC-01 が、要件定義書にありません',
     ]);
   });
 

@@ -134,14 +134,22 @@ export function parseRequirements(text: string): Requirements {
       ],
     };
   }
-  const rows = readTables(lines, 'ID').flatMap((table) => table.rows);
+  const rows = readTables(lines, 'ID').flatMap(({ header, rows }) =>
+    rows.map((row) => ({ ...row, header })),
+  );
   if (rows.length === 0) {
     return { ids: [], problems: ['要件定義書：受け入れ基準の節に、AC の行が1件もありません'] };
   }
   const ids: string[] = [];
   const problems: string[] = [];
   const duplicated = new Set<string>();
-  for (const { cells } of rows) {
+  for (const { cells, line, header } of rows) {
+    if (cells.length !== header.length) {
+      problems.push(
+        `要件定義書：受け入れ基準の節の行の列の数が、見出し（${String(header.length)}列）と違います：${line}`,
+      );
+      continue;
+    }
     const id = cells[0] ?? '';
     if (!AC_ID.test(id)) {
       problems.push(`要件定義書：AC の番号「${id}」の書き方が違います（${AC_ID_HINT}）`);
