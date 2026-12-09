@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",
+    "check:file": "node scripts/check-edited-file.ts --file",
     "test:scripts": "node --test \"scripts/*.test.ts\" \"tests/fixtures/build/*.test.ts\"",
     "fixtures": "node tests/fixtures/build/main.ts && node scripts/epubcheck.ts",
     "check:trace": "node scripts/check-traceability.ts",

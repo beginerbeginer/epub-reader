@@ -52,6 +52,7 @@
 | `pnpm package` | `.app` を作る（アドホック署名、ヒューズ設定） |
 | `pnpm typecheck` | 型検査 |
 | `pnpm lint` | lint（ESLint と Prettier の検査。依存の向きの規則を含む） |
+| `pnpm check:file <パス>` | 1つのファイルに Prettier・ESLint・型検査をかける（Claude Code の保存のたびのフックと同じ。`docs/10` §3.3） |
 | `pnpm format` | Prettier で整形 |
 | `pnpm test:scripts` | 開発用スクリプト・合成EPUBを作る部品・lint設定の試験（`node --test`） |
 | `pnpm fixtures` | 試験用EPUBを生成し、EPUBCheckで検査 |
@@ -67,6 +68,8 @@
 | `pnpm make:tag <タグ名> <コミット> --title "…"` | 注釈付きのタグを作って push する（`docs/09` §3） |
 
 コミットの前に、少なくとも `pnpm typecheck && pnpm lint && pnpm test:unit && pnpm test:main` を通してください。
+
+Claude Code では、ファイルを Edit・Write するたびに、フック（`.claude/settings.json`）が、そのファイルを Prettier・ESLint・型検査にかけます。問題があると、その内容が返ってくるので、その場で直してください。ほかのファイルの型エラーが返ってきたら、編集が呼ぶ側を壊したということです。禁止と確認の権限ルール（`vendor/foliate-js/` の編集、`--update-snapshots`、タグの削除・上書き、`gh release`、`gh pr merge`、`git push --delete`）も、同じ設定にあります（`docs/10` §3.3）。個人用の上書きは `.claude/settings.local.json` に書きます（Git に入れません）。
 
 ## 構成の要点
 
