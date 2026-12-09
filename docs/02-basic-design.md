@@ -93,10 +93,11 @@ SP-01〜05のいずれかで必須条件を満たさなければ権限を緩め�
 
 | 対象 | 初期値 | 方針 |
 |---|---|---|
-| Electron | 45系の最新安定版（調査時点 45.6.1）[R28] | 完全固定。Electronのサポートは最新3系列 [R28]。46系の安定版（2027年1月の予定）が出たら評価する |
-| Node.js（開発ツール用） | 26 LTS | `.node-version` で固定する。Electron内のNode.jsとは別物で、mainのコードはElectron同梱版で動くことを前提にする |
-| pnpm | 11系 | `package.json` の `packageManager` で固定する。ビルドスクリプトの許可は `pnpm-workspace.yaml` の `allowBuilds` に書く [R29] |
-| electron-vite / Vite | 5.0系 / 7系 | 完全固定 |
+| Electron | 45系の最新安定版（M0-01で確認：45.6.2）[R28] | 完全固定。Electronのサポートは最新3系列 [R28]。46系の安定版（2027年1月の予定）が出たら評価する |
+| Node.js（開発ツール用） | 26 LTS（M0-01で固定：26.14.0） | `.node-version` で固定する。Electron内のNode.jsとは別物で、mainのコードはElectron同梱版で動くことを前提にする |
+| pnpm | 11系（M0-01で固定：11.29.0。12系が出ているが、設計は11系を前提にしているので上げない） | `package.json` の `packageManager` で固定する。ビルドスクリプトの許可は `pnpm-workspace.yaml` の `allowBuilds` に書く [R29] |
+| TypeScript | 6.0系（M0-01で固定：6.0.3） | 完全固定。最新は7系だが、typescript-eslint（8.75）の対応範囲が6.1未満のため6系に留める。7系への更新は、lintの対応が出てから1つのプルリクエストで評価する |
+| electron-vite / Vite | 5.0系 / 7系（2026-12-09時点の最新は 6.0.0 / 8.4.2。組み合わせはM0-02で確かめて確定する【要確認】） | 完全固定 |
 | electron-builder | 26系 | 完全固定 |
 | Playwright | 1.65系 | 完全固定。上げるときは、Electron起動の試験と画像比較の全件が通ることを条件にする |
 | foliate-js | SP開始時のmainのコミット | サブモジュールで固定。更新はCFIの往復、検索、画像比較の全件が通ることを条件にする |

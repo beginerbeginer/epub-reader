@@ -18,9 +18,9 @@
 | Mac | Apple Silicon、macOSの最新版または1つ前のメジャー版 | 開発、試験、ビルド |
 | Xcode Command Line Tools | 最新 | `git`、`codesign` |
 | Git | Command Line Tools に含まれるもの | サブモジュールを含む取得 |
-| Node.js | 26 LTS（`.node-version` で固定） | 開発ツールの実行。アプリ本体はElectron同梱のNode.jsで動く |
+| Node.js | 26 LTS（26.14.0、`.node-version` で固定） | 開発ツールの実行。アプリ本体はElectron同梱のNode.jsで動く |
 | バージョン管理ツール | mise、fnm、nodenv のどれか（`.node-version` を読めるもの） | Node.jsの版をそろえる |
-| pnpm | 11系（`package.json` の `packageManager` で固定） | パッケージ管理 |
+| pnpm | 11系（11.29.0、`package.json` の `packageManager` で固定） | パッケージ管理 |
 | Java | 21（Temurin など） | EPUBCheck の実行 |
 
 pnpmの導入方法は、Node.js 26にCorepackが同梱されているかで変わる【要確認：Node.js 25以降でCorepackの同梱をやめる方針が出ている】。同梱されていれば `corepack enable` を使い、なければ `npm install -g pnpm@<固定した版>` で入れる。

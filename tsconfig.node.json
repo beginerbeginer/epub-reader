@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["src/shared", "src/main", "src/preload", "scripts", "tests/main", "tests/fixtures/build", "tests/e2e", "tests/package"]
+}

@@ -1,0 +1,4 @@
+# ビルドスクリプトの実行を許可する依存。ここに無い依存のビルドスクリプトは実行しない（docs/10-setup-build.md §2.1）。
+allowBuilds:
+  electron: true
+  esbuild: true

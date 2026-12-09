@@ -1,0 +1,20 @@
+# 依存・ビルドの出力
+node_modules/
+out/
+dist/
+
+# 試験の生成物（HTMLのレポート、網羅率、生成した試験用EPUB）。リポジトリには入れない
+playwright-report/
+test-results/
+coverage/
+tests/fixtures/generated/
+
+# 手持ちの本・個人のデータ（著作物を入れない）
+*.epub
+!tests/fixtures/samples/**/*.epub
+
+# 環境
+.DS_Store
+*.log
+.env
+.env.*
