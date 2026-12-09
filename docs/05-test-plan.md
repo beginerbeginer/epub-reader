@@ -289,6 +289,17 @@ mainのファイル書き込みを包む関数に、試験用の失敗注入（`
 | 毎晩（main ブランチ） | 全層と PERF | 制限なし |
 | リリースの前 | 全層、AC-32（2つのOS版） | 制限なし |
 
+#### ファイル保存のたびの検査（Claude Code のフック。M0-09）
+
+- 登録：`.claude/settings.json` の `hooks.PostToolUse`。道具が `Edit` か `Write` のとき、`scripts/check-edited-file.ts` を動かす（時間切れは120秒。設定の中身は環境構築・ビルド手順書§3.3）。
+- 入力：フックの標準入力に渡される JSON の `tool_input.file_path`（編集したファイルの絶対パス）。手で試すときは、`pnpm check:file <パス>`（`node scripts/check-edited-file.ts --file <パス>`）。
+- 対象：リポジトリの中のファイル。`.git/`、`node_modules/`、`out/`、`dist/`、`vendor/`、`tools/`、`coverage/`、`test-results/`、`playwright-report/`、`tests/fixtures/generated/` の中のファイルと、存在しないファイル（消したファイル）には、何もしない。
+- 検査：すべてのファイルに Prettier（`--check`）。TypeScript・JavaScript のファイルには、さらに ESLint（警告も0件）。TypeScript のファイルには、さらに型検査（そのファイルを含む `tsconfig.node.json` と `tsconfig.web.json` の、`tsc --noEmit`。`src/shared` のように、両方に含まれるときは両方）。並べて動かし、1つが失敗しても、残りも動かす。
+- 結果：すべて通れば、何も出さず、終了コード0。問題があれば、検査ごとに、標準エラーへ書いて、終了コード2（Claude Code は、標準エラーを Claude に返す）。フックそのものが動かないとき（標準入力が読めない、`node_modules` がない、など）は、終了コード1（利用者にだけ見える。編集は止めない）。
+- 型検査は、プロジェクト全体を見る。型を変えて、呼ぶ側が壊れたときに、その場で気づけるよう、ほかのファイルの診断も示す。ただし、Claude の文脈を埋めないよう、編集したファイルの診断を先に、20件まで、ほかのファイルの診断は、5件までにする（残りは件数）。
+- Prettier の違反は、自動で直さない（Claude が読んだあとで、ファイルが書き換わるのを避ける）。直し方を示す。
+- 検査の内容は、コミットの前の `pnpm typecheck`・`pnpm lint` と同じ。フックは、その前倒しで、置き換えではない（コミットの前と CI では、全体を検査する）。
+
 ### 9.2 CIの実行環境
 
 - Linux で実行できる層（UT、PT、MT、lint、型検査）は Linux の実行環境（`ubuntu-24.04`）で動かす。

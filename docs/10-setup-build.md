@@ -72,6 +72,7 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
 | foliate-js のパッチを `vendor/foliate-js` に当てる | `pnpm patches:apply`（`pnpm dev`・`pnpm dev:web`・`pnpm build` の前に、自動で動く。詳細設計§3.3） |
 | 型検査・lint | `pnpm typecheck`、`pnpm lint`（ESLint と Prettier の検査。警告も0件）、整形は `pnpm format` |
+| 1つのファイルの検査（Claude Code のフックと同じ） | `pnpm check:file <パス>`（Prettier、ESLint、型検査。テスト計画書§9.1） |
 | 開発用スクリプトと、合成EPUBを作る部品の試験 | `pnpm test:scripts`（`node --test "scripts/*.test.ts" "tests/fixtures/build/*.test.ts"`） |
 | 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
 | UI・画像比較・エンジン契約 | `pnpm test:ui`、`pnpm test:vrt`、`pnpm test:engine` |
@@ -93,6 +94,35 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 ### 3.2 Linuxで実Electronの試験を動かすとき
 
 E2Eは本来macOSで動かす（テスト計画書§9）。Linuxの開発用コンテナで確かめるときは、画面を持たないので `xvfb-run -a pnpm test:e2e` で動かす。試験は、Linuxのときだけ Chromium のサンドボックスを切る引数（`--no-sandbox`）を付ける。macOSでは付けない。
+
+### 3.3 Claude Code の設定（`.claude/`）
+
+`.claude/settings.json` は、リポジトリに入れる、Claude Code の共通の設定（M0-09）。個人の上書きは `.claude/settings.local.json` に書く（Git に入れない。`.gitignore` に書いてある）。許可（`permissions.allow`）は、共通の設定には入れない。個人の設定に書く。
+
+共通の設定にあるのは、次のフックと、権限ルールだけ。試験 `scripts/claude-settings.test.ts` が、設定とこの節が食い違わないことを確かめる。**権限ルールを足すときは、ここに、根拠（CLAUDE.md の規則の番号）を書く。** 書かないと、試験が落ちる。根拠のないルールは、足さない。
+
+**フック（`hooks.PostToolUse`）**
+
+- `node "$CLAUDE_PROJECT_DIR/scripts/check-edited-file.ts"`：`Edit` か `Write` のあとに動かす（時間切れは120秒）。編集したファイルを Prettier・ESLint・型検査にかけて、問題を Claude に返す。動きは、テスト計画書§9.1。根拠：実装計画 M0-09 の完了条件（ファイルを編集するたびに、型検査と lint が走る）。
+
+**禁止（`permissions.deny`）**
+
+- `Edit(/vendor/foliate-js/**)`：`vendor/foliate-js/` の中の編集（`Write` も止まる）。根拠：CLAUDE.md の規則5。変更は `patches/foliate-js/` に置く。
+- `Bash(*--update-snapshots*)`：`--update-snapshots` を含む命令。根拠：CLAUDE.md の規則2。基準画像は、CI の専用ジョブで作る。
+- `Bash(git tag -d *)`、`Bash(git tag --delete *)`：タグの削除。根拠：CLAUDE.md の規則14。付けたタグは動かさない（リリース管理§3）。
+- `Bash(git tag -f *)`、`Bash(git tag --force *)`：タグの上書き。根拠：CLAUDE.md の規則14。付けたタグは動かさない。
+
+**確認（`permissions.ask`）**
+
+- `Bash(gh release *)`：GitHub Release の操作。根拠：CLAUDE.md の規則14。公開は、利用者が頼んだときだけ。
+- `Bash(gh pr merge *)`：プルリクエストのマージ。根拠：CLAUDE.md の作業の流れ5。CI がすべて合格してから、利用者がマージする。
+- `Bash(git push *--delete*)`：リモートの、ブランチやタグの削除。根拠：CLAUDE.md の規則14。タグは動かさない。ブランチの掃除は、確認してから。
+
+**補足**
+
+- 権限ルールは、Claude が普段出す形の命令を止める、手すりであって、守りの境界ではない（別の書き方の命令は通る）。守りの本体は、CLAUDE.md の規則と、CI と、`main` ブランチの保護（リリース管理§9）。
+- フックを手で試すには、`pnpm check:file <パス>`。標準入力を使う本物の呼び出しは、`echo '{"tool_input":{"file_path":"<絶対パス>"}}' | node scripts/check-edited-file.ts`。
+- フックが動かないときは、終了コード1と、理由が、Claude Code の画面に出る。よくある理由：`node` が見つからない（Claude Code を起動したシェルの `PATH` に、`.node-version` の Node.js がない）、`pnpm install` をしていない（`node_modules` がない）。
 
 ## 4. ビルドとパッケージ
 

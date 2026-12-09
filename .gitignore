@@ -21,3 +21,6 @@ tools/
 *.log
 .env
 .env.*
+
+# Claude Code の個人用の設定（共通の設定は、.claude/settings.json）
+.claude/settings.local.json

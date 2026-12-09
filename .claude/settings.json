@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Edit(/vendor/foliate-js/**)",
+      "Bash(*--update-snapshots*)",
+      "Bash(git tag -d *)",
+      "Bash(git tag --delete *)",
+      "Bash(git tag -f *)",
+      "Bash(git tag --force *)"
+    ],
+    "ask": ["Bash(gh release *)", "Bash(gh pr merge *)", "Bash(git push *--delete*)"]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/scripts/check-edited-file.ts\"",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
