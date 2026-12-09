@@ -146,7 +146,8 @@ pnpm test:package   # 署名とヒューズを検査
 
 | 項目 | 内容 |
 |---|---|
-| Linuxのジョブ | Node.jsの版をそろえる → `pnpm install` → `pnpm fixtures`（Javaも用意）→ `typecheck`・`lint`・`test:unit`・`test:main`・`check:trace` |
+| 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す（`main` の実行は取り消さない） |
+| Linuxのジョブ | Node.jsとpnpmの版をそろえる → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main`。M0-07 で `pnpm fixtures`（Javaも用意）、M0-08 で `check:trace` を足す（まだ無いスクリプトは呼ばない。W-05） |
 | macOSのジョブ | 上に加えて `playwright install chromium` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e` → `package` → `test:package` |
 | 基準画像の更新 | 手動起動のワークフローで `test:vrt -- --update-snapshots` を実行し、生成物をプルリクエストにする（テスト計画書§5.2） |
 | 成果物 | 試験の結果、差分画像、性能の記録。HTMLのレポートは成果物としてだけ保存し、リポジトリにはコミットしない |
@@ -154,6 +155,22 @@ pnpm test:package   # 署名とヒューズを検査
 | サブモジュール | チェックアウトで `submodules: recursive` |
 
 macOSのジョブをどこで実行するか（GitHubの実行環境か、自分のMacを登録した実行環境か）は、テスト計画書のT1で決める。
+
+### 5.1 ワークフローの約束
+
+ワークフロー（`.github/workflows/*.yml`）は、次を守る。検査は `scripts/workflow-rules.ts`、試験は `scripts/workflow-rules.test.ts`（違反する見本と守る見本、実際のワークフローへの適用）。`pnpm test:scripts` で動く。
+
+| ID | 約束 | 理由 |
+|---|---|---|
+| W-01 | `runs-on` に、版つきの名前を書く（`ubuntu-24.04` など）。`-latest` を使わない | 実行環境が知らないうちに変わると、結果と基準画像（テスト計画書§5.2）が変わる |
+| W-02 | `uses` は、完全な40桁のコミットSHAで固定し、同じ行のコメントに版（`# v7.0.1`）を書く。ローカルのアクション（`./`）は除く | タグの付け替えで、知らないコードが動くのを防ぐ。§6.1 の「完全に固定する」と同じ方針 |
+| W-03 | 最上位の `permissions` を書き、`contents: read` だけにする。書き込みが要るジョブは、そのジョブの `permissions` に必要なものだけを書く | 権限を最小にする |
+| W-04 | `pull_request_target` を使わない | フォークからのPRのコードが、書き込み権限つきで動くのを防ぐ |
+| W-05 | `pnpm <名前>` で呼ぶスクリプトは、`package.json` の `scripts` にある。例外は `pnpm install` と `pnpm exec` | まだ無いスクリプトを呼ぶと、CIが常に落ちる。スクリプトができたタスクで足す |
+| W-06 | すべてのジョブに `timeout-minutes` を書く | 止まったジョブが長時間居座るのを防ぐ |
+| W-07 | Node.js の版は `.node-version`（`node-version-file`）、pnpm の版は `packageManager` から読む。ワークフローに版を直書きしない（`node-version`、`pnpm/action-setup` の `version` を使わない） | 版の置き場所を §6.1 の1か所にする |
+
+アクションを新しい版へ上げるときは、依存と同じく（§6.2）、1回に1つ、専用のプルリクエストで行う。
 
 ## 6. 版の管理
 
@@ -166,7 +183,8 @@ macOSのジョブをどこで実行するか（GitHubの実行環境か、自分
 | 依存（Electron、Playwright、electron-vite、electron-builder など） | `package.json` で範囲指定なし（`^` や `~` を付けない）＋ `pnpm-lock.yaml` |
 | foliate-js | サブモジュールのコミット |
 | EPUBCheck | 取得スクリプトの中の版とSHA-256 |
-| CIの実行環境 | ワークフローの `runs-on` に版つきの名前を書く（`latest` を使わない） |
+| CIの実行環境 | ワークフローの `runs-on` に版つきの名前を書く（`latest` を使わない。W-01） |
+| GitHub Actions のアクション | コミットの完全なSHAで固定し、版をコメントに書く（W-02） |
 
 ### 6.2 依存を上げる手順
 

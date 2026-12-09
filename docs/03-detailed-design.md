@@ -35,6 +35,8 @@ epub-reader/
 ├─ eslint.config.js             依存の向きの規則を含む（§3）
 ├─ playwright.config.ts         UI試験・画像比較・エンジン契約・E2Eのプロジェクト定義
 ├─ vitest.config.ts             単体・main単体
+├─ .github/
+│  └─ workflows/                CI（ci.yml）と基準画像の更新（update-snapshots.yml）。約束は環境構築・ビルド手順書§5.1
 ├─ vendor/
 │  └─ foliate-js/               Gitサブモジュール（直接編集しない）
 ├─ patches/
