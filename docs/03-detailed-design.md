@@ -180,6 +180,8 @@ D-01〜D-06 は、自前のESLint規則 `epub-reader/layer-imports`（import の
 
 場所：`src/shared/types/`。日時はすべて ISO 8601 の文字列（タイムゾーン付き）。
 
+ファイルは、`ids.ts`（§4.1）、`book.ts`（§4.2）、`user-data.ts`（§4.3）、`settings.ts`（§4.4）、`errors.ts`（§5.1 の `AppError` など）、`import.ts`（§5.3 と §9.1 の、取り込みと保存先の型）。main と renderer の両方が使う型は、すべてここに置く。`Result` と、それを作る `ok`・`err` は `src/shared/result.ts`（§5.1）。
+
 ### 4.1 識別子
 
 ```ts
@@ -198,11 +200,15 @@ type Cfi = string & { readonly __brand: 'Cfi' };
 
 type IsoDateTime = string & { readonly __brand: 'IsoDateTime' };
 
-declare function parseBookId(value: string): Result<BookId, ValidationError>;
-declare function parseCfi(value: string): Result<Cfi, ValidationError>;
+declare function parseBookId(value: unknown): Result<BookId, ValidationError>;
+declare function parseCfi(value: unknown): Result<Cfi, ValidationError>;
 ```
 
 `BookId` の検証は正規表現 `^[0-9a-f]{64}$`（`BOOK_ID_PATTERN`。§13）。mainは、パスを組み立てる前に必ずこの検証を通す。
+
+`Cfi` の検証（`parseCfi`）は、構文の入り口だけを見る。次の4つをすべて満たすときに通す：①文字列である。②長さが `CFI_MAX_LENGTH`（§13。UTF-16 の単位）以下。③`epubcfi(/` で始まり、`)` で終わる。④制御文字（Unicode の一般カテゴリ Cc）を含まない。CFI の段の数、角括弧の対応、章が存在するかは調べない。位置が解けるかは、エンジンが決める（§5.4）。
+
+どちらの関数も、信頼できない入力を受けるので、引数は `unknown` とする。文字列でない値（数値、`null`、配列、`toString` を持つオブジェクト）は、文字列に直さずに、不正とする。通った値は、そのまま（正規化も、切り詰めもせずに）返す。失敗は `ValidationError`（§5.1）で、`detail` には、何が不正かの種類だけを書き、入力の値は入れない（長い入力や、書名・本文の一部を、ログに残さないため）。
 
 ### 4.2 書籍
 
@@ -305,6 +311,10 @@ interface Settings {
 ```ts
 type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
+/** Result を作る。場所：`src/shared/result.ts`。値のない成功は `ok(undefined)`（`Result<void, E>`） */
+declare function ok<T>(value: T): Result<T, never>;
+declare function err<E>(error: E): Result<never, E>;
+
 /** 利用者に見せる失敗の種類。表示文言は UI設計書 §「メッセージ一覧」 */
 type AppErrorCode =
   | 'VALIDATION'            // 入力値が不正
@@ -323,6 +333,12 @@ interface AppError {
   code: AppErrorCode;
   detail?: string;          // ログ用。画面には出さない
   rejectReason?: ImportRejectReason;
+}
+
+/** 入力値の検証の失敗（§4.1）。AppError の1つなので、そのまま AppError として返せる */
+interface ValidationError extends AppError {
+  code: 'VALIDATION';
+  detail: string;           // 何が不正か（ログ用）。入力の値は入れない
 }
 ```
 
@@ -361,9 +377,9 @@ interface StoragePort {
 
 ```ts
 /** ファイル選択の結果。中身のパスは renderer では扱わず、main が持つ不透明な識別子で受け渡す */
-type ImportSource = { kind: 'token'; token: string };
-type OpenSource = { kind: 'token'; token: string };
-type SaveTarget = { kind: 'token'; token: string };
+interface ImportSource { kind: 'token'; token: string }
+interface OpenSource { kind: 'token'; token: string }
+interface SaveTarget { kind: 'token'; token: string }
 
 interface FilePort {
   pickEpubs(): Promise<Result<ImportSource[], AppError>>;              // 取消は CANCELLED
@@ -1083,7 +1099,7 @@ interface ExportService {
 | `IMPORT_MAX_FILE_BYTES` | 200 MB【Q7】 | 取り込める最大のファイルサイズ |
 | `ZIP_MAX_ENTRIES` | 10,000【Q7】 | EPUB・バックアップZIPの最大エントリ数 |
 | `ZIP_MAX_ENTRY_BYTES` | 200 MB【Q7】 | 1エントリの最大展開サイズ |
-| `ZIP_MAX_TOTAL_BYTES` | 書籍は 1 GB、バックアップは 50 GB【Q7】 | 合計の最大展開サイズ |
+| `ZIP_MAX_TOTAL_BYTES_BOOK`・`ZIP_MAX_TOTAL_BYTES_BACKUP` | 1 GB【Q7】・50 GB【Q7】 | 合計の最大展開サイズ（書籍・バックアップ） |
 | `POSITION_DEBOUNCE_MS` | 1,000 | 位置の保存をまとめる待ち時間 |
 | `POSITION_MAX_INTERVAL_MS` | 5,000 | 連続移動中の最大保存間隔（Q9） |
 | `FLUSH_TIMEOUT_MS` | 3,000 | 終了時の保存待ちの上限 |
@@ -1091,6 +1107,7 @@ interface ExportService {
 | `SEARCH_CONTEXT_CHARS` | 30 | 検索結果の前後の文脈の文字数 |
 | `TOKEN_TTL_MS` | 60,000 | ファイル選択の識別子の有効期間 |
 | `EXTERNAL_URL_MAX_LENGTH` | 2,048 | 外部に渡すURLの最大長 |
+| `CFI_MAX_LENGTH` | 4,096 | CFI の最大の長さ（UTF-16 の単位。§4.1）。保存ファイルと IPC に、巨大な文字列を入れさせない。foliate-js が作る CFI は、数十〜数百文字の見込み【推測】 |
 | `EXPORT_TITLE_MAX_CHARS` | 80 | 書き出しファイル名の書名部分の最大文字数 |
 | `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
 | `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
@@ -1103,6 +1120,8 @@ interface ExportService {
 | `DEV_SERVER_URL_ENV` | `'ELECTRON_RENDERER_URL'` | 開発サーバーのURLを指す環境変数の名前（`electron-vite dev` が設定する。§7.1）。値は仮ではなく、確定 |
 | `BOOK_ID_PATTERN` | `/^[0-9a-f]{64}$/` | BookId の規則（§4.1）。`parseBookId`（M2-01）と、プロトコルの経路の判定（§7.3）が、同じものを使う。値は仮ではなく、確定 |
 | `COVER_EXTENSIONS` | `['jpg', 'jpeg', 'png', 'gif', 'webp']` | 表紙の保存名の拡張子。この順に探す（§7.3）。取り込み（M2-08）が保存名を決めるときも、これを使う。値は仮ではなく、確定 |
+
+表の MB・GB は、2進の単位（1 MB＝1,048,576 バイト、1 GB＝1,073,741,824 バイト）。名前の末尾で単位が分かる：`_MS` はミリ秒、`_BYTES` はバイト、`_CHARS` は文字数、`_LENGTH` は UTF-16 の単位の長さ。範囲を持つ定数（`FONT_SCALE_RANGE`・`LINE_HEIGHT_RANGE`・`MARGIN_RANGE`）は、`{ min, max, step }` の形で持つ。`LINE_HEIGHT_RANGE` の刻み 0.1 は、2進の小数で正確に表せないので、値が刻みに合うかの判定には、誤差を許す（設定の検証。M2-05）。
 
 ## 14. エッジケース
 
