@@ -19,14 +19,16 @@
 | Xcode Command Line Tools | 最新 | `git`、`codesign` |
 | Git | Command Line Tools に含まれるもの | サブモジュールを含む取得 |
 | Node.js | 26 LTS（26.14.0、`.node-version` で固定） | 開発ツールの実行。アプリ本体はElectron同梱のNode.jsで動く |
-| バージョン管理ツール | mise、fnm、nodenv のどれか（`.node-version` を読めるもの） | Node.jsの版をそろえる |
+| バージョン管理ツール | mise、fnm、nodenv のどれか（`.node-version` を読めるもの）。mise は、既定では `.node-version` を読まないので、§2 の手順2のとおり、有効にする | Node.jsの版をそろえる |
 | pnpm | 12系（12.28.0、`package.json` の `packageManager` で固定） | パッケージ管理 |
 | Java | 21（Temurin など） | EPUBCheck の実行 |
 | unzip | macOS と Ubuntu に入っているもの | EPUBCheck の配布物の展開 |
 
-pnpmの導入方法は、Node.js 26にCorepackが同梱されているかで変わる【要確認：Node.js 25以降でCorepackの同梱をやめる方針が出ている】。同梱されていれば `corepack enable` を使い、なければ `npm install -g pnpm@<固定した版>` で入れる。
+pnpmは、`npm install -g pnpm@<固定した版>` で入れる。Node.js 25以降は、Corepackが同梱されない（Node.js 公式の資料に「Corepack will no longer be distributed starting with Node.js v25」とある。2026-12-10 に確認した）ので、`corepack enable` は使えない。Corepackを使いたいときは、先に `npm install -g corepack` で入れる（このリポジトリの手順では使わない）。
 
 ## 2. 初回のセットアップ
+
+手順の要約は、`README.md` の「環境構築」と「起動」にもある。細部と、うまくいかないときの対処は、本書が正。版とコマンド名の食い違いは、`scripts/readme.test.ts` が見つける（README が挙げる `pnpm` のコマンドが `package.json` にあること、Node.js と pnpm の版が `.node-version` と `packageManager` に一致すること）。
 
 ```bash
 # 1. サブモジュール（foliate-js）を含めて取得
@@ -34,6 +36,8 @@ git clone --recurse-submodules <リポジトリのURL> epub-reader
 cd epub-reader
 
 # 2. Node.js の版をそろえる（例：mise）
+#    mise は、既定では .node-version を読まない。初回だけ、node について読むように設定する
+mise settings add idiomatic_version_file_enable_tools node
 mise install
 
 # 3. 依存を入れる

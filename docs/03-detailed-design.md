@@ -23,7 +23,7 @@
 epub-reader/
 ├─ CLAUDE.md
 ├─ AGENTS.md                    Codex 向けの入口。CLAUDE.md への案内と、禁止事項だけ（Codex連携ハーネス設計書§5）
-├─ README.md
+├─ README.md                    入口。環境構築、起動、本を読むまでの流れ。手順と package.json・.node-version の食い違いは scripts/readme.test.ts が見つける（環境構築・ビルド手順書§2）
 ├─ CHANGELOG.md                 変更履歴（Keep a Changelog。リリース管理設計書§4）。見出しの形は pnpm check:version が検査する
 ├─ package.json                 packageManager で pnpm を固定
 ├─ pnpm-workspace.yaml          allowBuilds（ビルドスクリプトの許可）
@@ -95,7 +95,7 @@ epub-reader/
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成。Playwright の試験は、前に global-setup.ts が書き直す）
 │  │  └─ samples/               IDPFサンプル（配布物のまま。README.md に、出典・権利・SHA-256 を記録。docs/05 §3.7）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、IDPFサンプルの記録の検査（check-samples.ts。置いた EPUB と README.md の記録の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、IDPFサンプルの記録の検査（check-samples.ts。置いた EPUB と README.md の記録の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）、README.md と package.json・.node-version の食い違いの検査（readme.test.ts）など
 └─ docs/                        設計書一式
 ```
 
