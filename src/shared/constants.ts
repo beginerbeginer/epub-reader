@@ -1,3 +1,5 @@
+import type { Settings } from './types/settings.ts';
+
 // 上限・時間などの数値はすべてここに置く（CLAUDE.md 9、詳細設計§13）。定数は、決まるタスクで足す。
 
 /** 試験用ビルドで、データフォルダを指す環境変数の名前（詳細設計§7.1）。 */
@@ -94,3 +96,17 @@ export const LINE_HEIGHT_RANGE = { min: 1.2, max: 2.4, step: 0.1 } as const;
 
 /** 余白（段階値）。 */
 export const MARGIN_RANGE = { min: 0, max: 5, step: 1 } as const;
+
+/**
+ * 設定ファイルがないときの、設定の初期値（詳細設計§4.4、§13）。
+ * 読み取り専用にする。共有している値を、どこかが書き換えて、別の場所の初期値まで変わることを防ぐ（複製して使う）。
+ */
+export const DEFAULT_SETTINGS: Readonly<Settings> = {
+  schemaVersion: SCHEMA_VERSION,
+  theme: 'system',
+  fontFamily: 'book',
+  fontScale: 1,
+  lineHeight: 1.7,
+  margin: 2,
+  horizontalFlow: 'paginated',
+};
