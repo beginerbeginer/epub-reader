@@ -565,9 +565,11 @@ interface ReaderApi {
 | ビルド時の定数 | `__READER_TEST_HOOKS__`（真偽値）。`electron.vite.config.ts` が、main の `define` で、`--mode e2e` のときだけ `true`、ほかは `false` にする。試験用の仕掛け（`src/main/test-hooks/`）は、`if (__READER_TEST_HOOKS__) { … }` の中からだけ呼ぶ。本番では `false` に置き換わり、その中身と、呼ばれなくなった仕掛けのコードが、バンドルから消える |
 | 確認用のページ | 試験用ビルドだけに入る、本を表示するページ。`src/renderer/adapters/foliate/e2e-host.html`・`e2e-host.ts`（foliate-js を import してよい場所に置く。§3.1 D-04）。`electron.vite.config.ts` が、`--mode e2e` のときだけ、renderer の入り口に足す。出力は `out-e2e/renderer/adapters/foliate/e2e-host.html`、アプリからは `app://ui/adapters/foliate/e2e-host.html?book=<bookId>`。本番のウインドウは、これまでどおり `app://ui/index.html` を開き、試験が、このページへ移る（遷移の判定は、自アプリ（`app://ui/…`）への遷移を許すので止まらない）。ページは、`fetch('app://book/<bookId>')` で本を取り、`<foliate-view>` で開く。状態は `data-testid="host-status"` の `data-state`（`loading`・`ready`・`error`。`error` のときは本文に理由）。試験が操作するための入り口は、`globalThis.e2eHost.view` だけ。アダプタ（M3-06）ができたら、実際の画面を使う試験に置き換えて、取り除く |
 | 本の置き場（仮） | 試験用ビルドだけの `dataRoot`。`src/main/test-hooks/data-root.ts` の `testDataRoot(userData)` が、`<userData>/ReaderData/sets/e2e` を返し、`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で使う。本番では、これまでどおり、`dataRoot` は例外を投げる（M2-03 ができるまで）。試験は、`tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、`books/<bookId>/book.epub` を置く（`bookId` は、本のバイト列の SHA-256 の小文字16進。基本設計§7.1）。M2-03・M2-04 が、有効世代（`active.json`）を作ったら、この仮の置き場と、補助の置き方を、有効世代のレイアウトに直す |
-| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる（`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
+| 止めた記録 | 試験用ビルドだけの、main が止めた・断ったことの記録（§7.2 の `observer`）。`src/main/test-hooks/security-log.ts` の `installSecurityLog(globalThis)` が、記録を、main の `globalThis.__readerSecurityLog`（`SECURITY_LOG_KEY`。列挙されず、書き換えられない）に置き、`observer` を返す。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で、セキュリティの設定に渡す（画面の最初の読み込みより前に作る）。記録は `events()`（古い順の写し）と `clear()` を持ち、数の上限は付けない（上限を超えた分を捨てると、「0件」を確かめる試験が、黙って少なく数えて通ってしまう）。試験は `app.evaluate` で読む：起動の補助の `reader.security.events()`・`clear()`（テスト計画書§2.1）。試験用ビルドでなく、記録が無いときは、補助が、理由つきの例外にする。**記録が数えるのは、main まで届いたものだけ**：CSP や、本文の iframe の sandbox が、main に届く前に止めた攻撃は、入らない（§7.2）。だから、記録が空でも、攻撃が止まったことの証拠にはならず、「0件」の確認は、受け口の側（届いた要求と接続の数）と目印でも行う（SP-05。`docs/spikes/SP-05.md`） |
+| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
 | 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
 | 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
+| 採らなかった案（止めた記録） | 記録を、ファイルや IPC で、main の外へ出す案。本番に残る仕掛け（IPC の経路）が増える。記録は main の配列だけに置き、試験が `app.evaluate` で読む。置き場所の名前を `READER_TEST_` で始める案も採らなかった：その接頭辞は、環境変数の名前の決まりで、本番に出てはならない名前の目印（`scripts/build-modes.test.ts`）。ここは globalThis のキー |
 
 #### 開発サーバーの扱い
 
@@ -611,6 +613,18 @@ declare function resolveDevServerOrigin(input: {
 | 遷移 | `guardWebContents` が、`will-navigate` と `will-frame-navigate` で、遷移先が自アプリでなければ、`preventDefault()` で止める。自アプリとは、`app://ui/…`（開発時は、開発サーバーのオリジンも）。サブフレームでは、これに加えて、本文の読み込みに使う `blob:app://ui/…`、`about:blank`、`about:srcdoc`。比較は、`new URL()` で解析した、スキーム・ホスト名・ポート・認証情報で行い、文字列の前方一致では比べない（`app://ui.example/`、`app://ui@example/`、`http://localhost:51730/` のような抜け道を止める）。`app:` は、WHATWG の URL では `origin` が `'null'` になるので、`origin` では比べられない。止めたら、`observer` に `navigation-blocked` を渡す。メインフレームの遷移でも、Electron は先に `will-frame-navigate` を出し、これが止められると `will-navigate` を出さずにやめる（M1-05b で、Electron 45.6.2 の実機で確かめた）。両方に同じ判定を付けるのは、どちらかの出し方が変わっても、止まるようにするため |
 | 新規窓 | `guardWebContents` が、`setWindowOpenHandler` で、常に `{ action: 'deny' }` を返す。外部リンクは renderer の明示操作から `shell:openExternal` で受ける。止めたら、`observer` に `window-open-denied` を渡す |
 | 外部リンク | `shell:openExternal`（§6）は、`parseExternalUrl` が返したURLだけを `shell.openExternal` に渡す。`parseExternalUrl` は、文字列で、長さが `EXTERNAL_URL_MAX_LENGTH`（§13）以内で、`new URL()` で解析でき、スキームが `http:` か `https:` のときだけ、解析したあとの `href` を返す。元の文字列ではなく `href` を渡すのは、`new URL()` が取り除く改行・タブや、スキームの大文字小文字の違いを、OSに持ち込まないため |
+
+#### 本文の隔離を、実Electronで確かめた結果（M1-05d）
+
+悪意のある本 F-10（テスト計画書§3.6）を、本物の経路（`app://book` → foliate-js → `blob:` の iframe）で開いて確かめた。記録は `docs/spikes/SP-05.md`。
+
+- **スクリプトは動かない**：本文の `blob:` 文書は、このCSPを引き継ぐ（SP-05 ⑦）。インラインの `<script>`、同梱のスクリプト（`blob:` の URL で読み込まれる）、イベント属性（`<body onload>`、段落の `onclick`）、`javascript:` のリンクは、すべて `script-src 'self'` に止められ、コンソールに違反の報告が出る。目印は、変数にも属性にも、1つも残らない。属性のイベントハンドラの違反は、クリックの時ではなく、文書を解析する時に報告される。
+- **フォームの送信**：foliate-js が作る iframe の `sandbox` は、`allow-same-origin allow-scripts` だけ（`allow-forms`・`allow-popups` が無い）。フォームの送信は、この sandbox が止める（コンソールに出た報告は、sandbox の文言だった。sandbox が先に働く）。CSP の `form-action 'none'` と、main の遷移の遮断（上の「遷移」）も、同じ送信を止める設計だが、本物の経路では、先に働く sandbox の陰になり、単独では確かめていない。main の遮断が、単独で止めることは、CSP も sandbox も無い窓で確かめた。
+- **外部リンク（`target="_blank"`）**：foliate-js は、本文の中のリンクのクリックを、本文の中で自分で受けて（`preventDefault()`）、外部のリンクなら、`external-link` を出す。この知らせが取り消されなければ、ホスト（画面。iframe の sandbox の外）で `window.open(href, '_blank')` を呼ぶ。この呼び出しを、上の「新規窓」の `setWindowOpenHandler` が断る（`observer` に `window-open-denied` が残る）。アダプタ（M3-06）は、`external-link` を必ず取り消し、`EngineEvent` の `external-link` に変えて、利用者の操作として `shell:openExternal` へ渡す（SEC-05）。取り消さないと、foliate-js の `window.open` と、main の遮断に頼る形になる。
+- **`<meta http-equiv="refresh">`**：読み込みのあと、章の文書を外部のURLへ入れ替えようとする。入れ替えは、CSP の `frame-src 'self' blob:` が止める。ただし、止まった文書は、エラーのページ（`chrome-error://chromewebdata/`）になり、その章は読めなくなる。攻撃は止まるが、章が壊れる。本文の無害化（基本設計§8.1 層2）が、`meta http-equiv="refresh"` を取り除くかは、M3-06 で決める（§16）。
+- **`observer` が数えるのは、main に届いたものだけ**：CSP や、iframe の sandbox が、main に届く前に止めた攻撃は、記録に入らない。本物の経路で記録に残るのは、`window.open` のように、main が最後に止めたものだけ。だから、本物の経路の「止めた」の確認は、受け口に要求も接続も届かないこと、目印が残らないこと、CSP などが出す違反の報告で行う。main の遮断が、それだけで働くことは、CSP も sandbox も無い窓（`data:` のページ）で確かめた。
+- **ブラウザプロセスが自分で出す要求は、遮断の外にある**：`webRequest` の `onBeforeRequest` は、画面・本文・遷移の要求を見る。ブラウザプロセスが自分で出す要求は、見えない。Linux の試験用ビルドは、起動すると、スペルチェックの辞書（`https://redirector.gvt1.com/edgedl/chrome/dict/en-us-10-2.bdic`）を取りにいく。`observer` の記録は空のままで、要求は、取り消されずに、ネットワークへ出た（net log で確かめた。この環境では、プロキシが拒否した）。macOS は、OS のスペルチェックを使うので、辞書を取りにいかない見込みだが、確かめていない。SEC-02 の「0件」を、`observer` の記録だけで数えないのは、このため。確かめるのは、M1-05g（#87）。
+- **本の CSS は、いまは読み込まれない**：`style-src` に止められるので、外部のフォントの宣言まで届かない（M1-05c。#85）。本の中の外部のフォント（`font.woff2`）が、本物の経路で止まることは、#85 の判断のあとで確かめる。
 
 あえてやらなかったこと。
 `installSecurity` に `webContents` の守りまで持たせる案（設計書の初版の署名）。遷移と新規窓は、セッションではなく `webContents` の設定で、`session` から `webContents` を引けない。`app.on('web-contents-created')` が要り、`app` を偽物にして試験するより、`webContents` を受ける関数に分けて、1つずつ試験するほうが、簡単で確かだった。
@@ -1061,6 +1075,8 @@ interface ExportService {
 | 本文の無害化が、差し込み口（book の `transformTarget` の `data` イベント。SP-00 ⑦で確認）で、実際に効くか（基本設計§8.1 層2） | SP-05 |
 | `style-src 'unsafe-inline'` を外せるか（§7.2） | SP-05 |
 | `style-src` に `blob:` を足すか、本の CSS を `<style>` に埋め込むか（本の CSS が `blob:` の URL で、止まる。§7.2） | M1-05f（#85。利用者の判断） |
+| ブラウザプロセス自身の外向きの要求（スペルチェックの辞書の取得など）が、macOS で0件か。通信の遮断（§7.2）は、これを見ない | M1-05g（#87。net log を使った試験） |
+| 本文の無害化（基本設計§8.1 層2）が、`<meta http-equiv="refresh">` を取り除くか（取り除かないと、CSP が入れ替えを止めても、その章が、エラーのページになる。§7.2） | M3-06 |
 | 章の読み込み中に画面の大きさの通知が重なると出る foliate-js の例外（SP-00 ⑤）を、許すか、`patches/foliate-js/` で直すか（直すなら、`View.render` が、本文のない文書では何もしない） | M3-06 |
 | 半角カナと濁点の書記素の扱い（§10.2） | 単体試験 |
 | 保護の判定のアルゴリズム値・名前空間（§9.3） | 実装前に仕様で確認 |
