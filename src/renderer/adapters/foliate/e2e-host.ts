@@ -12,11 +12,15 @@ import '../../../../vendor/foliate-js/view.js';
 // - 実際の画面（React）と、ポート（ReaderEngine）を通すこと。それは M3-06 の仕事。ここは、foliate-js を直接使う、最小の足場。
 // - 本番のビルドに入れること。入力に足すのは、試験用ビルドのときだけ（electron.vite.config.ts）。
 // - 開く前の本の検査（EPUB かどうか、大きさ）。試験が置く本は、試験データだけ。取り込みの検査は、M2-08 の仕事。
+// - 本文の先頭への移動（`init` の `showTextStart`）と、前回の位置（`lastLocation`）。F-03・F-09 は、最初の章の先頭が本文の
+//   先頭なので、渡しても表示が変わらず、試験で見分けられない（ミューテーション解析で確かめた）。必要な本が出たら足す。
+// - `File` の種類（`type`）を渡すこと。foliate-js は、ZIP かどうかを先頭のバイトで見分け、EPUB の判定に種類を使わない。
+//   名前（`book.epub`）は、名前で漫画の本（.cbz）や FictionBook（.fb2.zip）に振り分ける判定に当たらないために付ける。
 
 /** foliate-js の <foliate-view> のうち、このページが使う部分。foliate-js は、型を持たない。 */
 interface FoliateViewElement extends HTMLElement {
   open(book: File): Promise<void>;
-  init(options: { showTextStart?: boolean }): Promise<void>;
+  init(options: Record<string, never>): Promise<void>;
 }
 
 function requiredElement(id: string): HTMLElement {
@@ -37,14 +41,14 @@ async function openBook(): Promise<void> {
   if (bookId === null) throw new Error('URL に book=<bookId> がない');
   const response = await fetch(`app://book/${bookId}`);
   if (!response.ok) throw new Error(`本の取得に失敗した（${String(response.status)}）`);
-  const book = new File([await response.blob()], 'book.epub', { type: 'application/epub+zip' });
+  const book = new File([await response.blob()], 'book.epub');
 
   const view = document.createElement('foliate-view') as FoliateViewElement;
   requiredElement('book').append(view);
   // 本を開いている途中でも、試験が view を取れるように、開く前に置く
   Object.assign(globalThis, { e2eHost: { view } });
   await view.open(book);
-  await view.init({ showTextStart: true });
+  await view.init({});
 }
 
 openBook().then(
