@@ -129,29 +129,250 @@ export async function installSp02Harness(root: string): Promise<void> {
   await import(`${root}/view.js`);
   const CFI = (await import(`${root}/epubcfi.js`)) as CfiModule;
 
-  const notImplemented = (name: string): Error => new Error(`未実装：${name}（M1-02a）`);
+  /** 組みが落ち着いたと見なすために、続けて待つフレームの数。 */
+  const STABLE_FRAMES = 2;
+  /** 待つフレームの上限（60fps で約5秒）。 */
+  const MAX_FRAMES = 300;
+  /** 目印の最初の行が、画面の端でちょうど切れる場合の誤差（px）。中心で見るので、通常は効かない。 */
+  const EDGE_TOLERANCE = 1;
+
+  interface Box {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  }
+
+  let opened: Sp02View | null = null;
+  const viewOf = (): Sp02View => {
+    if (!opened) throw new Error('本が開かれていない');
+    return opened;
+  };
+
+  const nextFrame = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        resolve();
+      });
+    });
+
+  /** 文字の大きさは、`html` の `font-size` を、既定（16px）に対する割合で、本の指定より強く当てる。 */
+  const fontCss = (percent: number): string =>
+    `html { font-size: ${String(percent)}% !important; }`;
+
+  const sizeStyle = (layout: Sp02Layout): string =>
+    `width:${String(layout.width)}px;height:${String(layout.height)}px`;
+
+  const windowOf = (doc: Document): Window => {
+    if (!doc.defaultView) throw new Error('文書が、window から外れている');
+    return doc.defaultView;
+  };
+
+  const toBox = (rect: DOMRect): Box => ({
+    left: rect.left,
+    right: rect.right,
+    top: rect.top,
+    bottom: rect.bottom,
+  });
+
+  /** 本文の iframe の位置を足した、画面の座標での矩形。 */
+  const hostBox = (doc: Document, rect: DOMRect): Box => {
+    const frame = windowOf(doc).frameElement;
+    if (!frame) throw new Error('本文の iframe がない');
+    const origin = frame.getBoundingClientRect();
+    return {
+      left: origin.left + rect.left,
+      right: origin.left + rect.right,
+      top: origin.top + rect.top,
+      bottom: origin.top + rect.bottom,
+    };
+  };
+
+  /** 矩形の中心が、画面の矩形の中にある。 */
+  const centerInside = (box: Box, port: Box): boolean => {
+    const x = (box.left + box.right) / 2;
+    const y = (box.top + box.bottom) / 2;
+    return (
+      x >= port.left - EDGE_TOLERANCE &&
+      x <= port.right + EDGE_TOLERANCE &&
+      y >= port.top - EDGE_TOLERANCE &&
+      y <= port.bottom + EDGE_TOLERANCE
+    );
+  };
+
+  const overlapsPort = (box: Box, port: Box): boolean =>
+    box.right > port.left + EDGE_TOLERANCE &&
+    box.left < port.right - EDGE_TOLERANCE &&
+    box.bottom > port.top + EDGE_TOLERANCE &&
+    box.top < port.bottom - EDGE_TOLERANCE;
+
+  const elementOf = (doc: Document, marker: Sp02Marker): Element => {
+    const element =
+      'id' in marker ? doc.getElementById(marker.id) : doc.querySelectorAll('p')[marker.ordinal];
+    if (!element) throw new Error(`目印の段落がない：${JSON.stringify(marker)}`);
+    return element;
+  };
+
+  /** 段落の最初の文字（空白でない最初の文字）の範囲。 */
+  const firstCharRange = (element: Element): Range | null => {
+    const doc = element.ownerDocument;
+    const walker = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node as Text;
+      const at = text.data.search(/\S/);
+      if (at < 0) continue;
+      const range = doc.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range;
+    }
+    return null;
+  };
+
+  const stateOf = (view: Sp02View, doc: Document, element: Element): MarkerState => {
+    const port = toBox(view.getBoundingClientRect());
+    const first = firstCharRange(element);
+    const firstRect = first
+      ? [...first.getClientRects()].find((rect) => rect.width > 0 || rect.height > 0)
+      : undefined;
+    const lines = doc.createRange();
+    lines.selectNodeContents(element);
+    return {
+      displayed: true,
+      startOnScreen: firstRect !== undefined && centerInside(hostBox(doc, firstRect), port),
+      overlapsScreen: [...lines.getClientRects()].some((rect) =>
+        overlapsPort(hostBox(doc, rect), port),
+      ),
+    };
+  };
+
+  /** 表示中の、`index` 番目の章。表示されていなければ null。 */
+  const contentAt = (view: Sp02View, index: number): { index: number; doc: Document } | null =>
+    view.renderer.getContents().find((content) => content.index === index) ?? null;
+
+  /** 組みの状態の記録。落ち着いていない（読み込み中・仮の位置）ときは、空の文字列。 */
+  const snapshot = (view: Sp02View): string => {
+    const location = view.lastLocation;
+    if (!location || !Number.isFinite(location.fraction)) return '';
+    const [content] = view.renderer.getContents();
+    if (!content) return '';
+    if (content.doc.fonts.status === 'loading') return '';
+    if ([...content.doc.images].some((image) => !image.complete)) return '';
+    const { start, size, viewSize } = view.renderer;
+    return [location.cfi, content.index, start, size, viewSize].join('|');
+  };
+
   const harness: Sp02Harness = {
     CFI,
-    get view(): Sp02View {
-      throw notImplemented('view');
+    get view() {
+      return viewOf();
     },
-    open: () => Promise.reject(notImplemented('open')),
-    settle: () => Promise.reject(notImplemented('settle')),
-    applyLayout: () => Promise.reject(notImplemented('applyLayout')),
+    async open(url, { layout, flow, lastLocation }) {
+      if (opened) {
+        opened.close();
+        opened.remove();
+        opened = null;
+      }
+      const view = document.createElement('foliate-view') as Sp02View;
+      // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
+      view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
+      document.body.append(view);
+      opened = view;
+      await view.open(url);
+      // 表示方式と文字の大きさは、章を読み込む前に当てる（読み込みの途中で変えると、組みが崩れる。SP-01）
+      view.renderer.setAttribute('flow', flow);
+      view.renderer.setStyles(fontCss(layout.fontPercent));
+      await view.init(lastLocation === undefined ? { showTextStart: true } : { lastLocation });
+      await harness.settle();
+    },
+    async settle() {
+      const view = viewOf();
+      let last = '';
+      let same = 0;
+      for (let frame = 0; frame < MAX_FRAMES; frame += 1) {
+        await nextFrame();
+        const now = snapshot(view);
+        if (now !== '' && now === last) {
+          same += 1;
+          if (same >= STABLE_FRAMES) return;
+        } else {
+          same = 0;
+        }
+        last = now;
+      }
+      throw new Error('組みが落ち着かない');
+    },
+    async applyLayout(layout) {
+      const view = viewOf();
+      view.style.width = `${String(layout.width)}px`;
+      view.style.height = `${String(layout.height)}px`;
+      view.renderer.setStyles(fontCss(layout.fontPercent));
+      await harness.settle();
+    },
     appliedLayout() {
-      throw notImplemented('appliedLayout');
+      const view = viewOf();
+      const [content] = view.renderer.getContents();
+      if (!content) throw new Error('本文が表示されていない');
+      const rect = view.getBoundingClientRect();
+      return {
+        viewWidth: rect.width,
+        viewHeight: rect.height,
+        bodyFontPx: Number.parseFloat(
+          windowOf(content.doc).getComputedStyle(content.doc.body).fontSize,
+        ),
+        flow: view.renderer.scrolled ? 'scrolled' : 'paginated',
+      };
     },
-    goToMarker: () => Promise.reject(notImplemented('goToMarker')),
-    savedPositions() {
-      throw notImplemented('savedPositions');
+    async goToMarker(marker) {
+      const view = viewOf();
+      if ('id' in marker) {
+        const section = view.book.sections[marker.section];
+        if (!section) throw new Error(`章 ${String(marker.section)} がない`);
+        // 目次や本文内のリンクと同じ、`href#id` で移動する
+        const resolved = await view.goTo(`${section.id}#${marker.id}`);
+        if (!resolved) throw new Error(`${section.id}#${marker.id} へ移動できなかった`);
+      } else {
+        await view.renderer.goTo({
+          index: marker.section,
+          anchor: (doc) => elementOf(doc, marker),
+        });
+      }
+      await harness.settle();
     },
-    markerState() {
-      throw notImplemented('markerState');
+    savedPositions(marker) {
+      const view = viewOf();
+      const content = contentAt(view, marker.section);
+      if (!content) throw new Error(`章 ${String(marker.section)} が表示されていない`);
+      const range = content.doc.createRange();
+      range.setStart(elementOf(content.doc, marker), 0);
+      range.collapse(true);
+      const location = view.lastLocation;
+      if (!location) throw new Error('relocate が届いていない');
+      return {
+        target: view.getCFI(content.index, range),
+        visibleStart: CFI.collapse(location.cfi),
+      };
+    },
+    markerState(marker) {
+      const view = viewOf();
+      const content = contentAt(view, marker.section);
+      if (!content) return { displayed: false, startOnScreen: false, overlapsScreen: false };
+      return stateOf(view, content.doc, elementOf(content.doc, marker));
     },
     paragraphStates() {
-      throw notImplemented('paragraphStates');
+      const view = viewOf();
+      const [content] = view.renderer.getContents();
+      if (!content) throw new Error('本文が表示されていない');
+      return [...content.doc.querySelectorAll('p')].map((element, ordinal) => ({
+        ordinal,
+        id: element.id,
+        ...stateOf(view, content.doc, element),
+      }));
     },
-    next: () => Promise.reject(notImplemented('next')),
+    async next() {
+      await viewOf().next();
+      await harness.settle();
+    },
   };
   window.sp02 = harness;
 }
