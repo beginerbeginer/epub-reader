@@ -83,7 +83,10 @@ describe('F-06：EPUBの組み立て', () => {
 
 describe('F-06：期待値のJSONと、生成したXHTMLの突き合わせ', () => {
   test('章ごとに、段落の id・本文テキスト、見出しが、一致する（節はない）', () => {
-    assertChaptersMatchXhtml(epub, expected.chapters, { withoutReadings: false });
+    assertChaptersMatchXhtml(epub, expected.chapters, {
+      withoutReadings: false,
+      language: expected.language,
+    });
     for (const chapter of expected.chapters) {
       assert.deepEqual(chapter.sections, []);
     }
@@ -103,7 +106,7 @@ describe('F-06：期待値のJSONと、生成したXHTMLの突き合わせ', () 
     for (const chapter of expected.chapters) {
       assert.equal(chapter.writingMode, 'horizontal-tb');
     }
-    assert.ok(!/writing-mode/.test(epub.text('EPUB/css/book.css')));
+    assert.ok(!epub.text('EPUB/css/book.css').includes('writing-mode'));
   });
 
   test('どの章も、スタイルシート（css/book.css）を1つだけ読み込む。色を指定しない（docs/05 §3.4）', () => {

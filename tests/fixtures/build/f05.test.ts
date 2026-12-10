@@ -95,7 +95,10 @@ describe('F-05：EPUBの組み立て', () => {
 
 describe('F-05：期待値のJSONと、生成したXHTMLの突き合わせ', () => {
   test('章ごとに、段落の id・本文テキスト、見出しが、一致する（節はない）', () => {
-    assertChaptersMatchXhtml(epub, expected.chapters, { withoutReadings: false });
+    assertChaptersMatchXhtml(epub, expected.chapters, {
+      withoutReadings: false,
+      language: expected.language,
+    });
     for (const chapter of expected.chapters) {
       assert.deepEqual(chapter.sections, []);
     }
@@ -129,7 +132,7 @@ describe('F-05：期待値のJSONと、生成したXHTMLの突き合わせ', () 
     assert.match(vertical, /^body \{\n {2}writing-mode: vertical-rl;\n/m);
     assert.ok(!/html \{[^}]*writing-mode/.test(vertical), 'html に writing-mode がある');
     const horizontal = epub.text('EPUB/css/horizontal.css');
-    assert.ok(!/writing-mode/.test(horizontal), horizontal);
+    assert.ok(!horizontal.includes('writing-mode'), horizontal);
   });
 
   test('スタイルシートは、色を指定しない（読む人のテーマに任せる。docs/05 §3.4）', () => {
@@ -143,7 +146,7 @@ describe('F-05：期待値のJSONと、生成したXHTMLの突き合わせ', () 
   test('期待値の組み方向が、章のスタイルシート（縦書き用か、横書き用か）と一致する', () => {
     for (const [index, chapter] of expected.chapters.entries()) {
       const css = epub.text(posix.normalize(posix.join('EPUB/text', stylesheetHrefOf(index))));
-      const actual = /writing-mode: vertical-rl;/.test(css) ? 'vertical-rl' : 'horizontal-tb';
+      const actual = css.includes('writing-mode: vertical-rl;') ? 'vertical-rl' : 'horizontal-tb';
       assert.equal(actual, chapter.writingMode, chapter.href);
     }
   });

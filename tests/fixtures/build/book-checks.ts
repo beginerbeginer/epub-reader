@@ -77,13 +77,19 @@ export function assertManifestMatchesZip(epub: OpenedEpub): void {
   assert.equal(withNav.length, 1, 'nav の項目が、ちょうど1つでない');
 }
 
-export interface ChapterCheckOptions {
-  /** true なら、段落の本文テキストから、ルビの読み（rt・rp）を除いて比べる。 */
+export interface ReadingOptions {
+  /** true なら、本文テキストから、ルビの読み（rt・rp）を除いて比べる。 */
   readonly withoutReadings: boolean;
 }
 
+export interface ChapterCheckOptions extends ReadingOptions {
+  /** どの章の XHTML も、`lang`・`xml:lang` に書いているはずの言語（本の言語）。 */
+  readonly language: string;
+}
+
 /**
- * 章ごとに、段落の id と本文テキスト、見出し（h1）と節の見出し（h2）が、期待値と一致する。
+ * 章ごとに、XHTML の言語（lang・xml:lang）と題（title）、段落の id と本文テキスト、見出し（h1）と節の見出し（h2）が、
+ * 期待値と一致する。
  * 本文の段落は、すべて id を持ち（id のない段落がない）、id は p-<章>-<段落> で、1から連番。
  */
 export function assertChaptersMatchXhtml(
@@ -93,6 +99,19 @@ export function assertChaptersMatchXhtml(
 ): void {
   for (const chapter of chapters) {
     const xml = epub.text(chapterPath(chapter));
+
+    const root = readElements(xml, 'html');
+    assert.equal(root.length, 1, `${chapter.href} の html が1つでない`);
+    assert.equal(at(root, 0).attributes.lang, options.language, `${chapter.href} の lang`);
+    assert.equal(
+      at(root, 0).attributes['xml:lang'],
+      options.language,
+      `${chapter.href} の xml:lang`,
+    );
+    const titles = readElements(xml, 'title');
+    assert.equal(titles.length, 1, `${chapter.href} の title が1つでない`);
+    assert.equal(at(titles, 0).text, chapter.title, `${chapter.href} の title`);
+
     const paragraphs = readElements(xml, 'p');
     assert.ok(
       paragraphs.every((paragraph) => paragraph.attributes.id !== undefined),
@@ -197,7 +216,7 @@ export function countWord(
   epub: OpenedEpub,
   paths: readonly string[],
   word: string,
-  options: ChapterCheckOptions,
+  options: ReadingOptions,
 ): number {
   let count = 0;
   for (const path of paths) {

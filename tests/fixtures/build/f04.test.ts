@@ -113,7 +113,10 @@ describe('F-04：EPUBの組み立て', () => {
 
 describe('F-04：期待値のJSONと、生成したXHTMLの突き合わせ', () => {
   test('章ごとに、段落の id・本文テキスト（読みを除く）、見出し、節が、一致する', () => {
-    assertChaptersMatchXhtml(epub, expected.chapters, { withoutReadings: true });
+    assertChaptersMatchXhtml(epub, expected.chapters, {
+      withoutReadings: true,
+      language: expected.language,
+    });
   });
 
   test('読み（rt・rp）を含む DOM の本文テキストは、期待値より、ルビの読みと括弧の分だけ長い', () => {

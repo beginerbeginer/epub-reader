@@ -9,9 +9,11 @@ import {
   FILLER_SENTENCES,
   fillerSentences,
   findOccurrences,
+  navResource,
   paragraphId,
   paragraphLabel,
   pick,
+  standardParagraph,
 } from './book-parts.ts';
 
 // tests/fixtures/build/book-parts.ts（合成EPUBの本の間で共通の部品。docs/05 §3.2）の試験。
@@ -69,7 +71,7 @@ describe('fillerSentences（段落を埋める4つの文）', () => {
       for (let paragraph = 1; paragraph <= 30; paragraph++) {
         const text = fillerSentences(chapter, paragraph);
         const sentences = text.split('。').slice(0, -1);
-        assert.equal(sentences.length, 4, `${paragraphId(chapter, paragraph)}`);
+        assert.equal(sentences.length, 4, paragraphId(chapter, paragraph));
         assert.equal(
           new Set(sentences).size,
           4,
@@ -94,6 +96,13 @@ describe('fillerSentences（段落を埋める4つの文）', () => {
         '',
       ),
     );
+  });
+});
+
+describe('standardParagraph（ふつうの段落の中身）', () => {
+  test('冒頭の文のあとに、4つの文が続く（1つの文字列）', () => {
+    assert.deepEqual(standardParagraph(1, 2), [`第1章・第2段落。${fillerSentences(1, 2)}`]);
+    assert.deepEqual(standardParagraph(3, 24), [`第3章・第24段落。${fillerSentences(3, 24)}`]);
   });
 });
 
@@ -165,6 +174,22 @@ describe('buildChapterBody（章の文書の本文）', () => {
       '<h1 id="ch-2">題</h1>\n<p id="p-2-1">本2-1</p>\n<p id="p-2-2">本2-2</p>',
     );
     assert.deepEqual(built.sections, []);
+  });
+
+  test('節の見出しも、エスケープして書く。節の題の期待値には、エスケープする前の文字を入れる', () => {
+    const built = buildChapterBody({
+      number: 1,
+      definition: {
+        title: '題',
+        paragraphCount: 1,
+        sections: [{ title: '節 < 節', beforeParagraph: 1 }],
+      },
+      inlines,
+    });
+    assert.ok(built.body.includes('<h2 id="sec-1-1">節 &lt; 節</h2>'));
+    assert.deepEqual(built.sections, [
+      { id: 'sec-1-1', title: '節 < 節', firstParagraphId: 'p-1-1' },
+    ]);
   });
 
   test('段落のすぐ後ろ（after）と、章の末尾（tail）に、要素を足せる。足しても、段落の番号は数え直さない', () => {
@@ -247,6 +272,31 @@ describe('buildToc（目次の期待値）', () => {
 
   test('章がなければ、目次も空', () => {
     assert.deepEqual(buildToc([]), []);
+  });
+});
+
+describe('navResource（目次の文書の資源）', () => {
+  test('マニフェストの id・場所・種類・properties と、目次の文書（日本語・入れ子の ol）', () => {
+    const resource = navResource([
+      {
+        title: '一',
+        href: 'text/ch1.xhtml',
+        paragraphId: 'p-1-1',
+        children: [
+          { title: '1.1', href: 'text/ch1.xhtml#sec-1-1', paragraphId: 'p-1-2', children: [] },
+        ],
+      },
+    ]);
+    assert.equal(resource.id, 'nav');
+    assert.equal(resource.href, 'nav.xhtml');
+    assert.equal(resource.mediaType, 'application/xhtml+xml');
+    assert.deepEqual(resource.properties, ['nav']);
+    assert.equal(typeof resource.data, 'string');
+    const data = String(resource.data);
+    assert.ok(data.includes('lang="ja" xml:lang="ja"'));
+    assert.ok(data.includes('<nav epub:type="toc" id="toc">\n<h1>目次</h1>\n<ol>'));
+    assert.ok(data.includes('<li><a href="text/ch1.xhtml">一</a>\n<ol>'));
+    assert.ok(data.includes('<li><a href="text/ch1.xhtml#sec-1-1">1.1</a></li>'));
   });
 });
 
