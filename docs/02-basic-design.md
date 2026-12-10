@@ -100,6 +100,7 @@ SP-01〜05のいずれかで必須条件を満たさなければ権限を緩め�
 | ESLint / typescript-eslint / Prettier | 10.16.0 / 8.75.0 / 3.10.2（M0-03aで固定。@eslint/js 10.0.1、eslint-config-prettier 10.2.0、globals 17.15.0） | 完全固定。型情報つきの `strictTypeChecked`＋`stylisticTypeChecked` を使う（非同期の保存処理で待ち忘れを見逃さないため） |
 | electron-vite / Vite | 6.0系 / 8系（M0-02で固定：electron-vite 6.0.0、Vite 8.4.2、@vitejs/plugin-react 6.3.1。ビルドと実Electronの起動を確認済み） | 完全固定 |
 | React | 19系（M0-02で固定：19.3.1） | 完全固定 |
+| Zustand | 5系（M3-01bで固定：5.1.0。公開は 2026-11-06。2026-12-11 時点の最新の安定版） | 完全固定。画面の状態（ストア）だけに使う（詳細設計§11.3）。React のフックは、`zustand` の `useStore` を使う。インストール時のスクリプトを持たない（`allowBuilds` は空のまま） |
 | @types/node | 24系（M0-02で固定：24.19.4） | 完全固定。最新は26系だが、mainのコードはElectron同梱の Node.js 24 で動くため、型は24系にそろえる（24に無いAPIを使うと型検査で落ちるようにする） |
 | electron-builder | 26系 | 完全固定 |
 | Playwright | 1.65系（M0-02で固定：1.65.2） | 完全固定。上げるときは、Electron起動の試験と画像比較の全件が通ることを条件にする |

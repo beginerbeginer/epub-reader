@@ -1088,6 +1088,41 @@ interface ExportService {
 - ストアは表示用の状態だけを持つ。保存はサービスを通す。
 - エンジンのインスタンスはストアに入れない（`ReaderService` が持つ）。
 
+**作り方**（場所：`src/renderer/state/`。M3-01b。ライブラリは Zustand 5系。版は基本設計§9）：
+
+- ストアごとに、作る関数を1つ持つ（`createLibraryStore`・`createReaderStore`・`createAnnotationStore`・`createSearchStore`・`createSettingsStore`・`createUiStore`）。`zustand/vanilla` の `createStore` で作り、`StoreApi` を返す。`createStores(initial?)` が、6つをまとめて作る（`Stores`）。`initial` は、起動時に読んだ設定（`settings`）、OS の外観（`appearance`）、最初の画面（`screen`）を渡す。モジュールの中には、ストアのインスタンスを持たない。`main.tsx` が起動時に1組を作って、UI に渡す（React への渡し方は M3-07）。
+- 状態と操作を、1つの型（`<名前>State`）に入れる。操作は、取り出して単独で呼べるように、プロパティの形（`open: (book, toc) => void`）で宣言する（メソッドの形にすると、`useStore(store, (state) => state.open)` が、lint の `unbound-method` に止められる）。
+- 操作は、状態を置き換えるだけにする。保存・通信・エンジンの呼び出しは、サービスの仕事（§11.2）。値は、受け取った参照のまま持ち、複製しない。配列は、書き換えずに、新しい配列で置き換える。
+- 採らなかった方式：(1) モジュールの中に、ストアを1つだけ持つ書き方。試験が、前の試験の状態を引きずり、並べる順で結果が変わる。(2) immer などの更新用の依存。置き換えるのは、小さい配列と値だけで、依存を増やす理由がない。
+
+**M3-01b で作る中身**（リーダーに要るものだけ。ほかは、使うタスクで足す）：
+
+| ストア | 状態（初期値） | 操作 |
+|---|---|---|
+| `readerStore` | `book: Book \| null`（`null`）、`toc: TocItem[]`（`[]`）、`position: Relocation \| null`（`null`。最後に届いた位置の通知。保存の対象かどうかは `cause`。§5.4）、`section: SectionInfo \| null`（`null`。表示中の文書の組み方向とページ進行方向）、`selection: EngineSelection \| null`（`null`）、`panel: ReaderPanel \| null`（`null`）、`unresolvedHighlightIds: AnnotationId[]`（`[]`） | `open(book, toc)`：本と目次を入れ、ほかを初期値に戻す。`close()`：すべて初期値に戻す。`setPosition`・`setSection`・`setSelection`・`setUnresolvedHighlightIds`：値を置き換える。`openPanel(panel)`：別のパネルが開いていれば、置き換える（同時に開くのは1つ。UI設計書§3.2）。`closePanel()`。`togglePanel(panel)`：開いているパネルと同じなら閉じ、違えば開く |
+| `settingsStore` | `settings: Settings`（`DEFAULT_SETTINGS` の複製）、`appearance: 'light' \| 'dark'`（`'light'`。OS の外観） | `setSettings(settings)`・`setAppearance(appearance)`：置き換える |
+| `uiStore` | `screen: 'library' \| 'reader' \| 'data'`（`'library'`）、`notices: Notice[]`（`[]`） | `showScreen(screen)`。`pushNotice(notice)`：同じ `id` があれば、同じ位置で置き換える。なければ、末尾に足す。`dismissNotice(id)`：消す。`id` がなければ、何もしない |
+| `libraryStore`（形だけ） | `books: Book[]`（`[]`）、`filter: string`（`''`）、`importing: boolean`（`false`）、`lastImport: ImportOutcome[] \| null`（`null`） | なし（M3-03・M3-04 で足す） |
+| `annotationStore`（形だけ） | `bookmarks: Bookmark[]`（`[]`）、`highlights: Highlight[]`（`[]`） | なし（M4 で足す。保存待ち・未保存の項目も、そのときに足す） |
+| `searchStore`（形だけ） | `query: string`（`''`）、`generation: number`（`0`）、`progress: { done: number; total: number } \| null`（`null`） | なし（M5 で足す。結果と選択中の結果は、`SearchHit`（§10.1）を作るときに足す） |
+
+```ts
+/** 同時に開くパネルは1つ。S-02a〜e（UI設計書§3.2） */
+type ReaderPanel = 'toc' | 'bookmarks' | 'annotations' | 'search' | 'settings';
+
+/** 通知帯（UI設計書§3.2、§8）。文言は、コードから `ui/messages.ts` が引く */
+type NoticeCode = AppErrorCode | 'POSITION_RESTORE_FAILED' | 'LINK_NOT_FOUND' | 'EXTERNAL_OPEN_FAILED';
+interface Notice {
+  id: string;            // 通知を区別する（同じ id は、置き換える）
+  code: NoticeCode;
+  detail?: string;       // 理由
+  retryable: boolean;    // ［再試行］を出す
+  dismissible: boolean;  // 閉じられる
+}
+```
+
+`uiStore` の `dialog`（D-01〜D-04）と `focusReturn`（フォーカスの戻り先）は、ダイアログとパネルを作るタスク（M3-04・M3-05・M3-10）で、必要な形を決めて足す（DOM の要素そのものは、ストアに入れない）。
+
 ## 12. Markdown書き出し
 
 ### 12.1 ファイル名
