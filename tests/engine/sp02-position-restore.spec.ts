@@ -409,9 +409,59 @@ async function expectLiveChangesKeepMarker(
   expect(failures).toEqual([]);
 }
 
+/**
+ * ページで捕まえていない例外のうち、読書にも位置にも響かず、負荷しだいで揺れる2つを、数えて許す（数は、
+ * 試験の注記に残す）。それ以外の例外は、すべて失敗にする。許す例外を、広く取ると、本物の壊れが、数えられて
+ * 消える。呼び出しの名前（stack）では絞らない。名前は、Chromium の版で変わりうる。型とメッセージだけで、
+ * 十分に絞れる。
+ *
+ * - `load-race`：章の読み込みと、画面の大きさの通知（ResizeObserver）が重なると、foliate-js が、本文がまだ
+ *   無い文書を描こうとして出す例外。描画は、読み込みの終わりに整う（SP-00 ⑤。SP-01 の試験も許す）。この試験は、
+ *   本を開き直し、画面の大きさを変えるので、SP-01 より、よく重なる。
+ * - `resize-notice`：画面の大きさを変えると、foliate-js の ResizeObserver の処理が、その場で、さらに大きさを
+ *   変えることがあり、Chromium が、「届けきれなかった通知は、次のフレームに回した」と報せる。通知は、次の
+ *   フレームで届くので、位置には響かない。
+ */
+type PageErrorKind = 'load-race' | 'resize-notice' | 'unknown';
+
+const classifyPageError = (error: Error): PageErrorKind => {
+  if (
+    error.name === 'TypeError' &&
+    /^Cannot destructure property 'style' of 'el' as it is null\.?$/.test(error.message)
+  )
+    return 'load-race';
+  if (/^ResizeObserver loop completed with undelivered notifications\.?$/.test(error.message))
+    return 'resize-notice';
+  return 'unknown';
+};
+
 // ---------------------------------------------------------------------------------------------
 
 test.describe('SP-02 位置の保存と復元（固定したコミットの foliate-js） @spike', () => {
+  let pageErrors: string[] = [];
+  let knownErrors = { 'load-race': 0, 'resize-notice': 0 };
+  test.beforeEach(({ page }) => {
+    pageErrors = [];
+    knownErrors = { 'load-race': 0, 'resize-notice': 0 };
+    page.on('pageerror', (error) => {
+      const kind = classifyPageError(error);
+      if (kind === 'unknown') pageErrors.push(error.stack ?? error.message);
+      else knownErrors[kind] += 1;
+    });
+  });
+  test.afterEach(() => {
+    const known = Object.entries(knownErrors)
+      .filter(([, count]) => count > 0)
+      .map(([kind, count]) => `${kind} ${String(count)}回`);
+    if (known.length > 0) {
+      test.info().annotations.push({
+        type: '既知の例外',
+        description: `読書にも位置にも響かない例外を、許した（${known.join('、')}）。SP-00 の「分かったこと」と、この試験の classifyPageError`,
+      });
+    }
+    expect(pageErrors, 'ページで、捕まえていない例外が出ていない').toEqual([]);
+  });
+
   test.describe('測り方の自己確認', () => {
     /** 頁（または画面）をめくりながら、頁をまたぐ段落（始まりが画面の外で、矩形が画面と重なる）を探す。 */
     async function searchSpanningParagraph(
@@ -480,6 +530,34 @@ test.describe('SP-02 位置の保存と復元（固定したコミットの foli
       expect(spanning?.overlapsScreen).toBe(true);
       expect(states.filter((state) => state.startOnScreen && !state.overlapsScreen)).toEqual([]);
       expect(states.some((state) => state.startOnScreen)).toBe(true);
+    });
+
+    test('ページの例外の見張り：知っている2つの例外は許し、似ていても別の例外は、失敗にする', () => {
+      expect(
+        classifyPageError(
+          new TypeError("Cannot destructure property 'style' of 'el' as it is null."),
+        ),
+        '章の読み込みと画面の大きさの通知が重なった例外',
+      ).toBe('load-race');
+      expect(
+        classifyPageError(
+          new Error('ResizeObserver loop completed with undelivered notifications.'),
+        ),
+        '届けきれなかった大きさの通知を、次のフレームに回した知らせ',
+      ).toBe('resize-notice');
+      // 似ていても、別の例外は許さない（許してしまうと、本物の壊れが、数えられて消える）
+      const notAllowed: [string, Error][] = [
+        ['型が違う', new Error("Cannot destructure property 'style' of 'el' as it is null.")],
+        [
+          '対象が違う',
+          new TypeError("Cannot destructure property 'style' of 'doc' as it is null."),
+        ],
+        ['別の言い方', new TypeError("Cannot read properties of null (reading 'style')")],
+        ['別の知らせ', new Error('ResizeObserver loop limit exceeded')],
+        ['関係のない例外', new RangeError('Maximum call stack size exceeded')],
+      ];
+      for (const [label, error] of notAllowed)
+        expect(classifyPageError(error), label).toBe('unknown');
     });
   });
 
