@@ -21,6 +21,7 @@ import {
   boot,
   bookUrl,
   classifyPageError,
+  expectLayoutApplied,
   openBook,
   registerPageErrorGuard,
   repositoryRoot,
@@ -103,11 +104,6 @@ const F03_MARKER_COUNT = 9;
  * 条件の見分け（`isChangedLayout`）が壊れたときに、期待する数も一緒に壊れて、気づけない。
  */
 const HORIZONTAL_CHANGED_LAYOUT_COUNT = 5;
-
-/** 条件の当たり方の誤差。画面の大きさ（px）。 */
-const SIZE_TOLERANCE = 1;
-/** 条件の当たり方の誤差。文字の大きさの比。 */
-const FONT_RATIO_TOLERANCE = 0.02;
 
 /** 頁をまたぐ段落を探して、めくる頁の数の上限。見つからないときに、試験が止まらないように。 */
 const MAX_PAGES_TO_SEARCH = 40;
@@ -280,30 +276,6 @@ const failuresOf = (
 
 const isSameLayout = (name: string): boolean => name === 'same';
 const isChangedLayout = (name: string): boolean => name !== 'same';
-
-/**
- * 画面に当たっている条件が、指定どおりか。画面の大きさ（px）と、文字の大きさの比で見る。
- * 文字の大きさは、本の CSS が pt で決めていても、100% の条件で取った大きさ（baseFontPx）との比にすれば、
- * 本の CSS の影響が消える。復元したあとで条件を続けて変える試験も、この確認を通す。条件が当たらないまま
- * 「目印が画面に出たまま」と判定すると、何も変えていない試験が、通ってしまう。
- */
-function expectLayoutApplied(
-  label: string,
-  actual: AppliedLayout,
-  layout: Sp02Layout,
-  baseFontPx: number,
-): void {
-  expect(Math.abs(actual.viewWidth - layout.width), `${label}：画面の幅`).toBeLessThanOrEqual(
-    SIZE_TOLERANCE,
-  );
-  expect(Math.abs(actual.viewHeight - layout.height), `${label}：画面の高さ`).toBeLessThanOrEqual(
-    SIZE_TOLERANCE,
-  );
-  expect(
-    Math.abs(actual.bodyFontPx / baseFontPx - layout.fontPercent / 100),
-    `${label}：文字の大きさの比（100% の条件に対して）`,
-  ).toBeLessThanOrEqual(FONT_RATIO_TOLERANCE);
-}
 
 /** ①：保存と同じ条件で復元して、どちらの位置でも、目印の最初の行が画面に出る（F-03）。 */
 async function expectSameLayoutRestores(page: Page, testInfo: TestInfo, flow: Flow): Promise<void> {

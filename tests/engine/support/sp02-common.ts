@@ -1,5 +1,10 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import { installSp02Harness, type Sp02Layout, type Sp02OpenOptions } from './sp02-harness.ts';
+import {
+  installSp02Harness,
+  type AppliedLayout,
+  type Sp02Layout,
+  type Sp02OpenOptions,
+} from './sp02-harness.ts';
 
 // SP-02 の試験（M1-02a の位置の復元、M1-02b の復元の通知と無効な位置）が、共に使う部品。
 // 試験データの場所、条件（画面の大きさと文字の大きさ）、本を開く道具の置き方、ページの例外の見張り。
@@ -33,6 +38,35 @@ export const HEIGHT400_FONT150: Sp02Layout = { ...BASE, height: 400, fontPercent
 // ---------------------------------------------------------------------------------------------
 // 試験の補助
 // ---------------------------------------------------------------------------------------------
+
+/** 条件の当たり方の誤差。画面の大きさ（px）。 */
+const SIZE_TOLERANCE = 1;
+/** 条件の当たり方の誤差。文字の大きさの比。 */
+const FONT_RATIO_TOLERANCE = 0.02;
+
+/**
+ * 画面に当たっている条件が、指定どおりか。画面の大きさ（px）と、文字の大きさの比で見る。
+ * 文字の大きさは、本の CSS が pt で決めていても、100% の条件で取った大きさ（baseFontPx）との比にすれば、
+ * 本の CSS の影響が消える。復元したあとで条件を続けて変える試験も、この確認を通す。条件が当たらないまま
+ * 「目印が画面に出たまま」と判定すると、何も変えていない試験が、通ってしまう。
+ */
+export function expectLayoutApplied(
+  label: string,
+  actual: AppliedLayout,
+  layout: Sp02Layout,
+  baseFontPx: number,
+): void {
+  expect(Math.abs(actual.viewWidth - layout.width), `${label}：画面の幅`).toBeLessThanOrEqual(
+    SIZE_TOLERANCE,
+  );
+  expect(Math.abs(actual.viewHeight - layout.height), `${label}：画面の高さ`).toBeLessThanOrEqual(
+    SIZE_TOLERANCE,
+  );
+  expect(
+    Math.abs(actual.bodyFontPx / baseFontPx - layout.fontPercent / 100),
+    `${label}：文字の大きさの比（100% の条件に対して）`,
+  ).toBeLessThanOrEqual(FONT_RATIO_TOLERANCE);
+}
 
 /**
  * リポジトリの根。playwright.config.ts がある場所。
