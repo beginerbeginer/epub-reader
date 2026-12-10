@@ -288,16 +288,24 @@ function horizontalOrderProblems(boxes: readonly Box[]): string[] {
 const centerX = (box: Box): number => (box.left + box.right) / 2;
 const centerY = (box: Box): number => (box.top + box.bottom) / 2;
 
-/** ルビが、縦書きの配置になっている（rt が親文字の右。親文字と重ならず、同じ高さの範囲にある）。 */
+/**
+ * ルビが、縦書きの配置になっている：rt の中心が、親文字の中心より、誤差を超えて右にあり、親文字と
+ * 同じ高さの範囲にある。
+ *
+ * rt の左端と親文字の右端の隙間では見ない。親文字の矩形（テキストの `Range`）は、フォントの上下の
+ * 余白を含むので、rt の矩形がそこへ、フォントによって 0〜8px 食い込む。隙間を 1px の誤差で見ると、
+ * フォントを替えただけで落ちる。中心の差は、フォントと大きさ（12・16・24px）を替えて測っても、9px 以上
+ * あり、誤差の 1px と間違えない（docs/05 §5.3、docs/spikes/SP-01.md）。
+ */
 function rubyProblems(measure: RubyMeasure, label: string): string[] {
   const problems: string[] = [];
   if (measure.rtDisplay !== 'ruby-text')
     problems.push(`${label}：rt の display が ruby-text でない（${measure.rtDisplay}）`);
   if (!(measure.rt.right > measure.rt.left && measure.rt.bottom > measure.rt.top))
     problems.push(`${label}：rt の矩形が空`);
-  if (measure.rt.left < measure.base.right - TOLERANCE)
+  if (centerX(measure.rt) - centerX(measure.base) <= TOLERANCE)
     problems.push(
-      `${label}：rt の左端（${String(measure.rt.left)}）が、親文字の右端（${String(measure.base.right)}）より左`,
+      `${label}：rt の中心（${String(centerX(measure.rt))}）が、親文字の中心（${String(centerX(measure.base))}）より右にない`,
     );
   if (measure.rt.top >= measure.base.bottom || measure.rt.bottom <= measure.base.top)
     problems.push(`${label}：rt が、親文字と同じ高さの範囲にない`);
