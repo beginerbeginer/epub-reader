@@ -109,6 +109,12 @@ export interface LaunchOptions {
    * 仕掛けの環境変数（`READER_TEST_CRASH_AT` など）を渡す。
    */
   readonly environment?: Readonly<Record<string, string>>;
+  /**
+   * 起動するアプリに足す起動引数（Chromium の起動スイッチなど）。補助が決める引数（`PLATFORM_ARGS`）の、あとに足す。
+   * 使い道：通信の記録を取る `--log-net-log=<ファイル>`（SP-05 の、ブラウザプロセスの通信の試験）。
+   * 試験用ビルドの入口（`TEST_BUILD_ENTRY`）は、必ず、最後に置く（補助が決める。呼ぶ側は、入口を渡さない）。
+   */
+  readonly args?: readonly string[];
 }
 
 /** main の globalThis に置く、置き換えの状態。evaluate の関数の中だけで使う（型は、コンパイルのときだけ）。 */
@@ -301,7 +307,7 @@ export const test = base.extend<{
       let app: ElectronApplication;
       try {
         app = await electron.launch({
-          args: [...PLATFORM_ARGS, TEST_BUILD_ENTRY],
+          args: [...PLATFORM_ARGS, ...(options.args ?? []), TEST_BUILD_ENTRY],
           env: { ...baseEnvironment(), [TEST_USER_DATA_ENV]: userDataDir, ...options.environment },
           // macOS の CI で、Electron の初回の起動は、数秒かかることがある
           timeout: 60_000,
