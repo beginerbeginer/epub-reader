@@ -7,6 +7,7 @@ import {
   readLinks,
   readToc,
   textOf,
+  textWithoutReadings,
 } from './xhtml-readers.ts';
 
 // tests/fixtures/build/xhtml-readers.ts（試験の中でだけ使う、XHTML の読み手）の試験。
@@ -45,6 +46,52 @@ describe('textOf（本文テキスト）', () => {
     assert.equal(textOf('&#1114111;'), '\u{10FFFF}');
     assert.equal(textOf('&#x110000;'), '&#x110000;');
     assert.equal(textOf('&#1114112;'), '&#1114112;');
+  });
+});
+
+describe('textWithoutReadings（読みを除いた本文テキスト）', () => {
+  test('ルビの読み（rt）と括弧（rp）を除いて、親文字だけを残す', () => {
+    assert.equal(
+      textWithoutReadings('前<ruby id="r">港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby>後'),
+      '前港後',
+    );
+  });
+
+  test('ルビが2つあっても、それぞれの読みだけを除く（間の文字は食べない）', () => {
+    assert.equal(
+      textWithoutReadings(
+        '<ruby>灯台<rp>(</rp><rt>とうだい</rt><rp>)</rp></ruby>と<ruby>岬<rp>(</rp><rt>みさき</rt><rp>)</rp></ruby>',
+      ),
+      '灯台と岬',
+    );
+  });
+
+  test('属性つきの rt・rp も除く', () => {
+    assert.equal(
+      textWithoutReadings('<ruby>窓<rp class="p">(</rp><rt lang="ja">まど</rt><rp>)</rp></ruby>'),
+      '窓',
+    );
+  });
+
+  test('rt・rp 以外の要素の文字は残す（a、span）。名前が rt・rp で始まるだけの別の要素の文字も残す', () => {
+    assert.equal(
+      textWithoutReadings(
+        '<a href="#x">[1]</a><span class="tcy">10</span><rtc>残る</rtc><rpx>残る</rpx>',
+      ),
+      '[1]10残る残る',
+    );
+  });
+
+  test('実体参照は、読みを除いたあとで、文字に戻す', () => {
+    assert.equal(
+      textWithoutReadings('a&amp;b<ruby>c<rp>(</rp><rt>&lt;d&gt;</rt><rp>)</rp></ruby>'),
+      'a&bc',
+    );
+  });
+
+  test('ルビのない文は、textOf と同じ', () => {
+    const markup = '前<a href="#x" id="y">[1]</a>後&#12354;';
+    assert.equal(textWithoutReadings(markup), textOf(markup));
   });
 });
 

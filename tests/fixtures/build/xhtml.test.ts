@@ -45,6 +45,20 @@ describe('inlineText（段落の本文テキスト）', () => {
   test('エスケープしない（実体参照にする前の、人が読む文字のまま）', () => {
     assert.equal(inlineText(['A & B <C>']), 'A & B <C>');
   });
+
+  test('ルビは、親文字だけを入れる（読みと括弧は、本文テキストに入らない。検索の対象にしないため）', () => {
+    assert.equal(
+      inlineText(['古い', { base: '灯台', reading: 'とうだい' }, 'が立つ']),
+      '古い灯台が立つ',
+    );
+  });
+
+  test('クラスつきの span は、その文字を入れる（class や id は入らない）', () => {
+    assert.equal(
+      inlineText(['平成', { text: '22', className: 'tcy', id: 'tcy-1' }, '年']),
+      '平成22年',
+    );
+  });
 });
 
 describe('inlineXhtml（段落の中身）', () => {
@@ -85,6 +99,55 @@ describe('inlineXhtml（段落の中身）', () => {
     assert.equal(
       inlineXhtml([{ href: '#a', id: 'x"y', epubType: 'a&b', text: 't' }]),
       '<a href="#a" id="x&quot;y" epub:type="a&amp;b">t</a>',
+    );
+  });
+
+  test('ルビ：親文字、括弧（rp）、読み（rt）、括弧の順に、ruby の中へ書く', () => {
+    assert.equal(
+      inlineXhtml([{ base: '港', reading: 'みなと' }]),
+      '<ruby>港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby>',
+    );
+  });
+
+  test('ルビ：id は ruby 要素に書く', () => {
+    assert.equal(
+      inlineXhtml([{ base: '港', reading: 'みなと', id: 'ruby-1' }]),
+      '<ruby id="ruby-1">港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby>',
+    );
+  });
+
+  test('ルビ：親文字・読み・id をエスケープする', () => {
+    assert.equal(
+      inlineXhtml([{ base: 'a&b', reading: '<c>', id: 'x"y' }]),
+      '<ruby id="x&quot;y">a&amp;b<rp>(</rp><rt>&lt;c&gt;</rt><rp>)</rp></ruby>',
+    );
+  });
+
+  test('span：class を書く。id があれば、class のあとに書く', () => {
+    assert.equal(inlineXhtml([{ text: '10', className: 'tcy' }]), '<span class="tcy">10</span>');
+    assert.equal(
+      inlineXhtml([{ text: '10', className: 'tcy', id: 'tcy-1' }]),
+      '<span class="tcy" id="tcy-1">10</span>',
+    );
+  });
+
+  test('span：文字・class・id をエスケープする', () => {
+    assert.equal(
+      inlineXhtml([{ text: '<1>', className: 'a"b', id: 'x&y' }]),
+      '<span class="a&quot;b" id="x&amp;y">&lt;1&gt;</span>',
+    );
+  });
+
+  test('文字列・リンク・ルビ・span を混ぜても、要素の間に空白も改行も足さない', () => {
+    assert.equal(
+      inlineXhtml([
+        '前',
+        { base: '港', reading: 'みなと' },
+        { text: '10', className: 'tcy' },
+        { href: '#a', text: 'x' },
+        '後',
+      ]),
+      '前<ruby>港<rp>(</rp><rt>みなと</rt><rp>)</rp></ruby><span class="tcy">10</span><a href="#a">x</a>後',
     );
   });
 
