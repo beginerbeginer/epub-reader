@@ -37,7 +37,12 @@ export function createMemoryStorage(seed: MemorySeed): StoragePort {
   const userData = new Map<BookId, BookUserData>();
   const epubs = new Map<BookId, Uint8Array<ArrayBuffer>>();
   const blobUrls = new Map<BookId, string>();
-  const pendingImports = new Map<string, ImportOutcome>(Object.entries(seed.imports ?? {}));
+  // 取り込みの結果の表は、読み込むときに、中身（本の情報）まで複製する。表の入れ物だけを写すと、ポートを作ってから
+  // token を使うまでの間に、シードの結果を書き換えられたとき、作ったあとのポートの結果まで変わる（詳細設計§11.1）。
+  // あえてやらなかったこと：複製を、token を使うとき（importBooks）だけにすること。それでは、この間の書き換えを防げない。
+  const pendingImports = new Map<string, ImportOutcome>(
+    Object.entries(structuredClone(seed.imports ?? {})),
+  );
   let settings: Settings = structuredClone(seed.settings ?? DEFAULT_SETTINGS);
 
   for (const entry of seed.books ?? []) {
