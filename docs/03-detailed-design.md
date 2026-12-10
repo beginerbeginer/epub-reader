@@ -513,6 +513,16 @@ interface ReaderEngine {
 
 ReaderEngine の各操作に対応する foliate-js の手段と、アダプタが吸収する振る舞い（失敗が例外にならないこと、同じ章の中のリンクの移動、`close` の扱いなど）は、`docs/spikes/SP-00.md` の「ReaderEngine と foliate-js の対応」に確定した。アダプタは、これに従う。章の読み込みと画面の大きさの通知が重なると、foliate-js が、本文がまだ無い文書を描こうとして、捕まえられない例外を出すことがある。表示は、読み込みの終わりに整う（SP-00 ⑤）。
 
+**アダプタの作り：入れ物・開く・閉じる・通知（M3-06a。`src/renderer/adapters/foliate/foliate-engine.ts`）**
+
+- **`element()` は、入れ物を返す。** 入れ物は、アダプタが作る `<div>` で、アダプタが生きているあいだ、同じもの。UI層は、これを1回だけ置けばよい。本を開くたびに、入れ物の中へ新しい `<foliate-view>` を作り、閉じるときに外す（SP-00「本の開閉」。同じ要素に別の本を開くと、前の本の表示が残るため）。
+- **`open(bookUrl)`：** 前の本が開いたままなら、先に閉じる。`<foliate-view>` を入れ物に置いてから、`view.open(bookUrl)`、`view.init({ showTextStart: true })` の順に呼ぶ（`showTextStart` は、目次の標識〔`bodymatter`〕の本文の先頭を開く。無ければ最初の章の先頭）。取得の失敗（`ResponseError`）、空（`NotFoundError`）、EPUB でないもの（`UnsupportedTypeError`）、章の読み込みの失敗は、どれも `ENGINE` の `Result` で返し、`detail` に、例外のクラス名とメッセージを入れる（画面には出さない）。作りかけの `<foliate-view>` は片付ける。本があるかどうかは、呼ぶ側（`ReaderService`）が、`open` の前に調べる。目次は、`{ label, href, subitems }` を `TocItem` に直す（`subitems` が無い項目は `children: []`）。
+- **`close()`：** 何かを表示しているとき（`view.renderer.getContents()` が空でないとき）だけ、`view.close()` を呼ぶ。表示していない `view.close()` は TypeError になる（SP-00）。続けて `book.destroy()` を呼び、`<foliate-view>` を入れ物から外す。何も開いていないとき、二度目は、何もしない。
+- **`open` と `close` は、呼んだ順に、1つずつ処理する。** 同時に呼ばれても（`open` を待たずに続けて呼ぶ、`open` の途中で `close` を呼ぶ）、表示が重ならず、片付けが取りこぼされない。あとの呼び出しは、前の呼び出しが終わってから動く（`close` は、動いている `open` が終わってから閉じる）。あえてやらなかったこと：あとの呼び出しが、前の `open` を取り消すこと。foliate-js の読み込みは、途中で止められない。重ねて呼ばない責任は、呼ぶ側（読書の窓口。M3-07）にもあるが、アダプタは、重ねて呼ばれても壊れないようにする。
+- **片付けの途中で例外が出ても、`<foliate-view>` は、必ず入れ物から取り除く。** 例外は、握りつぶさず、`close` の呼び出し側に渡す（列は止まらず、あとの `open`・`close` は動く）。残った表示は、次に開く本の表示と重なるため。
+- **通知を聞くとき：** `open` の中で、`view.init` を呼ぶ前に、聞き始める。位置は、`view.renderer` の `relocate`（`reason` を持つ）を聞き、そのとき `view.lastLocation` から読む。`lastLocation` の `fraction` が有限でない仮の通知は、捨てる（SP-00）。`open` の最中に届く `navigation`・`anchor` は、`restore` にする（本を開くことも、位置の復元の一部。保存しない）。`open` のあとに届く `navigation`・`anchor` は、`layout` にする（移動の通知〔`jump`〕は、移動の操作を作るとき〔M3-06b〕に足す）。上の表にない `reason`（foliate-js の更新で増えたもの）は、`layout`（保存しない側）にする。閉じた `view` から届いた通知は、捨てる。
+- **注釈・検索：** `drawAnnotations`・`removeAnnotation`・`sectionTexts`・`textRangeToCfi`・`highlightSearchResult`・`clearSearchHighlight` と、`selection`・`annotation-click` の通知は、R2・R3（M4・M5）で作る。それまでは、呼ぶと例外を投げる（黙って空を返すと、作り忘れに気づけない）。
+
 組み方向（`SectionInfo.axis`）は、本文文書が表示されるたびに、`view` の `load` イベントの `doc` で決める。`doc.body`（本文ルート。用語集）の計算済み `writing-mode` が `vertical-` で始まれば `vertical`、そうでなければ `horizontal`。foliate-js の paginator が、`body` の計算済みの値を読むのと同じ見方で、`html` に指定しても、`body` に指定しても、同じ値になる（`-epub-writing-mode` も、foliate-js が接頭辞を外すので、効く）。`pageProgression` は、`view.book.dir`（spine の `page-progression-direction`。`null` は `default`）で、文書が変わっても変わらない。SP-01 で確かめた、アダプタの決まり：
 
 - **表示方式（`flow`）は、`load` のハンドラの中で、同期的に変えない。** 同期的に変えると、縦書きの章の、スクロールできる幅が、本文の幅よりずっと小さくなり（頁数が1になる）、本文の大半に届かなくなる。`load` の次のフレーム（`requestAnimationFrame`）以降に変える。縦書きの文書は `scrolled`、横書きの文書は、保存した横書き用の表示方式に戻す。
