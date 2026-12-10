@@ -425,7 +425,7 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 | SEC-09 | CSPのヘッダが、UI・本文の両方の応答に付いている | E2E | AC-27 |
 | SEC-10 | 配布物のヒューズが期待値どおり（RunAsNode 無効など。基本設計§8.1 層6） | PKG | NFR-10 |
 
-実Electronの前に、MT・PT で確かめるもの（M1-05b）：通信の遮断・権限・遷移・新規窓・外部リンクの判定（`tests/main/security-*.test.ts`。遷移は、前方一致の抜け道を含む）、スキームの権限と、CSP（`tests/main/security-csp.test.ts`）、SEC-06（パスの解決の、純粋な部分を PT `tests/unit/app-path.prop.test.ts`、実際のファイルを MT `tests/main/app-protocol.test.ts`。MT は、一時フォルダの下に、ファイルとシンボリックリンクを作って確かめる。ルート自身がシンボリックリンクの下にある場合も含む）。SEC-02〜04 の「main が止めた数」は、詳細設計§7.2 の `observer` で数える（`observer` を渡すのは、試験用ビルドだけ）。
+実Electronの前に、MT・PT で確かめるもの（M1-05b）：通信の遮断・権限・遷移・新規窓・外部リンクの判定（`tests/main/security-*.test.ts`。遷移は、前方一致の抜け道を含む）、スキームの権限と、CSP（`tests/main/security-csp.test.ts`）、SEC-06（要求のURLからパスを決める判定は、ファイルに触れず、Node に依存しないので、PT `tests/unit/app-path.prop.test.ts`。どんな文字列でも、断られるか、`.`・`..`・空・`\`・NUL を含まない名前の並びになることを確かめる。実際のファイルは MT `tests/main/app-protocol.test.ts`。一時フォルダの下に、ファイルとシンボリックリンクを作って確かめる。ルート自身がシンボリックリンクの下にある場合も含む）。SEC-02〜04 の「main が止めた数」は、詳細設計§7.2 の `observer` で数える（`observer` を渡すのは、試験用ビルドだけ）。
 
 ## 7. 障害の試験（強制終了と復旧）
 
