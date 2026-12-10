@@ -11,7 +11,8 @@ import type { FoliateView } from './foliate-types.ts';
 // - SP-00 の道具（foliate-types.ts の `SpHarness`、sp00-foliate-api.spec.ts の `installHarness`）を
 //   共有しない。SP-00 の道具は、foliate-js の API の呼び出しを記録するのが仕事で、SP-01 の道具は、
 //   組版の測定が仕事。目的が違うものを1つにすると、片方の変更が、もう片方の結果を変えてしまう。
-//   同じものが要るスパイクが、3つ目になったときに、共通の部分を取り出す。
+//   同じものが要るスパイクが3つ目（SP-02）になったが、共通の部分は取り出さなかった。理由は、
+//   sp02-harness.ts の冒頭に書いた。SP-03・SP-04 が、同じ判定を要するときに、決める。
 // - アダプタの下書きを、src/renderer/adapters/foliate/ に置かない。アダプタは、設計書（詳細設計§5.4）の
 //   ReaderEngine として、M3-06 が、試験を先に書いて作る。ここは、確かめるための足場で、アダプタが
 //   foliate-js をどう呼べば動くかの記録として、試験といっしょに残す。
