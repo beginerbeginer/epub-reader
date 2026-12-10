@@ -11,7 +11,8 @@ import { APP_CSP } from '../../src/main/security/csp.ts';
 // リンクの解決は app-file-resolve.test.ts が確かめる。ここでは、それらが、応答に正しくつながっているかを見る）。
 //
 // あえてやらなかったこと：本物の Electron で、protocol.handle に渡して動かすこと。本物でしか確かめられないこと
-// （scheme の権限、CORS、ストリームの本体が最後まで届くこと）は、tests/e2e/sp05-app-protocol.spec.ts が確かめる。
+// のうち、scheme の権限と CORS、Chromium が解析したあとの URL の扱いは、tests/e2e/sp05-main-security.spec.ts が確かめる。
+// ストリームの本体が最後まで届くことは、データフォルダの本を、実Electronで表示する試験（M1-05c）が確かめる。
 
 const ID_A = 'a'.repeat(64);
 const ID_B = 'b'.repeat(64);
@@ -302,6 +303,8 @@ describe('エラーの応答', () => {
     expect(response.status).toBe(status);
     expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
     expectCommonHeaders(response);
+    // Allow は、405 の応答にだけ付く（ほかの失敗に付けると、許すメソッドの案内として、意味が変わる）
+    expect(response.headers.get('Allow')).toBeNull();
     // 応答の本文は、状態の名前だけ。パスも、例外の文面も入れない
     const body = await response.text();
     expect(body).toBe(text);
@@ -345,6 +348,7 @@ describe('エラーの応答', () => {
       expect(response.status).toBe(503);
       expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
       expectCommonHeaders(response);
+      expect(response.headers.get('Allow')).toBeNull();
       expect(await response.text()).toBe('Service Unavailable');
     }
   });
@@ -359,6 +363,7 @@ describe('エラーの応答', () => {
       expect(response.status).toBe(500);
       expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8');
       expectCommonHeaders(response);
+      expect(response.headers.get('Allow')).toBeNull();
       expect(await response.text()).toBe('Internal Server Error');
     }
   });

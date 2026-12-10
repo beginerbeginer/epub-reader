@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse, relative, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findFileUnderRoot } from '../../src/main/protocol/file-resolve.ts';
 
@@ -82,6 +82,18 @@ describe('ルートの下のファイル', () => {
       kind: 'file',
       path: join(realRoot, 'empty.txt'),
       size: 0,
+    });
+  });
+
+  it('ルートが、ファイルシステムの根（/）でも、下のファイルを返す。根の末尾の区切りに、区切りを重ねて足さない', async () => {
+    // 根の下の、すべてのファイルが通る。重ねて足す（`//`）と、どのパスも前方一致せず、全部が 403 になる
+    const systemRoot = parse(base).root;
+    const segments = relative(systemRoot, join(root, 'a.txt')).split(sep);
+
+    expect(await findFileUnderRoot(systemRoot, segments)).toStrictEqual({
+      kind: 'file',
+      path: join(realRoot, 'a.txt'),
+      size: 6,
     });
   });
 

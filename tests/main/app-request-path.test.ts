@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseAppRequestUrl } from '../../src/main/protocol/request-path.ts';
+import { APP_UI_ENTRY_URL } from '../../src/shared/constants.ts';
 
 // app: の要求のURLから、何を返すかを決める判定（詳細設計§7.3 の 2〜5）。ファイルには触れない。
 // ここは例で確かめる。「どんな文字列でも、外へ出る名前の並びにならない」は、PT（tests/unit/app-path.prop.test.ts）が確かめる。
@@ -18,6 +19,13 @@ describe('ui（アプリの画面のファイル）', () => {
     ['app://ui/a/b/c/d.css', ['a', 'b', 'c', 'd.css']],
   ])('%s → 区切りごとの名前の並び', (url, segments) => {
     expect(parseAppRequestUrl(url)).toStrictEqual({ kind: 'ui', segments });
+  });
+
+  it('ウインドウが最初に開く URL（APP_UI_ENTRY_URL）は、画面の index.html として受け付けられる', () => {
+    expect(parseAppRequestUrl(APP_UI_ENTRY_URL)).toStrictEqual({
+      kind: 'ui',
+      segments: ['index.html'],
+    });
   });
 
   it('クエリ文字列とフラグメントは見ない', () => {

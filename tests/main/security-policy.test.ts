@@ -5,7 +5,11 @@ import {
   parseExternalUrl,
   resolveDevServerOrigin,
 } from '../../src/main/security/policy.ts';
-import { DEV_SERVER_URL_ENV, EXTERNAL_URL_MAX_LENGTH } from '../../src/shared/constants.ts';
+import {
+  APP_UI_ENTRY_URL,
+  DEV_SERVER_URL_ENV,
+  EXTERNAL_URL_MAX_LENGTH,
+} from '../../src/shared/constants.ts';
 
 // main のセキュリティ設定（詳細設計§7.2）の、判定の部分。Electron を使わず、URL を渡して答えを見る。
 // 実際に、通信が止まること・遷移が止まることは、実Electronの試験（M1-05c・M1-05d）が確かめる。
@@ -172,6 +176,15 @@ describe('isAllowedRequestUrl：通信の遮断（許可するのは app:・data
       expect(isAllowedRequestUrl('https://example.com/', DEV)).toBe(false);
       expect(isAllowedRequestUrl('file:///etc/passwd', DEV)).toBe(false);
     });
+  });
+});
+
+describe('ウインドウが最初に開く URL（APP_UI_ENTRY_URL）', () => {
+  it('通信も、遷移（メインフレーム）も、許す。開発サーバーの有無に関わらない', () => {
+    for (const devServer of [null, DEV]) {
+      expect(isAllowedRequestUrl(APP_UI_ENTRY_URL, devServer)).toBe(true);
+      expect(isAllowedNavigation(APP_UI_ENTRY_URL, true, devServer)).toBe(true);
+    }
   });
 });
 
