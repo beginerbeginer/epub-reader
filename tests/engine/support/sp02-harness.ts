@@ -143,8 +143,19 @@ export interface Sp02Harness {
   next(): Promise<void>;
   /** 頁を戻す（`view.prev()`）。戻したあと、組みが落ち着くまで待つ。 */
   prev(): Promise<void>;
+  /**
+   * いま見えている範囲の始点（`view.lastLocation` の範囲CFIを、始まりの位置に折りたたんだもの）。利用者の操作の
+   * あとに保存される位置（詳細設計§5.4 の `user`）。
+   */
+  visibleStart(): string;
   /** 記録した通知（`record: true` で開いたときだけ。`open` のたびに、空から記録し直す）。 */
   events(): RecordedEvent[];
+  /**
+   * 記録した通知と印の、最後のものから `ms` が経つまで待つ（時間は、ページの `performance.now()` で測る）。
+   * foliate-js は、スクロールの通知を、動きが止まってから 250ms 置いてまとめて出し、プログラムの移動の
+   * 直後の最初の通知を捨てる。その時間を過ぎてから操作する、または、通知が来ないことを見るときに使う。
+   */
+  quiet(ms: number): Promise<void>;
   /** 記録に印を入れる（利用者の操作の前後を、記録の中で見分けるため）。 */
   mark(name: string): void;
   /** 描画のフレームの番号（記録の `frame` と同じ数え方。ページを作ってからの通し番号）。 */
@@ -187,6 +198,12 @@ export async function installSp02Harness(root: string): Promise<void> {
   };
   requestAnimationFrame(countFrame);
   let recorded: RecordedEvent[] = [];
+  /** 記録に最後に加えた時刻（`performance.now()`）。`quiet` が、静かな時間を測る。 */
+  let lastRecordedAt = performance.now();
+  const pushRecord = (event: RecordedEvent): void => {
+    recorded.push(event);
+    lastRecordedAt = performance.now();
+  };
 
   let opened: Sp02View | null = null;
   const viewOf = (): Sp02View => {
@@ -208,7 +225,7 @@ export async function installSp02Harness(root: string): Promise<void> {
       const location = view.lastLocation;
       const updated = location !== seen && location ? location : null;
       seen = location;
-      recorded.push({
+      pushRecord({
         source: 'relocate',
         frame: frameNo,
         reason: detail.reason ?? null,
@@ -219,7 +236,7 @@ export async function installSp02Harness(root: string): Promise<void> {
     });
     view.addEventListener('load', (event) => {
       const detail = (event as CustomEvent<{ index: number }>).detail;
-      recorded.push({ source: 'load', frame: frameNo, index: detail.index });
+      pushRecord({ source: 'load', frame: frameNo, index: detail.index });
     });
   };
 
@@ -425,11 +442,9 @@ export async function installSp02Harness(root: string): Promise<void> {
       const range = content.doc.createRange();
       range.setStart(elementOf(content.doc, marker), 0);
       range.collapse(true);
-      const location = view.lastLocation;
-      if (!location) throw new Error('relocate が届いていない');
       return {
         target: view.getCFI(content.index, range),
-        visibleStart: CFI.collapse(location.cfi),
+        visibleStart: harness.visibleStart(),
       };
     },
     comparePositions(a, b) {
@@ -459,11 +474,23 @@ export async function installSp02Harness(root: string): Promise<void> {
       await viewOf().prev();
       await harness.settle();
     },
+    async quiet(ms) {
+      for (let frame = 0; frame < MAX_FRAMES; frame += 1) {
+        if (performance.now() - lastRecordedAt >= ms) return;
+        await nextFrame();
+      }
+      throw new Error('通知が止まらない');
+    },
+    visibleStart() {
+      const location = viewOf().lastLocation;
+      if (!location) throw new Error('relocate が届いていない');
+      return CFI.collapse(location.cfi);
+    },
     events() {
       return [...recorded];
     },
     mark(name) {
-      recorded.push({ source: 'mark', frame: frameNo, name });
+      pushRecord({ source: 'mark', frame: frameNo, name });
     },
     frame() {
       return frameNo;

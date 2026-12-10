@@ -43,36 +43,57 @@ interface RestoreScenario {
   layouts: Record<string, Sp02Layout>;
 }
 
+const F03_PAGINATED: RestoreScenario = {
+  name: 'F-03（頁をめくる）',
+  book: 'F-03',
+  flow: 'paginated',
+  marker: { section: 1, id: 'p-2-16' },
+  layouts: { same: BASE, font150: FONT150 },
+};
+
+const F03_SCROLLED: RestoreScenario = {
+  name: 'F-03（スクロール）',
+  book: 'F-03',
+  flow: 'scrolled',
+  marker: { section: 2, id: 'p-3-13' },
+  layouts: { same: BASE, font150: FONT150 },
+};
+
+const F04_SCROLLED: RestoreScenario = {
+  name: 'F-04（縦書き）',
+  book: 'F-04',
+  flow: 'scrolled',
+  marker: { section: 1, id: 'p-2-16' },
+  layouts: { same: BASE, height400: HEIGHT400 },
+};
+
+const F01_SCROLLED: RestoreScenario = {
+  name: 'F-01 草枕（縦書き）',
+  book: 'F-01',
+  flow: 'scrolled',
+  marker: { section: KUSAMAKURA_SECTIONS.three, ordinal: 20 },
+  layouts: { same: BASE, height400: HEIGHT400 },
+};
+
 const RESTORE_SCENARIOS: RestoreScenario[] = [
-  {
-    name: 'F-03（頁をめくる）',
-    book: 'F-03',
-    flow: 'paginated',
-    marker: { section: 1, id: 'p-2-16' },
-    layouts: { same: BASE, font150: FONT150 },
-  },
-  {
-    name: 'F-03（スクロール）',
-    book: 'F-03',
-    flow: 'scrolled',
-    marker: { section: 2, id: 'p-3-13' },
-    layouts: { same: BASE, font150: FONT150 },
-  },
-  {
-    name: 'F-04（縦書き）',
-    book: 'F-04',
-    flow: 'scrolled',
-    marker: { section: 1, id: 'p-2-16' },
-    layouts: { same: BASE, height400: HEIGHT400 },
-  },
-  {
-    name: 'F-01 草枕（縦書き）',
-    book: 'F-01',
-    flow: 'scrolled',
-    marker: { section: KUSAMAKURA_SECTIONS.three, ordinal: 20 },
-    layouts: { same: BASE, height400: HEIGHT400 },
-  },
+  F03_PAGINATED,
+  F03_SCROLLED,
+  F04_SCROLLED,
+  F01_SCROLLED,
 ];
+
+/** 別の章への移動に使う目印（F-03 の第3章）。F-03 の復元の目印（第2章）とは、別の章。 */
+const F03_JUMP_MARKER: Sp02Marker = { section: 2, id: 'p-3-13' };
+
+/** マウスホイールの1回の移動量（px）。 */
+const WHEEL_DELTA = 250;
+
+/**
+ * 静かな時間（ms）。foliate-js は、スクロールの通知を、動きが止まってから 250ms 置いてまとめて出し、
+ * プログラムの移動（復元・移動）の直後の最初の通知を捨てる。その時間と、ホイールのなめらかなスクロールが
+ * 終わる時間を、超える長さ。
+ */
+const QUIET_MS = 700;
 
 /** 割合を「0」と見るときの桁数（浮動小数点の誤差と、-0 を、同じに見る）。 */
 const FRACTION_DIGITS = 5;
@@ -173,6 +194,26 @@ const compare = (page: Page, a: string, b: string): Promise<number> =>
 const countOf = (reasons: readonly (string | null)[], reason: string | null): number =>
   reasons.filter((value) => value === reason).length;
 
+/** いま見えている範囲の始点（保存の対象になる位置）。 */
+const visibleStartOf = (page: Page): Promise<string> =>
+  page.evaluate(() => window.sp02.visibleStart());
+
+const markOf = (page: Page, name: string): Promise<void> =>
+  page.evaluate((markName) => {
+    window.sp02.mark(markName);
+  }, name);
+
+/** スクロール表示の、章の中の位置（px）。 */
+const startOf = (page: Page): Promise<number> =>
+  page.evaluate(() => window.sp02.view.renderer.start);
+
+/** 通知が、`QUIET_MS` の間、届かなくなるまで待つ。 */
+const quiet = (page: Page): Promise<void> => page.evaluate((ms) => window.sp02.quiet(ms), QUIET_MS);
+
+/** 復元が済んだ（`settled`）あとに届いた通知。 */
+const sinceSettled = async (page: Page): Promise<RecordedEvent[]> =>
+  eventsAfter(await eventsOf(page), 'settled');
+
 // ---------------------------------------------------------------------------------------------
 
 test.describe('SP-02 復元の途中の通知と、無効な位置（固定したコミットの foliate-js） @spike', () => {
@@ -261,5 +302,142 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
         '素直な規則が、元の位置より前へ戻した組み合わせがある',
       ).toBeGreaterThan(0);
     });
+  });
+
+  test.describe('④ 復元が済んだあとの、利用者の操作と、設定の変更の通知', () => {
+    test('頁をめくる表示：`next()` の通知は `page`。理由で絞る規則は、それを保存し、保存される位置は、いま見えている範囲の始点', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const saved = (await savePoints(page, testInfo, F03_PAGINATED)).target;
+      await restoreRecorded(page, testInfo, F03_PAGINATED, BASE, saved);
+      await page.evaluate(() => window.sp02.next());
+      const events = await eventsOf(page);
+      expect(reasonsOf(eventsAfter(events, 'settled')), '頁をめくった通知').toContain('page');
+      const result = replaySaver(saved, events, 'by-reason');
+      expect(
+        await compare(page, result, saved),
+        '頁をめくると、元の位置より先へ進む',
+      ).toBeGreaterThan(0);
+      expect(result, '保存される位置は、いま見えている範囲の始点').toBe(await visibleStartOf(page));
+    });
+
+    test('設定の変更（文字の大きさ）で組み直されるときの通知は、`anchor` だけ。理由で絞る規則は、元の位置を保つ', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const saved = (await savePoints(page, testInfo, F03_PAGINATED)).target;
+      await restoreRecorded(page, testInfo, F03_PAGINATED, BASE, saved);
+      await page.evaluate((layout) => window.sp02.applyLayout(layout), FONT150);
+      const events = await eventsOf(page);
+      const reasons = reasonsOf(eventsAfter(events, 'settled'));
+      expect(reasons, '組み直しの通知が届く').toContain('anchor');
+      expect(
+        reasons.filter((reason) => reason !== 'anchor'),
+        '組み直しの通知は、anchor だけ',
+      ).toEqual([]);
+      expect(replaySaver(saved, events, 'by-reason'), '元の位置を保つ').toBe(saved);
+    });
+
+    test('別の章への移動の通知は、`navigation` と `anchor` だけ。理由で絞る規則は、保存しない（移動先の始点は、移動を頼んだアダプタが保存する）', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const saved = (await savePoints(page, testInfo, F03_PAGINATED)).target;
+      await restoreRecorded(page, testInfo, F03_PAGINATED, BASE, saved);
+      await page.evaluate((marker) => window.sp02.goToMarker(marker), F03_JUMP_MARKER);
+      const events = await eventsOf(page);
+      const reasons = reasonsOf(eventsAfter(events, 'settled'));
+      expect(countOf(reasons, 'navigation'), '移動の通知が届く').toBeGreaterThan(0);
+      expect(
+        reasons.filter((reason) => reason !== 'anchor' && reason !== 'navigation'),
+        '移動の通知は、navigation と anchor だけ',
+      ).toEqual([]);
+      expect(replaySaver(saved, events, 'by-reason'), '理由で絞る規則は、移動を保存しない').toBe(
+        saved,
+      );
+      const target = await page.evaluate(
+        (marker) => window.sp02.savedPositions(marker).target,
+        F03_JUMP_MARKER,
+      );
+      expect(
+        await compare(page, target, saved),
+        '移動先の始点は、元の位置と違う（保存するのは、アダプタ）',
+      ).toBeGreaterThan(0);
+    });
+
+    test('スクロール表示：ホイールの通知は `scroll`。理由で絞る規則は、それを保存する', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const saved = (await savePoints(page, testInfo, F03_SCROLLED)).target;
+      await restoreRecorded(page, testInfo, F03_SCROLLED, BASE, saved);
+      await quiet(page);
+      await page.mouse.move(BASE.width / 2, BASE.height / 2);
+      await page.mouse.wheel(0, WHEEL_DELTA);
+      // `scroll` は、スクロールが止まってから届く（foliate-js が、間を置いてまとめる）。届くのを待つ
+      await expect
+        .poll(async () => reasonsOf(await sinceSettled(page)), { message: 'scroll の通知が届く' })
+        .toContain('scroll');
+      const result = replaySaver(saved, await eventsOf(page), 'by-reason');
+      expect(
+        await compare(page, result, saved),
+        'ホイールで進むと、元の位置より先へ進む',
+      ).toBeGreaterThan(0);
+      expect(result, '保存される位置は、いま見えている範囲の始点').toBe(await visibleStartOf(page));
+    });
+
+    test('スクロール表示：復元の直後（静かな時間を置かずに）のホイールは、動くのに `scroll` が届かない。静かな時間を置いたあとなら、届く', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const saved = (await savePoints(page, testInfo, F03_SCROLLED)).target;
+      await restoreRecorded(page, testInfo, F03_SCROLLED, BASE, saved);
+      const before = await startOf(page);
+      await page.mouse.move(BASE.width / 2, BASE.height / 2);
+      await page.mouse.wheel(0, WHEEL_DELTA);
+      await markOf(page, 'wheeled');
+      await quiet(page);
+      expect(await startOf(page), 'ホイールで、実際には動いた').toBeGreaterThan(before);
+      expect(
+        countOf(reasonsOf(await sinceSettled(page)), 'scroll'),
+        '復元の直後の最初のスクロールの通知は、捨てられる',
+      ).toBe(0);
+      await page.mouse.wheel(0, WHEEL_DELTA);
+      await expect
+        .poll(async () => reasonsOf(await sinceSettled(page)), { message: 'scroll の通知が届く' })
+        .toContain('scroll');
+      expect(
+        replaySaver(saved, await eventsOf(page), 'by-reason'),
+        '次の通知は、捨てられた動きも含めた、いまの位置を運ぶ',
+      ).toBe(await visibleStartOf(page));
+    });
+
+    for (const scenario of [F03_SCROLLED, F04_SCROLLED, F01_SCROLLED]) {
+      test(`スクロール表示（${scenario.name}）：\`next()\` の通知は、理由が無い。理由で絞る規則は、それを保存する`, async ({
+        page,
+      }, testInfo) => {
+        await boot(page, testInfo);
+        const saved = (await savePoints(page, testInfo, scenario)).target;
+        await restoreRecorded(page, testInfo, scenario, BASE, saved);
+        await quiet(page);
+        await page.evaluate(() => window.sp02.next());
+        expect(
+          countOf(reasonsOf(await sinceSettled(page)), null),
+          '理由の無い通知が届く',
+        ).toBeGreaterThan(0);
+        // 続いて `scroll` も届く。次の試験に持ち越さないよう、届くまで待つ
+        await expect
+          .poll(async () => reasonsOf(await sinceSettled(page)), { message: 'scroll の通知が届く' })
+          .toContain('scroll');
+        const result = replaySaver(saved, await eventsOf(page), 'by-reason');
+        expect(await compare(page, result, saved), '進むと、元の位置より先へ進む').toBeGreaterThan(
+          0,
+        );
+        expect(result, '保存される位置は、いま見えている範囲の始点').toBe(
+          await visibleStartOf(page),
+        );
+      });
+    }
   });
 });
