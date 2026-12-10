@@ -41,7 +41,14 @@ export default defineConfig(({ mode }) => {
       root: resolve('src/renderer'),
       build: {
         outDir: outputOf('renderer'),
-        rolldownOptions: { input: { index: resolve('src/renderer/index.html') } },
+        rolldownOptions: {
+          input: {
+            index: resolve('src/renderer/index.html'),
+            ...(mode === 'e2e'
+              ? { 'e2e-host': resolve('src/renderer/adapters/foliate/e2e-host.html') }
+              : {}),
+          },
+        },
       },
       plugins: [react()],
     },

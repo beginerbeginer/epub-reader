@@ -124,6 +124,38 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(e2e, TEST_ONLY_NAME, 'renderer/'), []);
   });
 
+  // M1-05c：本を表示する、確認用のページ（e2e-host）と、本の置き場の仮実装（testDataRoot）。
+  // どちらも、試験用ビルドにだけ入る。本番に残ると、本番のアプリが、試験のための入り口と、
+  // 試験のための本の置き場を持つことになる。
+  test('確認用のページ（e2e-host）は、試験用ビルドの renderer にだけ出力される', () => {
+    assert.ok(
+      filesUnder(e2e).includes('renderer/adapters/foliate/e2e-host.html'),
+      `試験用ビルドに、確認用のページが無い：${filesUnder(e2e).join(', ')}`,
+    );
+    assert.deepEqual(
+      filesUnder(production).filter((file) => file.includes('e2e-host')),
+      [],
+    );
+    assert.deepEqual(filesMatching(production, /e2e-host/), []);
+  });
+
+  test('確認用のページは、foliate-js（<foliate-view>）を読み込む。本番の renderer には、まだ入っていない', () => {
+    // 検査の目が見えていることの確認：試験用ビルドの renderer に、foliate-js の要素の登録がある
+    assert.ok(
+      filesMatching(e2e, /foliate-view/, 'renderer/').length > 0,
+      '試験用ビルドの renderer に、foliate-view が無い',
+    );
+    // 本番の renderer に foliate-js が入るのは、アダプタ（M3-06）ができてから。それまでは、確認用のページのためだけに
+    // 入る。ここで、本番に入っていないことを確かめておくと、確認用のページの取り込みが、本番に漏れたときに気づける。
+    // M3-06 で、アダプタが入ったら、この検査は取り除く（確認用のページ自体の検査は、上のとおり残す）。
+    assert.deepEqual(filesMatching(production, /foliate-view/, 'renderer/'), []);
+  });
+
+  test('本の置き場の仮実装（testDataRoot）は、試験用ビルドの main にだけある', () => {
+    assert.deepEqual(filesMatching(e2e, /testDataRoot/), ['main/index.js']);
+    assert.deepEqual(filesMatching(production, /testDataRoot/), []);
+  });
+
   test('package.json の build:e2e は、試験用のモードで動かし、本番の build は、試験用のモードにも出力先にも触れない', () => {
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       readonly scripts: Readonly<Record<string, string>>;
