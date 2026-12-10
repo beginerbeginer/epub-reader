@@ -57,6 +57,11 @@ export interface FoliateRenderer extends HTMLElement {
   nextSection(): Promise<void>;
   /** 前の章の先頭へ。最初の章のときは、何も起きない。 */
   prevSection(): Promise<void>;
+  /**
+   * 本文へ、CSS を足す。文字列は、書籍の CSS のあとに足す。指定は、章を移っても残る。本文がまだ無いとき（本を開く前）は、
+   * 覚えるだけで、最初の章が表示されるときに当たる（SP-00 ⑤）。
+   */
+  setStyles(styles: string): void;
 }
 
 /**

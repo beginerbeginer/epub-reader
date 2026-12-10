@@ -17,8 +17,10 @@ import type {
   PositionRestore,
   ReaderEngine,
   RelocationCause,
+  RenderSettings,
   SectionText,
 } from '../../application/ports/reader-engine.ts';
+import { buildBookStyles } from './book-styles.ts';
 import {
   axisOfWritingMode,
   causeOfReason,
@@ -35,13 +37,14 @@ import type {
   FoliateViewElement,
   RendererRelocateDetail,
 } from './foliate-types.ts';
+import { readThemeTokens } from './theme-tokens.ts';
 
 // ReaderEngine の、foliate-js による実装（詳細設計§5.4、docs/spikes/SP-00.md「ReaderEngine と foliate-js の対応」）。
 // foliate-js を import してよいのは、このフォルダだけ（CLAUDE.md 5）。
 //
 // このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）と、移動・位置の復元・操作の順序
-// （M3-06b）。表示設定（06c）、本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索
-// （R2・R3）も同じ。黙って何もしない実装にすると、作り忘れに気づけない。
+// （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）。表示方式（06c-2）、本文の安全（06d）は、続く子のイシューで
+// 足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。黙って何もしない実装にすると、作り忘れに気づけない。
 
 type Listener = (event: EngineEvent) => void;
 
@@ -158,6 +161,11 @@ export class FoliateEngine implements ReaderEngine {
   #context: RelocateContext = 'idle';
   /** `open`・`close`・移動を、呼んだ順に1つずつ動かすための列。末尾は、いま動いているか、最後に動いた呼び出しが終わる約束。 */
   #queue: Promise<void> = Promise.resolve();
+  /**
+   * 本文の見た目の設定（`applySettings`）。覚えておき、本を開くたびに当てる。本を閉じても、残す（次に開く本にも、同じ設定を
+   * 当てる）。まだ渡されていないときは `null`（書籍の見た目のまま）。
+   */
+  #settings: RenderSettings | null = null;
 
   constructor() {
     this.#host = document.createElement('div');
@@ -221,6 +229,8 @@ export class FoliateEngine implements ReaderEngine {
       // renderer は、`view.open` が作る。`foliate-view` 自身の聞き手（`lastLocation` を更新する）が、すでに付いているので、
       // これから付ける聞き手は、それより後に動く（詳細設計§5.4）
       this.#listen(view);
+      // 最初の表示から、設定どおりに出す。章の文書ができる前に渡しておけば、paginator が、最初の章にも当てる
+      this.#applyStyles(view);
       const positionRestore = await this.#show(view, lastLocation);
       // 章の読み込みに失敗すると、foliate-js は、例外にせず、何も表示しないまま終わることがある（`view.goTo` は失敗を握る）
       if (displayedContents(view).length > 0) {
@@ -359,8 +369,37 @@ export class FoliateEngine implements ReaderEngine {
     });
   }
 
-  applySettings(): Promise<void> {
-    return Promise.reject(unimplemented('applySettings', 'M3-06c'));
+  /**
+   * 本文の見た目の設定を、覚え、開いている本があれば、すぐ当てる（詳細設計§5.4「applySettings」）。表示方式（`flow`）は、
+   * M3-06c-2 で足す。`open`・`close`・移動と同じ列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。
+   * あえてやらなかったこと：本が開いていないときに、例外にすること。覚えて、次に開く本に当てる。
+   */
+  applySettings(settings: RenderSettings): Promise<void> {
+    return this.#serialize(() => {
+      this.#settings = settings;
+      const view = this.#view;
+      if (view !== null) this.#applyStyles(view);
+      return Promise.resolve();
+    });
+  }
+
+  /**
+   * 覚えている設定から本文の CSS を組み立て、`view` に当てる。色と文字の変数が読めなかったときは、それらを足さず
+   * （大きさ・行間・余白は、そのまま当てる）、`ENGINE` の `error` を知らせる。
+   * あえてやらなかったこと：読めなかったときに、例外にすること。本は読めるので、読書を止めない。
+   */
+  #applyStyles(view: FoliateViewElement): void {
+    const settings = this.#settings;
+    const renderer = view.renderer;
+    if (settings === null || renderer === undefined) return;
+    const tokens = readThemeTokens(this.#host, settings.theme);
+    if (tokens === null) {
+      this.#emit({
+        type: 'error',
+        error: { code: 'ENGINE', detail: 'テーマの変数が読めなかった' },
+      });
+    }
+    renderer.setStyles(buildBookStyles(settings, tokens));
   }
 
   drawAnnotations(): Promise<AnnotationId[]> {

@@ -8,7 +8,7 @@
 // 依存の更新を追う費用に見合わない。
 
 export interface CssRule {
-  /** 空白と引用符を除いたセレクタ（例：`:root[data-theme=dark]`）。 */
+  /** 空白と引用符を除いたセレクタ（例：`[data-theme=dark]`）。 */
   readonly selectors: readonly string[];
   /** 宣言（プロパティ名 → 値。値は、前後の空白を除いたもの）。 */
   readonly declarations: ReadonlyMap<string, string>;

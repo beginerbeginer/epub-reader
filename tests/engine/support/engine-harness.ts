@@ -4,6 +4,7 @@ import type {
   EngineEvent,
   EngineOpened,
   Relocation,
+  RenderSettings,
   SectionInfo,
 } from '../../../src/renderer/application/ports/reader-engine.ts';
 import type { Result } from '../../../src/shared/result.ts';
@@ -341,4 +342,36 @@ export async function expectInViewport(page: Page, id: string, message?: string)
 export async function expectNotInViewport(page: Page, id: string, message?: string): Promise<void> {
   const frame = await bodyFrame(page);
   await expect(frame.locator(`#${id}`), message).not.toBeInViewport();
+}
+
+// ---------------------------------------------------------------------------------------------
+// 本文の見た目（M3-06c）
+// ---------------------------------------------------------------------------------------------
+
+/** 本文の見た目の設定を渡す（`ReaderEngine.applySettings`）。 */
+export function applySettings(page: Page, settings: RenderSettings): Promise<void> {
+  return page.evaluate((target) => window.engineHarness.engine.applySettings(target), settings);
+}
+
+/**
+ * 本文の iframe の中で、`selector` に当たる最初の要素の、計算済みスタイル。`properties` の値を、ブラウザが返す
+ * 書き方のまま（`rgb(…)`、`18px`）、プロパティ名をキーにして返す。
+ */
+export async function bodyComputed<Name extends string>(
+  page: Page,
+  selector: string,
+  properties: readonly Name[],
+): Promise<Record<Name, string>> {
+  const frame = await bodyFrame(page);
+  return frame
+    .locator(selector)
+    .first()
+    .evaluate(
+      (element, names) => {
+        const style = element.ownerDocument.defaultView?.getComputedStyle(element);
+        if (style === undefined) throw new Error('本文の window が無い');
+        return Object.fromEntries(names.map((name) => [name, style.getPropertyValue(name)]));
+      },
+      [...properties],
+    ) as Promise<Record<Name, string>>;
 }

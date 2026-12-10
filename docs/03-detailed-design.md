@@ -540,6 +540,17 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 - **`next()`・`prev()`・`nextSection()`・`prevSection()`：** `view.next()`・`view.prev()`・`view.renderer.nextSection()`・`view.renderer.prevSection()`。通知の `cause` は `user`。最後の章の先の `nextSection`、最初の章の手前の `prevSection` は、行き先がないので、何も起きない（foliate-js が、何もしない）。本の端での `next()`・`prev()` の防御は、#107 で行う（M3-06b のあと、別のプルリクエスト）。
 - **移動の通知（`jump`）：** 成功した移動のあとに、`relocate` を、**1回だけ**出す。`cause` は `jump`、`cfi` は、移動先の始点。進捗・章名・章の番号は、移動が終わったあとの `view.lastLocation` から読む（仮の値のとき〔`fraction` が有限でない〕は、出さない）。移動の最中に paginator が出す `navigation` は、`layout`（保存しない）で、そのまま届く。保存する位置は、移動が終わったあとの、この1回だけが運ぶ（`view.goTo` が返す、解いた移動先〔`index` と `anchor`〕が、そのときに要るため）。移動先の始点は、表示している文書の中で、移動先の始まりに、折りたたんだ範囲を作り、`view.getCFI(index, range)` で CFI にする。移動先は、解いた `anchor`（表示した文書を渡すと、範囲・要素・数・何も無い、のどれかを返す）で決める。範囲なら、その始まり。要素なら、その要素の始まり（`range.setStart(要素, 0)`）。数（`href` に `#` がない、章の先頭）、何も無い、または `anchor` 自体が無い（章の番号だけの移動）ときは、本文（`body`）の始まり。この CFI で復元すると、移動先が画面に出ることは、F-03・F-04 で確かめる。あえてやらなかったこと：`view.lastLocation.cfi`（見えている範囲）を、そのまま保存すること（上の「保存する位置」）。移動の最中の `navigation` を、`jump` にすること。最中の通知の位置は、移動先が決まる前のもの（章の先頭の仮の位置など）で、移動先の始点ではない。保存の対象に混ざると、移動先でなく、手前の位置が残る。
 - **位置の復元（`open` の `options.lastLocation`）：** 保存した位置を、検査せずに `view.init({ lastLocation })` へ渡さない（SP-02 ⑤）。①`view.resolveNavigation(lastLocation)` が、何も返さない、または `index` が負（章が見つからない）なら、`view.init` を呼ばずに、失敗とする（呼ぶと、何も表示されないまま、見ていない位置が履歴に入る）。②`view.init({ lastLocation })` が、例外を出したら、失敗とする。③どちらでもなければ、`'restored'`。失敗のときは、`view.goToTextStart()` で、本文の先頭を表示し、`'failed'`。どちらのときも、このあと、表示している章があることを確かめる（上の `open` の項）。復元の最中と、そのあとに届く `anchor` は、`restore`・`layout` なので、保存する位置は書き換わらない（上の通知の項）。あえてやらなかったこと：復元の失敗を、`ENGINE` のエラーにすること。本は開け、先頭から読める。位置が使えなかったことは、`positionRestore: 'failed'` で、呼ぶ側（ReaderService）が、利用者に知らせる（`POSITION_RESTORE_FAILED`。§11.3）。復元の終わりを、時間や `view.init` の完了で区切ること（下の「通知の種類と、保存の対象」）。
+- **`applySettings(settings)`：本文の見た目（M3-06c-1。表示方式の `flow` は M3-06c-2）。** 設定（`RenderSettings`）は、アダプタが覚える（本ごとに作り直さない）。本が開いていないときは、覚えるだけ。本を開くときは、`view.open()` のあと・`view.init` の前に当てる（最初の表示から、設定どおりに出す）。本が開いているときは、すぐ当てる。`open`・`close`・移動と同じ列に並べる（`open` の最中に呼ばれても、`open` が終わってから当てる）。当てかたは、`view.renderer.setStyles(css)` に、文字列を1つ渡す（SP-00 ⑤。書籍の CSS のあとに足されるので、書籍の CSS に勝つ。指定は、章を移っても残る）。`css` の宣言は、すべて `!important`。書籍の CSS の `!important` の規則にも、選択子の強さが同じか弱ければ勝つ（書籍の CSS のあとに足されるので、強さが同じなら、あとのものが勝つ）。
+  | 設定 | 当てる CSS |
+  |---|---|
+  | テーマの色 | `html, body`：背景 `--color-bg` と文字 `--color-text` を、**組で**指定する（片方だけを書籍の CSS が上書きして、読めなくなるのを避ける。UI設計書§4.3）。ダーク・セピアは、`body *` の文字色も `--color-text`（書籍の色〔見出しなど〕を置き換える。UI設計書§4.3 の【推測】）。ライトは、書籍の色を残す。リンク（`a:any-link`）は `--color-accent` |
+  | 文字の大きさ | `html { font-size: (BODY_BASE_FONT_SIZE_PX × fontScale)px }`（基準 18px。UI設計書§5） |
+  | 行間 | `html, body, body * { line-height: lineHeight }`（単位なしの倍率） |
+  | 余白 | `body { padding-inline: (margin × MARGIN_STEP_PX)px }`。`padding-inline` は、文書の組み方向に従う（横書きは左右、縦書きは上下。UI設計書§5） |
+  | 文字の種類 | `html, body, body * { font-family: … }`。`mincho` は `--font-body-mincho`、`gothic` は `--font-body-gothic`。`book` は、何も足さない（書籍の指定のまま） |
+
+  色と文字の値は、`tokens.css` の変数から、**実行時に読む**。入れ物（`element()`）の中に、`data-theme` に `settings.theme` を入れた、画面に出さない要素（`hidden`）を一時的に作り、その計算済みの変数（`--color-bg`・`--color-text`・`--color-accent`・`--font-body-mincho`・`--font-body-gothic`）を読んで、取り除く。読んだ値を、CSS の文字列に入れる（本文の iframe は、別の文書で、ホストの変数を継げない）。画面全体の `<html data-theme>` とは、関係なく決まる（設定を当てる順序に、依らない）。このため、`tokens.css` のテーマの規則は、`<html>` に限らず、`data-theme` を持つ要素に効く（§11.4）。変数が1つでも読めない（空）とき：色と文字の指定を足さず、`ENGINE` の `error` を通知する（`detail`：「テーマの変数が読めなかった」）。大きさ・行間・余白は、変数に依らないので、そのまま当てる。設定を変えても、利用者の位置は動かない（foliate-js が、組み直しのあと、見ていた位置へ戻す。通知は `anchor`〔`layout`〕で、保存の対象にならない）。
+  あえてやらなかったこと：色の値を、TypeScript の定数にも持つこと（`tokens.css` との2か所になり、食い違う）。変数が読めないときに、既定の色を、アダプタに書くこと（CLAUDE.md の必ず守ること10）。foliate-js の属性（`gap`・`margin`・`max-inline-size`）で、余白を作ること。`gap` は、画面の幅に対する割合なので、余白の px を決めるには、画面の幅を測って、割合を計算し直し続ける必要がある。`margin` は、頁を組む向きの余白（横書きの上下）で、左右ではない。本の指定する絶対値の大きさ（px・pt）を書き換えること（`html` の `font-size` は、`em`・`rem`・`%` で指定された大きさに効く。絶対値で指定した本は、文字の大きさの設定が効かない）。ルビ（`rt`・`rp`）だけ、行間を変えないこと（ルビの表示は、M3-09 で確かめる。ずれたら、そこで直す）。画像の色を変えること（`color` は、画像に効かない）。選択子の強さを上げて、クラスや id を使う書籍の `!important` の規則にも勝たせること（`:not(#x)` を重ねる細工になり、読みにくい。実際の本で、そこまでの指定は少ないと見て、強さが同じか弱い規則に勝つことを、まず確かめる）。ダーク・セピアで、書籍の要素が持つ背景色（表や囲みの背景など）を消すこと。文字の色だけを置き換えるので、書籍が背景を持つ要素の中では、文字と背景が近い色になり、読めないことがある（本の作りを残すことを優先した。実際の本で見つかったら、そのときに、イシューを立てて直す）。
 - **注釈・検索：** `drawAnnotations`・`removeAnnotation`・`sectionTexts`・`textRangeToCfi`・`highlightSearchResult`・`clearSearchHighlight` と、`selection`・`annotation-click` の通知は、R2・R3（M4・M5）で作る。それまでは、呼ぶと例外を投げる（黙って空を返すと、作り忘れに気づけない）。
 
 組み方向（`SectionInfo.axis`）は、本文文書が表示されるたびに、`view` の `load` イベントの `doc` で決める。`doc.body`（本文ルート。用語集）の計算済み `writing-mode` が `vertical-` で始まれば `vertical`、そうでなければ `horizontal`。foliate-js の paginator が、`body` の計算済みの値を読むのと同じ見方で、`html` に指定しても、`body` に指定しても、同じ値になる（`-epub-writing-mode` も、foliate-js が接頭辞を外すので、効く）。`pageProgression` は、`view.book.dir`（spine の `page-progression-direction`。`null` は `default`）で、文書が変わっても変わらない。SP-01 で確かめた、アダプタの決まり：
@@ -1164,11 +1175,11 @@ interface Notice {
 
 ### 11.4 テーマ（M3-02）
 
-UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-theme>` で切り替える。
+UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-theme>` で切り替える。規則の選択子は、`:root` に限らず `[data-theme]` にして、`data-theme` を持つ要素の中でも、同じ変数が効くようにする（M3-06c-1。エンジンが、入れ物の中に、テーマを指定した要素を作って、変数を読む。§5.4「`applySettings`」）。
 
 | 場所 | 中身 |
 |---|---|
-| `renderer/styles/tokens.css` | 色の変数（`--color-*`、`--color-highlight-*`）と、文字の変数（`--font-*`）。テーマごとの規則（`:root[data-theme='dark']` など。属性がないときは、ライト）。値を持つのは、このファイルだけ |
+| `renderer/styles/tokens.css` | 色の変数（`--color-*`、`--color-highlight-*`）と、文字の変数（`--font-*`）。テーマごとの規則（`[data-theme='dark']` など。`<html>` に限らず、`data-theme` を持つ要素に効く。`<html>` に属性がないときは、ライト）。値を持つのは、このファイルだけ |
 | `renderer/styles/base.css` | `html`・`body` の文字・背景。`tokens.css` の変数だけを使う |
 | `renderer/styles/index.css` | 上の2つを、この順に読み込む。`main.tsx` が読み込む |
 | `renderer/domain/theme.ts` | `resolveTheme(preference: ThemePreference, systemIsDark: boolean): Theme`。`system` のときは、`systemIsDark` が真なら `dark`、偽なら `light`。ほかは、渡された値を返す |
@@ -1181,6 +1192,7 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 - OS の外観を、CSS の `prefers-color-scheme` だけで切り替えること。設定の「ライト」「セピア」を、OS の外観より優先できなくなる。
 - 色の値を、TypeScript の定数にも持つこと。値の置き場所が2つになり、食い違う。試験は、CSS を読んで、値と、コントラスト比を確かめる。
 - `applyThemePreference` の引数を、`HTMLElement`・`MediaQueryList` そのままの型にすること。単体試験は Node 環境で動き（DOM を置かない。`vitest.config.ts`）、作り物を渡すのに、型の読み替え（`as`）が要る。使う部分だけの型にすれば、実物は、そのまま渡せ、作り物も、読み替えなしで渡せる。
+- テーマの規則の選択子を、`:root[data-theme='dark']` のまま、エンジンが、`<html>` の属性を読むこと。エンジンへ渡すテーマ（`RenderSettings.theme`）と、`<html>` の属性が、別々に決まるので、渡す順序で、色が食い違う。選択子を `[data-theme]` にすれば、エンジンは、渡されたテーマだけで色を決められる。
 - 描画の前に、`index.html` のインラインのスクリプトで、テーマを決めること。CSP の `script-src 'self'` を緩める必要がある（CLAUDE.md の必ず守ること6）。起動の一瞬の色は、ここでは扱わない（ウィンドウを作る側〔main〕の課題）。
 
 ## 12. Markdown書き出し
@@ -1233,6 +1245,8 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 | `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
 | `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
 | `MARGIN_RANGE` | 0〜5の段階 | 余白 |
+| `BODY_BASE_FONT_SIZE_PX` | 18 | 本文の文字の基準の大きさ（px）。文字サイズの倍率を掛けて、`html` の `font-size` にする（UI設計書§5。§5.4「`applySettings`」）。値は仮ではなく、確定 |
+| `MARGIN_STEP_PX` | 16 | 余白の1段階の大きさ（px）。段階を掛けて、本文の `padding-inline` にする（UI設計書§5）。値は仮ではなく、確定 |
 | `DEFAULT_SETTINGS` | §4.4 の既定値（`schemaVersion` は `SCHEMA_VERSION`、`theme` は `system`、`fontFamily` は `book`、`fontScale` は 1、`lineHeight` は 1.7、`margin` は 2、`horizontalFlow` は `paginated`） | 設定ファイルがないときの、設定の初期値。値は仮ではなく、確定 |
 | `TEST_USER_DATA_ENV` | `'READER_TEST_USER_DATA'` | 試験用ビルドで、データフォルダを指す環境変数の名前（§7.1）。値は仮ではなく、確定 |
 | `EXIT_CODE_TEST_BUILD_MISUSE` | 64 | 試験用ビルドが、データフォルダの指定を受けられずに終了するときの終了コード（§7.1）。値は仮ではなく、確定 |
