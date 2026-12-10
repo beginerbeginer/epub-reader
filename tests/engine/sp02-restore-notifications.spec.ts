@@ -1,5 +1,11 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
-import type { Flow, RecordedEvent, Sp02Layout, Sp02Marker } from './support/sp02-harness.ts';
+import type {
+  Flow,
+  RecordedEvent,
+  Sp02Layout,
+  Sp02Marker,
+  Sp02OpenOptions,
+} from './support/sp02-harness.ts';
 import {
   BASE,
   FONT150,
@@ -94,6 +100,46 @@ const WHEEL_DELTA = 250;
  * 終わる時間を、超える長さ。
  */
 const QUIET_MS = 700;
+
+/** 何も届かないことを見るときに待つフレームの数（60fps で、約0.5秒）。 */
+const SILENCE_FRAMES = 30;
+
+/** 無効な位置。`raw` は、`view.init` にそのまま渡したときの、素の foliate-js の振る舞い。 */
+interface InvalidPosition {
+  name: string;
+  cfi: string;
+  raw: 'first-section' | 'blank' | 'throws';
+}
+
+const INVALID_POSITIONS: InvalidPosition[] = [
+  { name: '解釈できない文字列', cfi: 'not a cfi', raw: 'first-section' },
+  { name: '空', cfi: '', raw: 'first-section' },
+  { name: '中身が空の epubcfi()', cfi: 'epubcfi()', raw: 'first-section' },
+  { name: '奇数の段階', cfi: 'epubcfi(/6/5!/4/2)', raw: 'first-section' },
+  { name: '範囲外の章', cfi: 'epubcfi(/6/998!/4/2)', raw: 'blank' },
+  { name: '章はあるが、道筋が壊れた位置', cfi: 'epubcfi(/6/4!/4/9998)', raw: 'throws' },
+  { name: '範囲の道筋が壊れた位置', cfi: 'epubcfi(/6/4!/4,/2,/9999)', raw: 'throws' },
+  { name: '`!` がない位置', cfi: 'epubcfi(/6/4)', raw: 'throws' },
+];
+
+/** 素の foliate-js の振る舞いの、試験の題に入れる説明。 */
+const RAW_BEHAVIOR: Record<InvalidPosition['raw'], string> = {
+  'first-section': '例外を出さずに、先頭の章を表示する',
+  blank: '例外を出さずに、何も表示しない',
+  throws: '例外で終わり、その章の先頭を表示する',
+};
+
+/** 有効な位置（対照）。F-03 の第2章の `p-2-16` の始まり。 */
+const VALID_POSITION = 'epubcfi(/6/4!/4/40[p-2-16])';
+/** ID の注記だけが違う有効な位置。foliate-js は、道筋で解く。 */
+const VALID_POSITION_WITH_OTHER_ID = 'epubcfi(/6/4!/4/40[nonexistent])';
+
+/** F-03 の第1章の最初の段落（本文の開始位置で、画面に出る）。 */
+const FIRST_PARAGRAPH: Sp02Marker = { section: 0, id: 'p-1-1' };
+/** F-03 の第2章の最初の段落（章の先頭）。 */
+const SECOND_CHAPTER_START: Sp02Marker = { section: 1, id: 'p-2-1' };
+/** 有効な位置（対照）が指す段落。 */
+const VALID_MARKER: Sp02Marker = { section: 1, id: 'p-2-16' };
 
 /** 割合を「0」と見るときの桁数（浮動小数点の誤差と、-0 を、同じに見る）。 */
 const FRACTION_DIGITS = 5;
@@ -206,6 +252,48 @@ const markOf = (page: Page, name: string): Promise<void> =>
 /** スクロール表示の、章の中の位置（px）。 */
 const startOf = (page: Page): Promise<number> =>
   page.evaluate(() => window.sp02.view.renderer.start);
+
+type TryOpenOptions = Pick<
+  Sp02OpenOptions,
+  'restore' | 'lastLocation' | 'settle' | 'breakSections'
+>;
+
+/** F-03（頁をめくる）を、保存の条件で開く。`view.init` の例外は、投げずに、`error` で返す。 */
+function tryOpenF03(
+  page: Page,
+  testInfo: TestInfo,
+  options: TryOpenOptions,
+): Promise<{ error: string | null }> {
+  const openOptions: Sp02OpenOptions = {
+    layout: BASE,
+    flow: 'paginated',
+    record: true,
+    ...options,
+  };
+  return page.evaluate((args) => window.sp02.tryOpen(args.url, args.openOptions), {
+    url: bookUrl(testInfo, 'F-03'),
+    openOptions,
+  });
+}
+
+/** 表示されている章の番号。 */
+const shownOf = (page: Page): Promise<number[]> => page.evaluate(() => window.sp02.shown());
+
+const waitFrames = (page: Page, frames: number): Promise<void> =>
+  page.evaluate((count) => window.sp02.waitFrames(count), frames);
+
+/** `view.close()` の例外のメッセージ。例外が出なければ null。 */
+const closeViewOf = (page: Page): Promise<string | null> =>
+  page.evaluate(() => window.sp02.closeView());
+
+const outcomeOf = (page: Page): Promise<{ status: string; error: string | null } | null> =>
+  page.evaluate(() => window.sp02.restoreOutcome());
+
+const markerStateOf = (
+  page: Page,
+  marker: Sp02Marker,
+): Promise<{ displayed: boolean; startOnScreen: boolean }> =>
+  page.evaluate((target) => window.sp02.markerState(target), marker);
 
 /** 通知が、`QUIET_MS` の間、届かなくなるまで待つ。 */
 const quiet = (page: Page): Promise<void> => page.evaluate((ms) => window.sp02.quiet(ms), QUIET_MS);
@@ -439,5 +527,158 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
         );
       });
     }
+  });
+
+  test.describe('⑤ 位置の復元に失敗するとき', () => {
+    for (const invalid of INVALID_POSITIONS) {
+      test(`素の foliate-js：${invalid.name}は、${RAW_BEHAVIOR[invalid.raw]}`, async ({
+        page,
+      }, testInfo) => {
+        // 例外と、何も表示されない状態は、そのあとの試験を壊す。1件ごとに、ページを作り直す
+        await boot(page, testInfo);
+        const { error } = await tryOpenF03(page, testInfo, {
+          lastLocation: invalid.cfi,
+          settle: false,
+        });
+        if (invalid.raw === 'throws') {
+          expect(error, 'view.init が、例外で終わる').not.toBeNull();
+          await expect
+            .poll(() => shownOf(page), { message: '位置の章が、表示される' })
+            .toEqual([SECOND_CHAPTER_START.section]);
+          expect(
+            (await markerStateOf(page, SECOND_CHAPTER_START)).startOnScreen,
+            '章の先頭が、画面に出ている',
+          ).toBe(true);
+          return;
+        }
+        expect(error, 'view.init は、例外を出さずに終わる').toBeNull();
+        if (invalid.raw === 'first-section') {
+          await expect
+            .poll(() => shownOf(page), { message: '先頭の章が、表示される' })
+            .toEqual([FIRST_PARAGRAPH.section]);
+          expect(
+            (await markerStateOf(page, FIRST_PARAGRAPH)).startOnScreen,
+            '先頭の段落が、画面に出ている',
+          ).toBe(true);
+          return;
+        }
+        await waitFrames(page, SILENCE_FRAMES);
+        expect(await shownOf(page), '待っても、何も表示されない').toEqual([]);
+        expect(
+          await closeViewOf(page),
+          '何も表示されていない view は、閉じるときにも例外が出る',
+        ).not.toBeNull();
+      });
+    }
+
+    test('守った開き方：無効な位置は、すべて、本文の開始位置で開き、失敗として返す。閉じるときに、例外が出ない', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      for (const invalid of INVALID_POSITIONS) {
+        const label = `${invalid.name}（${invalid.cfi}）`;
+        const { error } = await tryOpenF03(page, testInfo, {
+          lastLocation: invalid.cfi,
+          restore: 'guarded',
+        });
+        expect(error, `${label}：例外を出さない`).toBeNull();
+        const outcome = await outcomeOf(page);
+        expect(outcome?.status, `${label}：失敗として返す`).toBe('failed');
+        expect(outcome?.error, `${label}：理由を返す`).not.toBeNull();
+        expect(await shownOf(page), `${label}：先頭の章が、表示される`).toEqual([
+          FIRST_PARAGRAPH.section,
+        ]);
+        expect(
+          (await markerStateOf(page, FIRST_PARAGRAPH)).startOnScreen,
+          `${label}：先頭の段落が、画面に出ている`,
+        ).toBe(true);
+        expect(await closeViewOf(page), `${label}：閉じるときに、例外が出ない`).toBeNull();
+      }
+    });
+
+    test('壊れた章（読み込みに失敗する）：素のままなら、`view.init` が例外で終わり、何も表示されない。守った開き方は、本文の開始位置で開く', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const raw = await tryOpenF03(page, testInfo, {
+        lastLocation: VALID_POSITION,
+        breakSections: [VALID_MARKER.section],
+        settle: false,
+      });
+      expect(raw.error, 'view.init が、例外で終わる').not.toBeNull();
+      await waitFrames(page, SILENCE_FRAMES);
+      expect(await shownOf(page), '何も表示されない').toEqual([]);
+
+      const guarded = await tryOpenF03(page, testInfo, {
+        lastLocation: VALID_POSITION,
+        breakSections: [VALID_MARKER.section],
+        restore: 'guarded',
+      });
+      expect(guarded.error, '守った開き方は、例外を出さない').toBeNull();
+      expect((await outcomeOf(page))?.status, '失敗として返す').toBe('failed');
+      expect(await shownOf(page), '先頭の章が、表示される').toEqual([FIRST_PARAGRAPH.section]);
+      expect(
+        (await markerStateOf(page, FIRST_PARAGRAPH)).startOnScreen,
+        '先頭の段落が、画面に出ている',
+      ).toBe(true);
+    });
+
+    test('対照：有効な位置は、守った開き方でも、その位置で開く。ID の注記だけが違う位置も、道筋で解いて開く。位置が無ければ、本文の開始位置で開く', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      for (const cfi of [VALID_POSITION, VALID_POSITION_WITH_OTHER_ID]) {
+        const { error } = await tryOpenF03(page, testInfo, {
+          lastLocation: cfi,
+          restore: 'guarded',
+        });
+        expect(error, `${cfi}：例外を出さない`).toBeNull();
+        expect(await outcomeOf(page), `${cfi}：位置で開く`).toEqual({
+          status: 'restored',
+          error: null,
+        });
+        expect(await shownOf(page), `${cfi}：位置の章が、表示される`).toEqual([
+          VALID_MARKER.section,
+        ]);
+        expect(
+          (await markerStateOf(page, VALID_MARKER)).startOnScreen,
+          `${cfi}：位置の段落が、画面に出ている`,
+        ).toBe(true);
+      }
+      await tryOpenF03(page, testInfo, { restore: 'guarded' });
+      expect(await outcomeOf(page), '位置が無ければ、本文の開始位置で開く').toEqual({
+        status: 'start',
+        error: null,
+      });
+      expect(await shownOf(page), '先頭の章が、表示される').toEqual([FIRST_PARAGRAPH.section]);
+    });
+
+    test('復元に失敗した本：理由で絞る規則は、無効な位置を保ち、利用者が動かすと、有効な位置に変わる。素直な規則は、無効な位置を、すぐ上書きする', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      for (const invalid of INVALID_POSITIONS) {
+        const label = `${invalid.name}（${invalid.cfi}）`;
+        await tryOpenF03(page, testInfo, { lastLocation: invalid.cfi, restore: 'guarded' });
+        const restored = await eventsOf(page);
+        expect(
+          replaySaver(invalid.cfi, restored, 'by-reason'),
+          `${label}：理由で絞る規則は、無効な位置を保つ`,
+        ).toBe(invalid.cfi);
+        expect(
+          replaySaver(invalid.cfi, restored, 'naive'),
+          `${label}：素直な規則は、本文の開始位置で、上書きする`,
+        ).not.toBe(invalid.cfi);
+        await page.evaluate(() => window.sp02.next());
+        const moved = replaySaver(invalid.cfi, await eventsOf(page), 'by-reason');
+        expect(moved, `${label}：利用者が動かすと、いまの位置を保存する`).toBe(
+          await visibleStartOf(page),
+        );
+        await tryOpenF03(page, testInfo, { lastLocation: moved, restore: 'guarded' });
+        expect((await outcomeOf(page))?.status, `${label}：保存した位置で、次は開ける`).toBe(
+          'restored',
+        );
+      }
+    });
   });
 });

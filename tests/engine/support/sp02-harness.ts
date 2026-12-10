@@ -48,6 +48,26 @@ export interface Sp02OpenOptions {
   lastLocation?: string;
   /** `true` なら、`foliate-view` が出す通知を、`events()` に記録する（M1-02b。復元の途中の通知を見る）。 */
   record?: boolean;
+  /**
+   * 位置の渡し方（M1-02b。無効な位置の試験）。
+   * - `raw`（既定）：`view.init` に、そのまま渡す。素の foliate-js の振る舞いを見る。
+   * - `guarded`：解決できて、章が範囲内で、`view.init` が例外を出さないときだけ、その位置で開く。
+   *   どれかに当たったら、本文の開始位置（`goToTextStart`）で開き、`restoreOutcome()` に失敗と残す。
+   *   アダプタ（M3-06）が、あとで本番のコードとして書くことの下書き。
+   */
+  restore?: 'raw' | 'guarded';
+  /** `false` なら、開いたあとに、組みが落ち着くのを待たない（何も表示されない位置を、試すため）。既定は `true`。 */
+  settle?: boolean;
+  /** 指定した章（spine の番号）の読み込みを、失敗させる（壊れた章の再現）。 */
+  breakSections?: number[];
+}
+
+/** 位置を渡した復元の結果（`restore: 'guarded'` のときだけ）。 */
+export interface RestoreOutcome {
+  /** `start`：位置が無く、本文の開始位置で開いた。`restored`：位置で開いた。`failed`：位置が使えず、本文の開始位置で開いた。 */
+  status: 'start' | 'restored' | 'failed';
+  /** 失敗の理由。失敗でなければ null。 */
+  error: string | null;
 }
 
 /**
@@ -125,6 +145,19 @@ export interface Sp02Harness {
    * `lastLocation` があれば、そこへ復元し、組みが落ち着くまで待つ。
    */
   open(url: string, options: Sp02OpenOptions): Promise<void>;
+  /**
+   * `open` と同じに開くが、`view.init` の例外を、投げずに返す（無効な位置の試験）。何も表示されない位置の
+   * ために、`settle: false` を渡せる。
+   */
+  tryOpen(url: string, options: Sp02OpenOptions): Promise<{ error: string | null }>;
+  /** 表示されている章の番号（spine）。 */
+  shown(): number[];
+  /** 描画のフレームを、`frames` 回、待つ。届くものがない（何も起きないこと）を見るために、区切る。 */
+  waitFrames(frames: number): Promise<void>;
+  /** `view.close()` を呼ぶ。例外が出たら、そのメッセージ。出なければ null。 */
+  closeView(): string | null;
+  /** 直前の `open`・`tryOpen` が `restore: 'guarded'` だったときの、復元の結果。そうでなければ null。 */
+  restoreOutcome(): RestoreOutcome | null;
   /** 組みが落ち着くまで待つ（位置・大きさ・読み込みが、続くフレームで変わらない）。 */
   settle(): Promise<void>;
   /** 開いたあとで、条件を変える（画面の幅・高さ、文字の大きさ）。変えたあと、組みが落ち着くまで待つ。 */
@@ -353,33 +386,118 @@ export async function installSp02Harness(root: string): Promise<void> {
     return [location.cfi, content.index, start, size, viewSize].join('|');
   };
 
+  /** 直前の `open` の、位置を渡した復元の結果（`restore: 'guarded'` のとき）。 */
+  let outcome: RestoreOutcome | null = null;
+
+  /**
+   * 守った開き方。位置が解決できない、章が範囲外、`view.init` が例外で終わる、のどれかなら、本文の開始位置で
+   * 開き直し、失敗として返す。何も表示されない状態にも、例外のあとの中途半端な状態にも、しない。
+   * 範囲外の章は、`view.init` を呼ぶ前に止める（呼ぶと、表示されないまま、見ていない位置が履歴に入る）。
+   */
+  const guardedInit = async (
+    view: Sp02View,
+    lastLocation: string | undefined,
+  ): Promise<RestoreOutcome> => {
+    if (lastLocation === undefined) {
+      await view.init({ showTextStart: true });
+      return { status: 'start', error: null };
+    }
+    const fallBack = async (error: string): Promise<RestoreOutcome> => {
+      await view.goToTextStart();
+      return { status: 'failed', error };
+    };
+    const resolved = view.resolveNavigation(lastLocation);
+    if (!resolved) return fallBack('位置が解決できない');
+    if (!(resolved.index >= 0 && resolved.index < view.book.sections.length))
+      return fallBack('章が範囲外');
+    try {
+      await view.init({ lastLocation });
+    } catch (cause) {
+      return fallBack(String(cause));
+    }
+    return { status: 'restored', error: null };
+  };
+
+  /** `open`・`tryOpen` の本体。`tolerant` が真なら、`view.init` の例外を、投げずに返す。 */
+  const openView = async (
+    url: string,
+    options: Sp02OpenOptions,
+    tolerant: boolean,
+  ): Promise<{ error: string | null }> => {
+    const { layout, flow, lastLocation, record, restore = 'raw', settle = true } = options;
+    if (opened) {
+      // 何も表示されていない view（範囲外の位置を、素のまま渡して開いたもの）は、閉じるときにも例外が出る。
+      // 前の試験の壊れを、次に持ち込まないよう、閉じる例外は捨てて、外す
+      try {
+        opened.close();
+      } catch {
+        // 閉じられなくても、外せば、画面から消える
+      }
+      opened.remove();
+      opened = null;
+    }
+    outcome = null;
+    const view = document.createElement('foliate-view') as Sp02View;
+    // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
+    view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
+    document.body.append(view);
+    opened = view;
+    await view.open(url);
+    recorded = [];
+    for (const index of options.breakSections ?? []) {
+      const section = view.book.sections[index];
+      if (!section) throw new Error(`章 ${String(index)} がない`);
+      section.load = () =>
+        Promise.reject(new Error(`章 ${String(index)} の読み込みに失敗（試験で壊した）`));
+    }
+    if (record) attachRecorder(view);
+    // 表示方式と文字の大きさは、章を読み込む前に当てる（読み込みの途中で変えると、組みが崩れる。SP-01）
+    view.renderer.setAttribute('flow', flow);
+    view.renderer.setStyles(fontCss(layout.fontPercent));
+    harness.mark('init-start');
+    let error: string | null = null;
+    try {
+      if (restore === 'guarded') outcome = await guardedInit(view, lastLocation);
+      else await view.init(lastLocation === undefined ? { showTextStart: true } : { lastLocation });
+    } catch (cause) {
+      if (!tolerant) throw cause;
+      error = String(cause);
+    }
+    harness.mark('init-resolved');
+    if (settle) await harness.settle();
+    harness.mark('settled');
+    return { error };
+  };
+
   const harness: Sp02Harness = {
     CFI,
     get view() {
       return viewOf();
     },
-    async open(url, { layout, flow, lastLocation, record }) {
-      if (opened) {
-        opened.close();
-        opened.remove();
-        opened = null;
+    async open(url, options) {
+      await openView(url, options, false);
+    },
+    tryOpen(url, options) {
+      return openView(url, options, true);
+    },
+    shown() {
+      return viewOf()
+        .renderer.getContents()
+        .map((content) => content.index);
+    },
+    async waitFrames(frames) {
+      for (let frame = 0; frame < frames; frame += 1) await nextFrame();
+    },
+    closeView() {
+      try {
+        viewOf().close();
+        return null;
+      } catch (cause) {
+        return String(cause);
       }
-      const view = document.createElement('foliate-view') as Sp02View;
-      // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
-      view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
-      document.body.append(view);
-      opened = view;
-      await view.open(url);
-      recorded = [];
-      if (record) attachRecorder(view);
-      // 表示方式と文字の大きさは、章を読み込む前に当てる（読み込みの途中で変えると、組みが崩れる。SP-01）
-      view.renderer.setAttribute('flow', flow);
-      view.renderer.setStyles(fontCss(layout.fontPercent));
-      harness.mark('init-start');
-      await view.init(lastLocation === undefined ? { showTextStart: true } : { lastLocation });
-      harness.mark('init-resolved');
-      await harness.settle();
-      harness.mark('settled');
+    },
+    restoreOutcome() {
+      return outcome;
     },
     async settle() {
       const view = viewOf();
