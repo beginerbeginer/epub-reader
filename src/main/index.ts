@@ -9,15 +9,21 @@ import { resolveDevServerOrigin } from './security/policy.ts';
 import type { SecurityOptions } from './security/types.ts';
 import { testDataRoot } from './test-hooks/data-root.ts';
 import { prepareTestBuild } from './test-hooks/index.ts';
+import { installSecurityLog } from './test-hooks/security-log.ts';
 
 // 開発サーバーのオリジン（pnpm dev のときだけ。詳細設計§7.1「開発サーバーの扱い」）。配布した .app と試験用ビルドでは null。
 // 試験用ビルドが見ないのは、実Electronの試験が、本番と同じ経路（app://ui）を確かめるため。
+//
+// observer（止めた・断ったことの記録の受け口。詳細設計§7.2）は、試験用ビルドだけが渡す。記録は main の globalThis に置き、
+// 実Electronの試験が app.evaluate で読む（SEC-02〜04。テスト計画書§6）。本番のビルドでは、`__READER_TEST_HOOKS__` が偽に
+// 置き換わり、この分岐と import は、バンドルから消える。最初の要求（画面の読み込み）より前に置くので、ここで作る。
 const securityOptions: SecurityOptions = {
   devServerOrigin: resolveDevServerOrigin({
     env: process.env,
     packaged: app.isPackaged,
     testBuild: __READER_TEST_HOOKS__,
   }),
+  ...(__READER_TEST_HOOKS__ ? { observer: installSecurityLog(globalThis) } : {}),
 };
 
 // 緩めてはいけない webPreferences（CLAUDE.md 6）。画面は、app://ui/index.html（開発時だけ、開発サーバー）から読む。
