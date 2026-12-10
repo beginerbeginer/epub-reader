@@ -27,10 +27,10 @@ import { expect, test } from './support/reader-app.ts';
 // - ルビの位置を、ピクセル数で断定すること。位置は、左右・上下の関係だけで見る。ピクセル数は、フォントで変わる。
 // - 親文字の矩形と `rt` の矩形の、端の隙間（誤差1px）で見ること。親文字の `Range` の矩形は、フォントの上下の余白を含むので、
 //   `rt` の矩形と、フォントによって 0〜8px 重なる（実測は docs/spikes/SP-01.md）。端の隙間で見ると、フォントを変えただけで落ちる。
-//   `rt` の中心が、親文字の中心より、縦書きは右、横書きは上にあるかで見る。エンジン契約試験の判定（端の隙間）は、#98 で、これに合わせる。
+//   `rt` の中心が、親文字の中心より、縦書きは右、横書きは上にあるかで見る。エンジン契約試験も、同じ見方に直した（#98）。
 // - 見た目の画像比較。確認用のページは、画面ではなく、実験の道具。見た目の試験は、画面（M3）の仕事。
 // - エンジン契約試験の測り方（tests/engine/sp01-vertical-writing.spec.ts）との共有。向こうは、`tsconfig.web.json`（DOM あり）、
-//   こちらは、DOM を持たない型検査で、測る場所（ブラウザの中・本文のフレームの中）も違う。別に書いた（判定を合わせるのは #98）。
+//   こちらは、DOM を持たない型検査で、測る場所（ブラウザの中・本文のフレームの中）も違う。別に書いた（見方は、同じ。#98）。
 
 /** 位置の誤差（px）。テスト計画書§5.3。 */
 const TOLERANCE = 1;
@@ -85,6 +85,7 @@ interface FrameElement {
 interface FrameRange {
   setStartBefore(node: object): void;
   setEndBefore(node: object): void;
+  selectNodeContents(node: object): void;
   toString(): string;
   getBoundingClientRect(): Rect;
 }
@@ -128,6 +129,22 @@ function measureRuby(frame: Frame, id: string): Promise<RubyMeasure> {
         (rp) => page.getComputedStyle(rp).display,
       ),
     };
+  }, id);
+}
+
+/**
+ * ルビ（`<ruby id="…">`）の、親文字のテキストノードだけの矩形。`measureRuby` とは別の測り方で、親文字の
+ * 矩形を確かめるのに使う。中心の前後で見ると、親文字の矩形に `ruby` 要素の矩形（`rt` を含む）を使っても
+ * 通ってしまうので、測り方そのものを確かめる。
+ */
+function baseTextRect(frame: Frame, id: string): Promise<Rect> {
+  return frame.evaluate((target) => {
+    const page = globalThis as unknown as FrameGlobals;
+    const text = page.document.getElementById(target)?.firstChild;
+    if (text === null || text === undefined) throw new Error(`#${target} に、親文字がない`);
+    const textRange = page.document.createRange();
+    textRange.selectNodeContents(text);
+    return JSON.parse(JSON.stringify(textRange.getBoundingClientRect())) as Rect;
   }, id);
 }
 
@@ -267,6 +284,9 @@ test.describe('SP-01 ⑦ 実Electronでの F-04 のルビの表示（確認用�
       const measure = await measureRuby(frame, ruby.id);
       expect(measure.baseText, `${ruby.id}：親文字`).toBe(ruby.base);
       expect(measure.readingText, `${ruby.id}：読み`).toBe(ruby.reading);
+      expect(measure.base, `${ruby.id}：親文字の矩形は、親文字のテキストだけの矩形`).toEqual(
+        await baseTextRect(frame, ruby.id),
+      );
       expect(measure.rtDisplay, `${ruby.id}：rt の display`).toBe('ruby-text');
       expect(isNonEmpty(measure.rt), `${ruby.id}：rt の矩形が、空でない`).toBe(true);
       expect(isNonEmpty(measure.base), `${ruby.id}：親文字の矩形が、空でない`).toBe(true);

@@ -31,6 +31,9 @@ import {
 //   試験データに、他の書き方がない。
 // - Electron・CSP・通信遮断の下では動かさない。エンジン契約試験は、Vite 開発サーバー上の Chromium で
 //   動く（docs/05 §2）。本の CSS が CSP に止められる問題と、その下でのルビは、M1-05・M1-01d の受け持ち。
+// - ルビの位置を、端の隙間（rt の左端と、親文字の右端）では見ない。親文字の矩形（テキストの Range）は
+//   フォントの上下の余白を含み、rt との重なりが、フォントで 0〜8px 変わる。1px の誤差の端の判定は、
+//   フォントを替えると落ちる。rt の中心が、親文字の中心より右にあるかで見る（docs/05 §5.3）。
 // - 待つときは、時間でなく状態を待つ（waitForTimeout を使わない）。組みが落ち着くのは、続く2フレームの
 //   前後で、画面内の段落とスクロール位置が変わらなくなったとき。
 
@@ -82,6 +85,21 @@ const KUSAMAKURA = {
 
 /** 位置の誤差（px）。docs/05 §5.3。 */
 const TOLERANCE = 1;
+
+/**
+ * ルビの位置の試験で、本文に指定するフォント。親文字の矩形が rt に食い込む量は、フォントで変わる
+ * （この作業場の Chromium で 0〜5.5px。docs/spikes/SP-01.md）。名前つきのフォントは、無い環境では、
+ * 次の候補に落ちる（その場合、同じ見た目の確認になるだけで、落ちはしない）。
+ */
+const FONT_FAMILIES = [
+  'serif',
+  'sans-serif',
+  'monospace',
+  '"Noto Sans CJK JP", sans-serif',
+  '"IPAGothic", sans-serif',
+  '"Hiragino Sans", sans-serif',
+  '"Hiragino Mincho ProN", serif',
+] as const;
 
 /** 組みが落ち着いたと見なすために、続けて待つフレームの数。 */
 const SETTLE_FRAMES = 2;
@@ -267,16 +285,27 @@ function horizontalOrderProblems(boxes: readonly Box[]): string[] {
   });
 }
 
-/** ルビが、縦書きの配置になっている（rt が親文字の右。親文字と重ならず、同じ高さの範囲にある）。 */
+const centerX = (box: Box): number => (box.left + box.right) / 2;
+const centerY = (box: Box): number => (box.top + box.bottom) / 2;
+
+/**
+ * ルビが、縦書きの配置になっている：rt の中心が、親文字の中心より、誤差を超えて右にあり、親文字と
+ * 同じ高さの範囲にある。
+ *
+ * rt の左端と親文字の右端の隙間では見ない。親文字の矩形（テキストの `Range`）は、フォントの上下の
+ * 余白を含むので、rt の矩形がそこへ、フォントによって 0〜8px 食い込む。隙間を 1px の誤差で見ると、
+ * フォントを替えただけで落ちる。中心の差は、フォントと大きさ（12・16・24px）を替えて測っても、9px 以上
+ * あり、誤差の 1px と間違えない（docs/05 §5.3、docs/spikes/SP-01.md）。
+ */
 function rubyProblems(measure: RubyMeasure, label: string): string[] {
   const problems: string[] = [];
   if (measure.rtDisplay !== 'ruby-text')
     problems.push(`${label}：rt の display が ruby-text でない（${measure.rtDisplay}）`);
   if (!(measure.rt.right > measure.rt.left && measure.rt.bottom > measure.rt.top))
     problems.push(`${label}：rt の矩形が空`);
-  if (measure.rt.left < measure.base.right - TOLERANCE)
+  if (centerX(measure.rt) - centerX(measure.base) <= TOLERANCE)
     problems.push(
-      `${label}：rt の左端（${String(measure.rt.left)}）が、親文字の右端（${String(measure.base.right)}）より左`,
+      `${label}：rt の中心（${String(centerX(measure.rt))}）が、親文字の中心（${String(centerX(measure.base))}）より右にない`,
     );
   if (measure.rt.top >= measure.base.bottom || measure.rt.bottom <= measure.base.top)
     problems.push(`${label}：rt が、親文字と同じ高さの範囲にない`);
@@ -310,6 +339,22 @@ const measureRuby = (page: Page, id: string): Promise<RubyMeasure> =>
     const element = doc.getElementById(target);
     if (!element) throw new Error(`${target} がない`);
     return window.sp01.rubyMeasure(element);
+  }, id);
+
+/**
+ * 要素 `id`（ruby）の、親文字のテキストノードだけの矩形。足場（`rubyMeasure`）とは別の測り方で、
+ * 親文字の矩形を確かめるのに使う。ruby 要素の矩形は、rt を含むので使えない。
+ */
+const baseTextBox = (page: Page, id: string): Promise<Box> =>
+  page.evaluate((target) => {
+    const { doc } = window.sp01.current();
+    const text = doc.getElementById(target)?.firstChild;
+    if (text?.nodeType !== Node.TEXT_NODE)
+      throw new Error(`${target} の最初の子が、テキストでない`);
+    const range = doc.createRange();
+    range.selectNodeContents(text);
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
   }, id);
 
 /** 表示中の文書の、要素 `id` の、2桁の数字の測定。 */
@@ -425,7 +470,8 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
       ).toHaveLength(1);
     });
 
-    test('ルビ：rt が親文字の右にあれば通り、左・上・重なりは捉える', () => {
+    test('ルビ：rt の中心が親文字の中心より右にあれば通り（食い込みは問わない）、右にないもの（左・上・真上）は捉える', () => {
+      // 親文字は、左100・右120（幅20）・上0・下40。中心の x は 110。
       const measure = (rt: Box, rtDisplay = 'ruby-text'): RubyMeasure => ({
         base: box(100, 0, 20, 40),
         rt,
@@ -433,14 +479,27 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
         readingText: 'やまみち',
         rtDisplay,
       });
+      // 幅10の rt を、中心が x になるように置く。
+      const rtCenteredAt = (x: number): Box => box(x - 5, 0, 10, 40);
       expect(rubyProblems(measure(box(120, 0, 10, 40)), 'ルビ'), '右に隣り合う').toEqual([]);
+      // 親文字の矩形は、フォントの余白を含み、rt に食い込む。食い込みは、判定に関係しない。
+      for (const overlap of [TOLERANCE, TOLERANCE + 0.5, 5, 8]) {
+        expect(
+          rubyProblems(measure(box(120 - overlap, 5, 10, 30)), 'ルビ'),
+          `親文字の矩形に ${String(overlap)}px 食い込んでも、中心が右なら通る`,
+        ).toEqual([]);
+      }
       expect(
-        rubyProblems(measure(box(120 - TOLERANCE, 5, 10, 30)), 'ルビ'),
-        '誤差内の重なり',
+        rubyProblems(measure(rtCenteredAt(110 + TOLERANCE)), 'ルビ'),
+        '中心の差が、誤差ちょうど',
+      ).not.toEqual([]);
+      expect(
+        rubyProblems(measure(rtCenteredAt(110 + TOLERANCE + 0.5)), 'ルビ'),
+        '中心の差が、誤差を超える',
       ).toEqual([]);
       expect(
-        rubyProblems(measure(box(120 - TOLERANCE - 0.5, 0, 10, 40)), 'ルビ'),
-        '誤差を超えて、親文字に重なる',
+        rubyProblems(measure(rtCenteredAt(110)), 'ルビ'),
+        '親文字の真上（中心が同じ）',
       ).not.toEqual([]);
       expect(rubyProblems(measure(box(80, 0, 10, 40)), 'ルビ'), '左にある').not.toEqual([]);
       expect(
@@ -449,9 +508,14 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
       ).not.toEqual([]);
       expect(
         rubyProblems(measure(box(120, 40, 10, 10)), 'ルビ'),
-        '右でも、親文字と同じ高さの範囲にない',
+        '右でも、親文字と同じ高さの範囲にない（下）',
       ).not.toEqual([]);
-      expect(rubyProblems(measure(box(120, 0, 0, 0)), 'ルビ'), '矩形が空').not.toEqual([]);
+      expect(
+        rubyProblems(measure(box(120, -10, 10, 10)), 'ルビ'),
+        '右でも、親文字と同じ高さの範囲にない（上）',
+      ).not.toEqual([]);
+      // 中心は右で、高さの範囲の中にある。空の検査だけが、捉える。
+      expect(rubyProblems(measure(box(125, 10, 0, 0)), 'ルビ'), '矩形が空').not.toEqual([]);
       expect(
         rubyProblems(measure(box(120, 0, 10, 40), 'none'), 'ルビ'),
         'rt の display が ruby-text でない（rt が表示されない）',
@@ -568,6 +632,11 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
           const measure = await measureRuby(page, ruby.id);
           expect(measure.baseText, `${ruby.id}：親文字`).toBe(ruby.base);
           expect(measure.readingText, `${ruby.id}：読み`).toBe(ruby.reading);
+          // 中心の前後で見ると、親文字の矩形に ruby 要素の矩形（rt を含む）を使っても、通ってしまう。
+          // 足場が、親文字のテキストだけを測っていることを、別の測り方で確かめる。
+          expect(measure.base, `${ruby.id}：親文字の矩形は、親文字のテキストだけの矩形`).toEqual(
+            await baseTextBox(page, ruby.id),
+          );
           expect(rubyProblems(measure, ruby.id), `${ruby.id}：ルビの位置`).toEqual([]);
         }
       }
@@ -595,7 +664,7 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
       ).toEqual([]);
     });
 
-    test('対照：横書きに上書きすると、rt は親文字の右になく、上に出る（測り方が、横書きの配置を見逃さない）', async ({
+    test('対照：横書きに上書きすると、rt の中心は親文字の右になく、上に出る（測り方が、横書きの配置を見逃さない）', async ({
       page,
     }, testInfo) => {
       const expected = await expectedOf<ExpectedF04>(page, testInfo, 'F-04');
@@ -609,13 +678,46 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
         doc.documentElement.style.setProperty('writing-mode', 'horizontal-tb', 'important');
       });
       const measure = await measureRuby(page, ruby.id);
-      expect(measure.rt.left, 'rt の左端が、親文字の右端より、左にある').toBeLessThan(
-        measure.base.right - TOLERANCE,
-      );
-      expect(measure.rt.bottom, 'rt が、親文字の上にある').toBeLessThanOrEqual(
-        measure.base.top + TOLERANCE,
-      );
+      expect(
+        centerX(measure.rt) - centerX(measure.base),
+        'rt の中心が、親文字の中心より、右に出ていない',
+      ).toBeLessThanOrEqual(TOLERANCE);
+      expect(
+        centerY(measure.base) - centerY(measure.rt),
+        'rt の中心が、親文字の中心より、上にある',
+      ).toBeGreaterThan(TOLERANCE);
       expect(rubyProblems(measure, ruby.id), '縦書きの配置の検査には、通らない').not.toEqual([]);
+    });
+
+    test('フォントを替えても、rt の中心は親文字の右にある（親文字の矩形の食い込みに、判定が揺れない）', async ({
+      page,
+    }, testInfo) => {
+      const expected = await expectedOf<ExpectedF04>(page, testInfo, 'F-04');
+      const [ruby] = expected.ruby;
+      const [chapter] = expected.chapters;
+      if (!ruby || !chapter) throw new Error('期待値に、ルビか章がない');
+      await openBook(page, testInfo, 'F-04');
+      await showChapter(page, chapter);
+      for (const fontFamily of FONT_FAMILIES) {
+        const applied = await page.evaluate((family) => {
+          const { doc } = window.sp01.current();
+          doc.documentElement.style.setProperty('font-family', family, 'important');
+          const view = doc.defaultView;
+          if (!view) throw new Error('本文の window がない');
+          return view.getComputedStyle(doc.body).fontFamily;
+        }, fontFamily);
+        // 計算済みの値は、空白のない名前（IPAGothic）の引用符を外して返すので、引用符を除いて比べる。
+        expect(
+          applied.replaceAll('"', ''),
+          `${fontFamily}：指定したフォントが、本文に効いている`,
+        ).toBe(fontFamily.replaceAll('"', ''));
+        const measure = await measureRuby(page, ruby.id);
+        expect(measure.baseText, `${fontFamily}：親文字`).toBe(ruby.base);
+        expect(
+          rubyProblems(measure, `${ruby.id}（${fontFamily}）`),
+          `${fontFamily}：ルビの位置`,
+        ).toEqual([]);
+      }
     });
   });
 
