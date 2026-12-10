@@ -7,6 +7,7 @@ import { guardWebContents } from './security/guard-web-contents.ts';
 import { installSecurity } from './security/install-security.ts';
 import { resolveDevServerOrigin } from './security/policy.ts';
 import type { SecurityOptions } from './security/types.ts';
+import { testDataRoot } from './test-hooks/data-root.ts';
 import { prepareTestBuild } from './test-hooks/index.ts';
 
 // 開発サーバーのオリジン（pnpm dev のときだけ。詳細設計§7.1「開発サーバーの扱い」）。配布した .app と試験用ビルドでは null。
@@ -65,8 +66,11 @@ void app.whenReady().then(() => {
   // IPC の登録（M2-05）と、データフォルダの検証（M2-03）は、このあとの作業で、この間に入る。
   installSecurity(session.defaultSession, securityOptions);
   installAppProtocol(protocol, {
-    // データフォルダの検証と有効世代（M2-03）ができるまでは、使えない（本・表紙の要求は 503 になる）
+    // データフォルダの検証と有効世代（M2-03）ができるまでは、使えない（本・表紙の要求は 503 になる）。
+    // 試験用ビルドだけは、試験が置いた本を読めるように、仮の置き場を返す（詳細設計§7.1「本の置き場（仮）」。M2-04 で消す）。
+    // 本番のビルドでは、`__READER_TEST_HOOKS__` が偽に置き換わり、この分岐と import は、バンドルから消える。
     dataRoot: () => {
+      if (__READER_TEST_HOOKS__) return testDataRoot(app.getPath('userData'));
       throw new Error('データフォルダは、まだ使えない（M2-03）');
     },
     appRoot: join(import.meta.dirname, '../renderer'),

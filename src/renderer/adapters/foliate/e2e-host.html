@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <title>確認用のページ（試験用ビルドだけ）</title>
+    <style>
+      /* 本の表示領域。どの環境でも、試験が同じ配置を見られるように、決まった大きさで置く */
+      foliate-view {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 800px;
+        height: 600px;
+      }
+      /* 読み込みの状態は、本の表示領域の下に出す（表示領域に重ねない） */
+      #status {
+        position: fixed;
+        top: 600px;
+        left: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status" data-testid="host-status" data-state="loading">読み込み中</div>
+    <div id="book" data-testid="book-host"></div>
+    <script type="module" src="./e2e-host.ts"></script>
+  </body>
+</html>

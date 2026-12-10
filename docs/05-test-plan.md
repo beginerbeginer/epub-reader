@@ -45,6 +45,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。⑤呼ぶ側が `environment` で渡した環境変数を、アプリの環境に足す（補助が決めた値より、あとに足すので、上書きできる。試験用ビルドに起動を断らせる試験や、のちの、試験用の仕掛けを動かす環境変数に使う）。
 - 試験用ビルドが無いとき（`out-e2e/main/index.js` が無い）は、補助が「先に `pnpm build:e2e` を動かす」と示して、落ちる。
 - 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。起動に失敗したとき（`_electron.launch` が例外を投げたとき）は、補助が作った一時フォルダを、その場で消し、元の例外をそのまま投げ直す（Playwright は、起動に失敗すると、プロセスを止めてから例外を投げるので、消したあとにアプリが書き込むことはない）。呼ぶ側が `userDataDir` で渡したフォルダは、呼ぶ側のものなので、消さない。
+- 本を表示する試験のための、確認用のページと、本の置き場（M1-05c）：試験用ビルドだけに、本を `<foliate-view>` で表示するページ（`app://ui/adapters/foliate/e2e-host.html?book=<bookId>`）が入り、`dataRoot` が、`<userData>/ReaderData/sets/e2e` を指す（詳細設計§7.1）。試験は、補助 `tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、試験データの本を、その置き場に置く（`bookId` は、本のバイト列の SHA-256）。置いて、ページで開いて、`ready` まで待つ補助が `tests/e2e/support/book-host.ts` の `openBookInHost(reader, epubPath)`（`error` になったときは、ページが示した理由を添えて、例外にする）、本文（blob: の URL の iframe）のフレームを、指定した要素で取る補助が `bookFrameWith(window, id)`。アダプタ（M3-06）と、有効世代（M2-03・M2-04）ができたら、実際の画面と置き場を使う試験に置き換える。
 - 技術スパイク SP-07a が、この仕組みの成立を確かめる（`tests/e2e/sp07a-electron-automation.spec.ts`。記録は `docs/spikes/SP-07a.md`）。
 
 ## 3. 試験データ
@@ -171,7 +172,7 @@ M0-07 で作る最小版。ほかの合成本（F-04 以降）を足すときも
 | `repeatedWord.occurrences[]` | 本全体を読む順に並べた、重ならない出現。`ordinal` は1から数える。`start`・`end` は、`paragraphId` の段落の本文テキストの中の位置 |
 | `figure.afterParagraphId` | 図は、この段落の直後にある |
 
-JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、EPUBの中の段落・目次・リンク・画像と1つずつ突き合わせて確かめる。
+JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、EPUBの中の段落・目次・リンク・画像と1つずつ突き合わせて確かめる。実際のブラウザ（実Electron）で、図が表示されること（`naturalWidth`・`naturalHeight` が `figure` の幅・高さと一致し、画面内にある）は、M1-05c の試験が確かめる。F-03 には、フォントとルビがない（SP-05 ④のうち、フォントは F-09 の⑤、ルビは F-04 で確かめる）。
 
 ### 3.5 F-09（フォント難読化本）の中身と、期待値のJSON
 
@@ -227,7 +228,7 @@ M1-05（SP-05 ⑤）で作る。リーダーが、IDPF方式の難読化を戻�
 | `chapters[].paragraphs[].fontFamily` | その段落が CSS で指定する書体。対照は `sans-serif` |
 | `chapters[].paragraphs[].widthInEm` | 難読化フォントで描かれたときの、本文テキストの幅（em）。対照は `null` |
 
-JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`font-readers.ts`・`xhtml-readers.ts`）で、難読化を戻したフォントと、XHTML・`encryption.xml` を、1つずつ突き合わせて確かめる。実際のブラウザで、難読化フォントが使われること（描画の幅）は、実Electronの試験（M1-05c）が確かめる。
+JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`font-readers.ts`・`xhtml-readers.ts`）で、難読化を戻したフォントと、XHTML・`encryption.xml` を、1つずつ突き合わせて確かめる。実際のブラウザで、難読化フォントが使われること（描画の幅）は、実Electronの試験が確かめる（M1-05c が試験を書き、M1-05f（#85）が通す。本の CSS が CSP の `style-src` に止められるため。詳細設計§7.2）。
 
 ### 3.6 F-10（スクリプト入り本）の中身と、期待値のJSON
 
@@ -427,7 +428,9 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 
 実Electronの前に、MT・PT で確かめるもの（M1-05b）：通信の遮断・権限・遷移・新規窓・外部リンクの判定（`tests/main/security-*.test.ts`。遷移は、前方一致の抜け道を含む）、スキームの権限と、CSP（`tests/main/security-csp.test.ts`）、SEC-06（要求のURLからパスを決める判定は、ファイルに触れず、Node に依存しないので、PT `tests/unit/app-path.prop.test.ts`。どんな文字列でも、断られるか、`.`・`..`・空・`\`・NUL を含まない名前の並びになることを確かめる。実際のファイルは MT `tests/main/app-protocol.test.ts`。一時フォルダの下に、ファイルとシンボリックリンクを作って確かめる。ルート自身がシンボリックリンクの下にある場合も含む）。SEC-02〜04 の「main が止めた数」は、詳細設計§7.2 の `observer` で数える（`observer` を渡すのは、試験用ビルドだけ）。
 
-実Electronでは、`tests/e2e/sp05-main-security.spec.ts`（M1-05b）が、次の3つだけを確かめる。判定そのものは、上の MT・PT が網羅する。①配線：画面が `app://ui/index.html` から安全なコンテキストで出ること、CSP が画面で効くこと（インラインのスクリプトも `eval` も動かない）。②Chromium が URL を解析したあとに main へ届く形（`%2f`・`%5c`・`%00`・空の区間・畳まれた `..`）でも、データの外を読めないこと。画面から、別オリジンの `app://book/`・`app://cover/` へ `fetch` できること（`corsEnabled`）。③画面から、外へ出られないこと（`fetch`・WebSocket・画像、遷移、`window.open`、通知と位置情報）。外のサーバーは試験が手元に立て、要求が1つも届かないことで確かめる。CSP のヘッダが UI と本の応答の両方に付くこと（SEC-09）と、`observer` の記録は、M1-05c が確かめる。
+実Electronでは、`tests/e2e/sp05-main-security.spec.ts`（M1-05b）が、次の3つだけを確かめる。判定そのものは、上の MT・PT が網羅する。①配線：画面が `app://ui/index.html` から安全なコンテキストで出ること、CSP が画面で効くこと（インラインのスクリプトも `eval` も動かない）。②Chromium が URL を解析したあとに main へ届く形（`%2f`・`%5c`・`%00`・空の区間・畳まれた `..`）でも、データの外を読めないこと。画面から、別オリジンの `app://book/`・`app://cover/` へ `fetch` できること（`corsEnabled`）。③画面から、外へ出られないこと（`fetch`・WebSocket・画像、遷移、`window.open`、通知と位置情報）。外のサーバーは試験が手元に立て、要求が1つも届かないことで確かめる。CSP のヘッダが UI と本の応答の両方に付くこと（SEC-09）は、M1-05c が確かめる（次の段落）。`observer` の記録は、M1-05d（#81）が使う。
+
+M1-05c（`tests/e2e/sp05-book-display.spec.ts`）は、データフォルダに置いた本を、確認用のページ（詳細設計§7.1）で開いて、次を確かめる。①`app://book/<bookId>` が返すバイト列が、置いた本と一致する（画面側で SHA-256 を計算し、`bookId` と比べる。ストリームが最後まで届くことと、画面が `crypto.subtle` を使えること）。②F-03 の図が表示される（SP-05 ④）。③CSP のヘッダが、画面（HTML・スクリプト）と本の応答のすべてに付く（SEC-09。Playwright が受け取った応答のヘッダで見る）。④F-09 の難読化フォントが使われること（SP-05 ⑤）は、本の CSS が CSP の `style-src` に止められるため、いまは成り立たない。次の3つに分けて入れてある。現状の記録（本の CSS が `style-src` に止められたという、コンソールの違反の報告が、ちょうど1件出る）、切り分け（本の CSS を `<style>` に写すと、難読化を戻したフォントで描かれ、幅が `widthInEm` と一致する。CSP を変えずに、難読化の復元が正しいことを確かめる）、期待する失敗（`test.fail`。本の CSS がそのまま効いて、フォントが使われる）。M1-05f（#85）が、利用者の判断のあとで、現状の記録を消し、期待する失敗を通常の試験にする。あわせて、確認用のページが、本の無いときに `error` になり、理由（本の取得の失敗の状態）を文字で示すことも確かめる（足場の自己確認）。
 
 ## 7. 障害の試験（強制終了と復旧）
 

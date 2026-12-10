@@ -61,7 +61,7 @@ epub-reader/
 │  │  ├─ import/                取り込み、判定表（§9）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
-│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え。§7.1。強制終了・書き込み失敗の注入は、テスト計画書§7）
+│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替えと、本の置き場の仮実装。§7.1。強制終了・書き込み失敗の注入は、テスト計画書§7）
 │  ├─ preload/
 │  │  └─ index.ts               contextBridge で公開する窓口（§6.3）
 │  └─ renderer/
@@ -563,7 +563,9 @@ interface ReaderApi {
 |---|---|
 | 作り方 | `pnpm build:e2e`（`electron-vite build --mode e2e`）。出力は `out-e2e/`。出力先は、ビルドのモードで決まり、`electron.vite.config.ts` に置く（本番は `out/`、`e2e` は `out-e2e/`。3つのプロセスとも絶対パス）。本番の `pnpm build` と出力先を分け、試験用ビルドを `.app` に入れてしまわないようにする。コマンドラインの `--outDir` に相対パスは渡さない：electron-vite 6.0.0 は、相対パスを renderer だけ、その root（`src/renderer`）から解決し、`src/renderer/out-e2e/` に出てしまう（SP-07a の試験①が、画面が出ないことで見つけた。検査は `scripts/build-modes.test.ts`） |
 | ビルド時の定数 | `__READER_TEST_HOOKS__`（真偽値）。`electron.vite.config.ts` が、main の `define` で、`--mode e2e` のときだけ `true`、ほかは `false` にする。試験用の仕掛け（`src/main/test-hooks/`）は、`if (__READER_TEST_HOOKS__) { … }` の中からだけ呼ぶ。本番では `false` に置き換わり、その中身と、呼ばれなくなった仕掛けのコードが、バンドルから消える |
-| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前が1つもなく、試験用のバンドルにはあることを確かめる（`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
+| 確認用のページ | 試験用ビルドだけに入る、本を表示するページ。`src/renderer/adapters/foliate/e2e-host.html`・`e2e-host.ts`（foliate-js を import してよい場所に置く。§3.1 D-04）。`electron.vite.config.ts` が、`--mode e2e` のときだけ、renderer の入り口に足す。出力は `out-e2e/renderer/adapters/foliate/e2e-host.html`、アプリからは `app://ui/adapters/foliate/e2e-host.html?book=<bookId>`。本番のウインドウは、これまでどおり `app://ui/index.html` を開き、試験が、このページへ移る（遷移の判定は、自アプリ（`app://ui/…`）への遷移を許すので止まらない）。ページは、`fetch('app://book/<bookId>')` で本を取り、`<foliate-view>` で開く。状態は `data-testid="host-status"` の `data-state`（`loading`・`ready`・`error`。`error` のときは本文に理由）。試験が操作するための入り口は、`globalThis.e2eHost.view` だけ。アダプタ（M3-06）ができたら、実際の画面を使う試験に置き換えて、取り除く |
+| 本の置き場（仮） | 試験用ビルドだけの `dataRoot`。`src/main/test-hooks/data-root.ts` の `testDataRoot(userData)` が、`<userData>/ReaderData/sets/e2e` を返し、`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で使う。本番では、これまでどおり、`dataRoot` は例外を投げる（M2-03 ができるまで）。試験は、`tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、`books/<bookId>/book.epub` を置く（`bookId` は、本のバイト列の SHA-256 の小文字16進。基本設計§7.1）。M2-03・M2-04 が、有効世代（`active.json`）を作ったら、この仮の置き場と、補助の置き方を、有効世代のレイアウトに直す |
+| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる（`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
 | 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
 | 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
 
@@ -603,7 +605,7 @@ declare function resolveDevServerOrigin(input: {
 
 | 対象 | 設定 |
 |---|---|
-| CSP | `session.webRequest.onHeadersReceived` で、`app:` の応答に、次のCSPを付ける（応答がすでに持つ `Content-Security-Policy` は、名前の大文字小文字を問わず、取り除いてから）：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: app:; font-src 'self' blob: data: app:; connect-src 'self' app: blob:; media-src 'none'; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'`。カスタムプロトコルのハンドラも、自分の応答に同じヘッダを付ける（§7.3）。両方で付けるのは、どちらかが働かなくなっても、ヘッダが欠けないようにするため（実Electron 45.6.2 では、`protocol.handle` の応答にも `onHeadersReceived` が呼ばれることを確かめた。M1-05b）。開発サーバーの応答（`pnpm dev` のときだけ）には付けない。Vite が HTML に差し込むインラインのスクリプト（React の Fast Refresh）が、`script-src 'self'` で動かなくなるため。CSP の検証は、`app://ui` から読む `pnpm build:e2e` で行う。`style-src` の `'unsafe-inline'` は書籍のCSSに必要【要確認：SP-05で、なくても表示できるか確かめる】 |
+| CSP | `session.webRequest.onHeadersReceived` で、`app:` の応答に、次のCSPを付ける（応答がすでに持つ `Content-Security-Policy` は、名前の大文字小文字を問わず、取り除いてから）：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: app:; font-src 'self' blob: data: app:; connect-src 'self' app: blob:; media-src 'none'; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'`。カスタムプロトコルのハンドラも、自分の応答に同じヘッダを付ける（§7.3）。両方で付けるのは、どちらかが働かなくなっても、ヘッダが欠けないようにするため（実Electron 45.6.2 では、`protocol.handle` の応答にも `onHeadersReceived` が呼ばれることを確かめた。M1-05b）。開発サーバーの応答（`pnpm dev` のときだけ）には付けない。Vite が HTML に差し込むインラインのスクリプト（React の Fast Refresh）が、`script-src 'self'` で動かなくなるため。CSP の検証は、`app://ui` から読む `pnpm build:e2e` で行う。`style-src` の `'unsafe-inline'` は書籍のCSSに必要【要確認：SP-05で、なくても表示できるか確かめる】。M1-05c の実Electronでの確認で、本文の `blob:` 文書が、このCSPを引き継ぐことが分かった（本の CSS は、`blob:` の URL の `<link rel="stylesheet">` で読み込まれ、`style-src 'self' 'unsafe-inline'` に止められた）。そのため、本の `@font-face` などの指定が効かず、F-09 の難読化フォントが使えない。`style-src` に `blob:` を足すか、CSP は変えずに本の CSS を `<style>` に埋め込む変換を入れるかは、利用者の判断を待つ（#85。CLAUDE.md 6）。それまで、上の文字列は変えない |
 | 通信の遮断 | `session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] })` で、次以外を取り消す（`{ cancel: true }`）：`new URL()` で解析できて、スキームが `app:`・`data:`・`devtools:` のもの。`blob:` で、埋め込まれたURL（`blob:app://ui/<uuid>` の `app://ui/<uuid>`）が自アプリ（下の「遷移」）のもの。開発時（`devServerOrigin` が `null` でないとき）だけ、開発サーバー（`http:`・`https:` と、ホットリロードの `ws:`・`wss:`。ホストとポートが一致するもの）。解析できないURLは取り消す。取り消したら、`observer` に `request-blocked` を渡す |
 | 権限 | `setPermissionRequestHandler` は `callback(false)`、`setPermissionCheckHandler` は `false` を、常に返す。拒否するたびに、`observer` に `permission-denied` を渡す |
 | 遷移 | `guardWebContents` が、`will-navigate` と `will-frame-navigate` で、遷移先が自アプリでなければ、`preventDefault()` で止める。自アプリとは、`app://ui/…`（開発時は、開発サーバーのオリジンも）。サブフレームでは、これに加えて、本文の読み込みに使う `blob:app://ui/…`、`about:blank`、`about:srcdoc`。比較は、`new URL()` で解析した、スキーム・ホスト名・ポート・認証情報で行い、文字列の前方一致では比べない（`app://ui.example/`、`app://ui@example/`、`http://localhost:51730/` のような抜け道を止める）。`app:` は、WHATWG の URL では `origin` が `'null'` になるので、`origin` では比べられない。止めたら、`observer` に `navigation-blocked` を渡す。メインフレームの遷移でも、Electron は先に `will-frame-navigate` を出し、これが止められると `will-navigate` を出さずにやめる（M1-05b で、Electron 45.6.2 の実機で確かめた）。両方に同じ判定を付けるのは、どちらかの出し方が変わっても、止まるようにするため |
@@ -1058,6 +1060,7 @@ interface ExportService {
 | foliate-js で、表示していない章のテキスト取得と CFI 変換ができるか（§5.4） | SP-04 |
 | 本文の無害化が、差し込み口（book の `transformTarget` の `data` イベント。SP-00 ⑦で確認）で、実際に効くか（基本設計§8.1 層2） | SP-05 |
 | `style-src 'unsafe-inline'` を外せるか（§7.2） | SP-05 |
+| `style-src` に `blob:` を足すか、本の CSS を `<style>` に埋め込むか（本の CSS が `blob:` の URL で、止まる。§7.2） | M1-05f（#85。利用者の判断） |
 | 章の読み込み中に画面の大きさの通知が重なると出る foliate-js の例外（SP-00 ⑤）を、許すか、`patches/foliate-js/` で直すか（直すなら、`View.render` が、本文のない文書では何もしない） | M3-06 |
 | 半角カナと濁点の書記素の扱い（§10.2） | 単体試験 |
 | 保護の判定のアルゴリズム値・名前空間（§9.3） | 実装前に仕様で確認 |
