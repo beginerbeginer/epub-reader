@@ -1,0 +1,45 @@
+パッチ 0001：遅れて動く処理の守り
+
+paginator の、遅れて動く処理が、本を閉じたあとや、本文がまだ無い文書に対して、空の参照を読んで例外を
+出すのを防ぐ。遅れて動く処理の入り口で、そのときだけ、何もせずに抜ける。例外を握りつぶす try/catch には
+しない。観測していない処理（View の fonts.ready など）には、先回りの守りを足さない。
+詳細設計§3.3「適用しているパッチ」、イシュー #118・#119。
+
+理由: paginator の遅れて動く処理（スクロールの間引き 250 ms のあとの `#afterScroll`、`setStyles()` が次のフレームに回す背景の更新、`fonts.ready` の続き）が、本を閉じたあと（`#view` が `null`）や、本文がまだ無い文書（章の読み込み中）で、`#view.document` を読んで例外を出す。macOS の CI で、エンジン契約試験が不安定になった原因（#118）。
+試験: tests/engine/patch-0001-late-callbacks.spec.ts
+
+diff --git a/paginator.js b/paginator.js
+index 7980c20..7363bac 100644
+--- a/paginator.js
++++ b/paginator.js
+@@ -950,6 +950,10 @@ export class Paginator extends HTMLElement {
+             this.start - size, this.end - size, this.#getRectMapper())
+     }
+     #afterScroll(reason) {
++        // スクロールの間引き（250 ms）や、移動の終わりに、遅れて呼ばれる。そのときには、本を閉じたあと
++        // （`#view` が `null`）や、本文がまだ無い文書（章の読み込み中）のことがある。通知する位置が
++        // 無いので、何もしない。例外を握りつぶす try/catch にはしない（本物の不具合まで隠れる）
++        if (!this.#view?.document?.body) return
+         const range = this.#getVisibleRange()
+         this.#lastVisibleRange = range
+         // don't set new anchor if relocation was to scroll to anchor
+@@ -1109,11 +1113,16 @@ export class Paginator extends HTMLElement {
+         } else $style.textContent = styles
+ 
+         // NOTE: needs `requestAnimationFrame` in Chromium
+-        requestAnimationFrame(() =>
+-            this.#background.style.background = getBackground(this.#view.document))
++        // 次のフレームでは、本を閉じたあと（`#view` が `null`）や、本文がまだ無い文書のことがある。
++        // 背景を決める元が無いので、更新しない
++        requestAnimationFrame(() => {
++            const doc = this.#view?.document
++            if (doc?.body) this.#background.style.background = getBackground(doc)
++        })
+ 
+         // needed because the resize observer doesn't work in Firefox
+-        this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())
++        // 閉じたあとは `#view` が `null` なので、`?.` で、何もしない
++        this.#view?.document?.fonts?.ready?.then(() => this.#view?.expand())
+     }
+     focusView() {
+         this.#view.document.defaultView.focus()
