@@ -40,11 +40,10 @@ const RECORDS: readonly SpikeRecord[] = [
     consecutiveCiPasses: 0,
   },
   {
-    // 技術スパイク計画書 SP-01 の「合格」①〜⑥。⑦（本物の Electron・CSP の下でのルビ）は、M1-01d（#94）が確かめる。
-    // そのときに、ここと、記録に、⑦を書き足す（M1-05 と同じように、確かめ終えた番号だけを挙げる）。
+    // 技術スパイク計画書 SP-01 の「合格」①〜⑥（M1-01c）と、「併せて記録すること」の⑦（本物の Electron・CSP の下でのルビ。M1-01d）。
     file: 'docs/spikes/SP-01.md',
     title: 'SP-01 縦書き・ルビ・縦中横・組み方向',
-    marks: ['①', '②', '③', '④', '⑤', '⑥'],
+    marks: ['①', '②', '③', '④', '⑤', '⑥', '⑦'],
     consecutiveCiPasses: 0,
   },
   {
