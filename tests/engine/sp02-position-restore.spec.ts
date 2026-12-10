@@ -704,6 +704,40 @@ test.describe('SP-02 位置の保存と復元（固定したコミットの foli
         '条件を変えた復元で、画面の外に出た組み合わせ',
       ).toBeGreaterThan(0);
     });
+
+    test('⑥ 現状の記録：F-03（頁をめくる）で、見えている範囲の始点は、保存と同じ条件でも、目印の始点より前にある', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      const markers = await generatedMarkers(page, testInfo, 'F-03');
+      const url = bookUrl(testInfo, 'F-03');
+      const notBefore: string[] = [];
+      let sample: SavedPositions | undefined;
+      for (const marker of markers) {
+        const moved = await moveTo(page, url, 'paginated', marker);
+        sample ??= moved.positions;
+        const order = await page.evaluate(
+          ({ visible, target }) => window.sp02.comparePositions(visible, target),
+          { visible: moved.positions.visibleStart, target: moved.positions.target },
+        );
+        if (order >= 0) notBefore.push(labelOf(marker));
+      }
+      // 比べる道具そのものの確認：同じ位置は0、順番を入れ替えると、符号が逆になる
+      expect(sample, '位置が取れている').toBeDefined();
+      const checks = await page.evaluate(
+        ({ visible, target }) => ({
+          same: window.sp02.comparePositions(target, target),
+          forward: window.sp02.comparePositions(visible, target),
+          backward: window.sp02.comparePositions(target, visible),
+        }),
+        { visible: sample?.visibleStart ?? '', target: sample?.target ?? '' },
+      );
+      expect(checks.same, '同じ位置').toBe(0);
+      expect(checks.forward, '前にある位置を、先に置く').toBeLessThan(0);
+      expect(checks.backward, '順番を入れ替える').toBeGreaterThan(0);
+      // 見えている範囲の始点が、目印より前にあるから、条件を変えると、目印を含む頁に、始点が入らなくなる
+      expect(notBefore, '見えている範囲の始点が、目印の始点より前にない目印').toEqual([]);
+    });
   });
 
   test.describe('③ 縦書きでも、①②が成り立つ', () => {

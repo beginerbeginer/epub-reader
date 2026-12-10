@@ -108,6 +108,8 @@ export interface Sp02Harness {
   goToMarker(marker: Sp02Marker): Promise<void>;
   /** 目印へ移動した直後の、保存する位置の2つの候補。表示している文書から作る。 */
   savedPositions(marker: Sp02Marker): SavedPositions;
+  /** 2つの位置（CFI）の前後。a が先なら負、同じなら 0、後なら正。 */
+  comparePositions(a: string, b: string): number;
   markerState(marker: Sp02Marker): MarkerState;
   /** 表示している文書の、すべての `p` の判定（文書の順）。 */
   paragraphStates(): ParagraphState[];
@@ -352,6 +354,9 @@ export async function installSp02Harness(root: string): Promise<void> {
         target: view.getCFI(content.index, range),
         visibleStart: CFI.collapse(location.cfi),
       };
+    },
+    comparePositions(a, b) {
+      return CFI.compare(a, b);
     },
     markerState(marker) {
       const view = viewOf();
