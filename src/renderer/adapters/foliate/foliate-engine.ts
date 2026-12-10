@@ -570,10 +570,11 @@ export class FoliateEngine implements ReaderEngine {
    * （詳細設計§5.4）、通知して、表示方式を、その組み方向に合わせる。
    *
    * 表示方式は、ここでは書かず、次のフレームで書く。`load` のハンドラの中で書くと、縦書きの章の、スクロールできる幅が小さく
-   * なり、本文の大半に届かなくなる（SP-01）。次のフレームの時点で、その文書が、表示から外れていたら（章を続けて移したとき）、
-   * 触らない。あとの文書の `load` が、自分で合わせる。本が閉じていたら、何もしない。
-   * あえてやらなかったこと：本文の `window` の `requestAnimationFrame`・`setTimeout` で待つこと（M3-06d のパッチで、本文の
-   * iframe の `sandbox` から `allow-scripts` を外すと、動かなくなる。アプリの `window` のものを使う）。
+   * なり、本文の大半に届かなくなる（SP-01）。次のフレームの時点で、その文書が、表示から外れていたら（章を続けて移したとき。
+   * 本が閉じたあとも、表示している文書は無い）、触らない。あとの文書の `load` が、自分で合わせる。
+   * あえてやらなかったこと：次のフレームで、本が閉じたか（`this.#view` が変わったか）を、別に確かめること（閉じた本は、
+   * 表示している文書が無いので、上の確認で足りる）。本文の `window` の `requestAnimationFrame`・`setTimeout` で待つこと
+   * （M3-06d のパッチで、本文の iframe の `sandbox` から `allow-scripts` を外すと、動かなくなる。アプリの `window` のものを使う）。
    */
   #onLoad(view: FoliateViewElement, detail: FoliateLoadDetail): void {
     if (view !== this.#view) return;
@@ -587,7 +588,6 @@ export class FoliateEngine implements ReaderEngine {
       },
     });
     requestAnimationFrame(() => {
-      if (view !== this.#view) return;
       if (!displayedContents(view).some((content) => content.doc === detail.doc)) return;
       this.#setFlow(view, this.#flowFor(axis));
     });
