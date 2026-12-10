@@ -31,12 +31,14 @@
     "test:e2e": "playwright test --project=e2e"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.65.2",
     "@types/node": "24.19.4",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
+    "axe-core": "4.14.1",
     "electron": "45.6.2",
     "electron-vite": "6.0.0",
     "eslint": "10.16.0",
