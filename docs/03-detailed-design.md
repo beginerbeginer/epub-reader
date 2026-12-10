@@ -469,6 +469,13 @@ interface ReaderEngine {
 
 ReaderEngine の各操作に対応する foliate-js の手段と、アダプタが吸収する振る舞い（失敗が例外にならないこと、同じ章の中のリンクの移動、`close` の扱いなど）は、`docs/spikes/SP-00.md` の「ReaderEngine と foliate-js の対応」に確定した。アダプタは、これに従う。章の読み込みと画面の大きさの通知が重なると、foliate-js が、本文がまだ無い文書を描こうとして、捕まえられない例外を出すことがある。表示は、読み込みの終わりに整う（SP-00 ⑤）。
 
+組み方向（`SectionInfo.axis`）は、本文文書が表示されるたびに、`view` の `load` イベントの `doc` で決める。`doc.body`（本文ルート。用語集）の計算済み `writing-mode` が `vertical-` で始まれば `vertical`、そうでなければ `horizontal`。foliate-js の paginator が、`body` の計算済みの値を読むのと同じ見方で、`html` に指定しても、`body` に指定しても、同じ値になる（`-epub-writing-mode` も、foliate-js が接頭辞を外すので、効く）。`pageProgression` は、`view.book.dir`（spine の `page-progression-direction`。`null` は `default`）で、文書が変わっても変わらない。SP-01 で確かめた、アダプタの決まり：
+
+- **表示方式（`flow`）は、`load` のハンドラの中で、同期的に変えない。** 同期的に変えると、縦書きの章の、スクロールできる幅が、本文の幅よりずっと小さくなり（頁数が1になる）、本文の大半に届かなくなる。`load` の次のフレーム（`requestAnimationFrame`）以降に変える。縦書きの文書は `scrolled`、横書きの文書は、保存した横書き用の表示方式に戻す。
+- **縦書きを `scrolled` に固定する理由：** 頁をめくる表示のまま縦書きの文書を開くと、頁が縦に並び、進むと本文が上へ動く（横へ動かない）。
+- **縦中横：** 本の CSS の `-epub-text-combine: horizontal`（F-01）は、foliate-js が接頭辞（`-epub-`）を外すと `text-combine: horizontal` になり、Chromium が解釈しない（数字が縦に積まれる）。アダプタは、book の `transformTarget` の `data` イベント（`type` が `text/css`）で、`text-combine-upright: all` に書き換える。foliate-js の接頭辞外しのあとに働くよう、`view.open()` のあとで、リスナーを足す。
+- **進む操作：** `view.next()`・`view.prev()`（縦書きのスクロール表示では、進むと、最初の段落が右へ出て、後の段落が左から入る）。`goLeft()`・`goRight()` は使わない。この2つは、`book.dir` だけで向きを決め、文書の組み方向を見ない（F-05 の縦書きの章では、`goLeft()` が「戻る」になる）。キーの向きは、UI設計書§6.3 の表のとおり、`axis` と `pageProgression` から、UI が決める。
+
 ## 6. IPC
 
 ### 6.1 方針

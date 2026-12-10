@@ -240,6 +240,8 @@ flowchart LR
 | 横書き・右開き（`rtl`） | `←`、`Space`、`PageDown` | `→`、`Shift+Space`、`PageUp` |
 | 縦書き（右から左へスクロール） | `←`、`Space`、`PageDown` | `→`、`Shift+Space`、`PageUp` |
 
+向きは、ReaderEngine が通知する組み方向（`axis`）とページ進行方向（`pageProgression`）から、UI が決める。foliate-js の `goLeft()`・`goRight()` は、ページ進行方向だけで向きが決まり、縦書きの文書でも、`←` が「進む」になるとは限らないので、使わない（詳細設計§5.4、SP-01）。
+
 横書きでスクロール表示のときは、`↓`・`↑` で少しずつ、`Space` で1画面ずつ動く。
 
 | キー | 操作 |
