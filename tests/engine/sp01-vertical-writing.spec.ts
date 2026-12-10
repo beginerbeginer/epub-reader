@@ -87,7 +87,6 @@ const TOLERANCE = 1;
 const SETTLE_FRAMES = 2;
 
 const DEFAULT_OPTIONS: Sp01Options = {
-  init: true,
   rewriteTextCombine: true,
   flowTiming: 'frame',
   horizontalFlow: 'paginated',
@@ -127,7 +126,13 @@ async function expectedOf<T>(page: Page, testInfo: TestInfo, id: GeneratedBookId
   return (await response.json()) as T;
 }
 
-/** foliate-js を読み込み、本を開く。`init` まで済ませる（`overrides.init` が false のときは除く）。 */
+/** foliate-js を読み込み、本文を表示する要素と、試験の道具（window.sp01）を置く。本は開かない。 */
+async function installHarness(page: Page, testInfo: TestInfo): Promise<void> {
+  await page.goto('/');
+  await page.evaluate(installSp01Harness, `/@fs${repositoryRoot(testInfo)}/vendor/foliate-js`);
+}
+
+/** foliate-js を読み込み、本を開く。`init` まで済ませる。 */
 async function openBook(
   page: Page,
   testInfo: TestInfo,
@@ -135,8 +140,7 @@ async function openBook(
   overrides: Partial<Sp01Options> = {},
 ): Promise<void> {
   const settings: Sp01Options = { ...DEFAULT_OPTIONS, ...overrides };
-  await page.goto('/');
-  await page.evaluate(installSp01Harness, `/@fs${repositoryRoot(testInfo)}/vendor/foliate-js`);
+  await installHarness(page, testInfo);
   await page.evaluate(({ url, options }) => window.sp01.open(url, options), {
     url: bookUrl(testInfo, id),
     options: settings,
@@ -371,6 +375,128 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
   });
 
   // =========================================================================================
+  // 測り方（判定の関数）の自己確認。ブラウザを使わない。試験が、誤った配置も通してしまう（何も確かめていない）
+  // ことが、ないようにする。
+  test.describe('測り方の自己確認：判定の関数が、正しい配置を通し、誤った配置を捉える', () => {
+    const box = (left: number, top: number, width = 10, height = 10): Box => ({
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+    });
+
+    test('縦書きの段落の並び：後の段落が左にあれば通り、右・同じ位置・上端のずれは捉える', () => {
+      const rightmost = box(100, 0);
+      expect(verticalOrderProblems([rightmost, box(80, 0)]), '後の段落が左').toEqual([]);
+      expect(verticalOrderProblems([box(80, 0), rightmost]), '後の段落が右').not.toEqual([]);
+      expect(verticalOrderProblems([rightmost, box(100, 0)]), '同じ位置').not.toEqual([]);
+      expect(verticalOrderProblems([rightmost, box(80, TOLERANCE)]), '上端のずれが誤差内').toEqual(
+        [],
+      );
+      expect(
+        verticalOrderProblems([rightmost, box(80, TOLERANCE + 0.5)]),
+        '上端のずれが誤差を超える',
+      ).not.toEqual([]);
+      expect(
+        verticalOrderProblems([rightmost, box(80, 30)], false),
+        '上端を見ない指定なら、ずれてもよい',
+      ).toEqual([]);
+      expect(
+        verticalOrderProblems([rightmost, box(80, 0), box(90, 0)]),
+        '隣り合う組のすべてを見る（2番目と3番目が逆）',
+      ).toHaveLength(1);
+    });
+
+    test('横書きの段落の並び：後の段落が下にあれば通り、上・同じ位置・左端のずれは捉える', () => {
+      const topmost = box(0, 100);
+      expect(horizontalOrderProblems([topmost, box(0, 120)]), '後の段落が下').toEqual([]);
+      expect(horizontalOrderProblems([box(0, 120), topmost]), '後の段落が上').not.toEqual([]);
+      expect(horizontalOrderProblems([topmost, box(0, 100)]), '同じ位置').not.toEqual([]);
+      expect(horizontalOrderProblems([topmost, box(TOLERANCE, 120)]), '左端のずれが誤差内').toEqual(
+        [],
+      );
+      expect(
+        horizontalOrderProblems([topmost, box(TOLERANCE + 0.5, 120)]),
+        '左端のずれが誤差を超える',
+      ).not.toEqual([]);
+      expect(
+        horizontalOrderProblems([topmost, box(0, 120), box(0, 110)]),
+        '隣り合う組のすべてを見る（2番目と3番目が逆）',
+      ).toHaveLength(1);
+    });
+
+    test('ルビ：rt が親文字の右にあれば通り、左・上・重なりは捉える', () => {
+      const measure = (rt: Box, rtDisplay = 'ruby-text'): RubyMeasure => ({
+        base: box(100, 0, 20, 40),
+        rt,
+        baseText: '山路',
+        readingText: 'やまみち',
+        rtDisplay,
+      });
+      expect(rubyProblems(measure(box(120, 0, 10, 40)), 'ルビ'), '右に隣り合う').toEqual([]);
+      expect(
+        rubyProblems(measure(box(120 - TOLERANCE, 5, 10, 30)), 'ルビ'),
+        '誤差内の重なり',
+      ).toEqual([]);
+      expect(
+        rubyProblems(measure(box(120 - TOLERANCE - 0.5, 0, 10, 40)), 'ルビ'),
+        '誤差を超えて、親文字に重なる',
+      ).not.toEqual([]);
+      expect(rubyProblems(measure(box(80, 0, 10, 40)), 'ルビ'), '左にある').not.toEqual([]);
+      expect(
+        rubyProblems(measure(box(100, -12, 20, 10)), 'ルビ'),
+        '上にある（横書きの配置）',
+      ).not.toEqual([]);
+      expect(
+        rubyProblems(measure(box(120, 40, 10, 10)), 'ルビ'),
+        '右でも、親文字と同じ高さの範囲にない',
+      ).not.toEqual([]);
+      expect(rubyProblems(measure(box(120, 0, 0, 0)), 'ルビ'), '矩形が空').not.toEqual([]);
+      expect(
+        rubyProblems(measure(box(120, 0, 10, 40), 'none'), 'ルビ'),
+        'rt の display が ruby-text でない（rt が表示されない）',
+      ).not.toEqual([]);
+    });
+
+    test('縦中横：2桁が横に並べば「横に並ぶ」、縦に並べば「縦に並ぶ」を通し、もう一方では捉える', () => {
+      const digits = (first: Box, second: Box): DigitsMeasure => ({
+        text: '22',
+        first,
+        second,
+        combine: 'all',
+      });
+      const sideBySide = digits(box(0, 0, 8, 16), box(8, 0, 8, 16));
+      const stacked = digits(box(0, 0, 16, 8), box(0, 8, 16, 8));
+      expect(sideBySideProblems(sideBySide, '22')).toEqual([]);
+      expect(sideBySideProblems(stacked, '22'), '縦に並んでいる').not.toEqual([]);
+      expect(stackedProblems(stacked, '22')).toEqual([]);
+      expect(stackedProblems(sideBySide, '22'), '横に並んでいる').not.toEqual([]);
+      expect(
+        sideBySideProblems(digits(box(0, 0, 8, 16), box(8 - TOLERANCE, TOLERANCE, 8, 16)), '22'),
+        '誤差内',
+      ).toEqual([]);
+      expect(
+        sideBySideProblems(digits(box(0, 0, 8, 16), box(8, TOLERANCE + 0.5, 8, 16)), '22'),
+        '上端のずれが誤差を超える',
+      ).not.toEqual([]);
+      expect(
+        stackedProblems(digits(box(0, 0, 16, 8), box(TOLERANCE + 0.5, 8, 16, 8)), '22'),
+        '左端のずれが誤差を超える',
+      ).not.toEqual([]);
+    });
+
+    test('読み進んだ位置：章を先に、そのあと段落の番号で比べる', () => {
+      expect(movement([2, 1], [1, 9]), '章が進めば、段落の番号が小さくても進んでいる').toBe(
+        'later',
+      );
+      expect(movement([1, 9], [2, 1]), '章が戻れば、戻っている').toBe('earlier');
+      expect(movement([1, 5], [1, 3])).toBe('later');
+      expect(movement([1, 3], [1, 5])).toBe('earlier');
+      expect(movement([1, 3], [1, 3])).toBe('same');
+    });
+  });
+
+  // =========================================================================================
   test.describe('① 縦書きの文書：本文ルートの組み方向と、行の向き', () => {
     test('F-04：3つの章とも、本文ルートが vertical-rl で、後の段落ほど左にある', async ({
       page,
@@ -556,6 +682,46 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
       expect(rewritten.measure.combine, '書き換えると、text-combine-upright は all').toBe('all');
       expect(sideBySideProblems(rewritten.measure, '22'), '書き換えると、横に並ぶ').toEqual([]);
     });
+
+    test('書き換えの規則：text-combine: horizontal だけを、text-combine-upright: all に直す', async ({
+      page,
+    }, testInfo) => {
+      await installHarness(page, testInfo);
+      const unchanged = (input: string): { input: string; output: string; rewrites: number } => ({
+        input,
+        output: input,
+        rewrites: 0,
+      });
+      const cases = [
+        {
+          input: 'span.tcy { text-combine: horizontal; }',
+          output: 'span.tcy { text-combine-upright: all; }',
+          rewrites: 1,
+        },
+        {
+          input: 'a{text-combine:horizontal}b{text-combine:horizontal}',
+          output: 'a{text-combine-upright: all}b{text-combine-upright: all}',
+          rewrites: 2,
+        },
+        {
+          input: 'a { TEXT-COMBINE : Horizontal !important; }',
+          output: 'a { text-combine-upright: all !important; }',
+          rewrites: 1,
+        },
+        // 直さないもの：標準の書き方、すでに別の値、別の名前（変数）の一部
+        unchanged('a { text-combine-upright: all; }'),
+        unchanged('a { text-combine-upright: digits 2; }'),
+        unchanged('a { --text-combine: horizontal; }'),
+      ];
+      for (const { input, output, rewrites } of cases) {
+        const result = await page.evaluate((css) => {
+          const before = window.sp01.rewrites;
+          const rewritten = window.sp01.rewriteCss(css);
+          return { output: rewritten, rewrites: window.sp01.rewrites - before };
+        }, input);
+        expect(result, input).toEqual({ output, rewrites });
+      }
+    });
   });
 
   // =========================================================================================
@@ -635,6 +801,63 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
         ).toBe(vertical);
       }
     });
+
+    // 前の文書が、次のフレームの前に外れるかは、読み込みの速さで変わる。外れる場合も、外れない場合も、
+    // 最後の章に合い、例外が出ないことを確かめる。外れる場合を確実に作る試験は、この次。
+    test('章を続けて移しても、最後の章の組み方向に合い、例外が出ない', async ({
+      page,
+    }, testInfo) => {
+      const expected = await expectedOf<ExpectedBook>(page, testInfo, 'F-05');
+      const vertical = expected.chapters.find(
+        (chapter) => axisOfMode(chapter.writingMode) === 'vertical',
+      );
+      const last = expected.chapters.at(-1);
+      if (!vertical || !last) throw new Error('期待値に、縦書きの章か、最後の章がない');
+      expect(axisOfMode(last.writingMode), '最後の章は横書き').toBe('horizontal');
+      await openBook(page, testInfo, 'F-05');
+      const verticalIndex = await sectionIndexOf(page, `/${vertical.href}`);
+      const lastIndex = await sectionIndexOf(page, `/${last.href}`);
+      // 縦書きの章が表示されたら、次のフレームを待たずに、横書きの章へ移る
+      await page.evaluate(
+        async ({ from, to }) => {
+          await window.sp01.view.goTo(from);
+          await window.sp01.view.goTo(to);
+        },
+        { from: verticalIndex, to: lastIndex },
+      );
+      await showSection(page, lastIndex);
+      expect(
+        await page.evaluate(() => window.sp01.view.renderer.scrolled),
+        '最後の章（横書き）に合って、ページ送りになっている',
+      ).toBe(false);
+    });
+
+    test('次のフレームの前に表示から外れた文書の load は、無視される（その文書の組み方向で、表示方式を変えず、例外も出ない）', async ({
+      page,
+    }, testInfo) => {
+      await openBook(page, testInfo, 'F-05');
+      await showSection(page, 0);
+      expect(
+        await page.evaluate(() => window.sp01.view.renderer.scrolled),
+        '最初の章は横書きで、ページ送り',
+      ).toBe(false);
+
+      // 縦書きの文書の load を送り、同じ処理の中で、その文書を表示から外す（iframe を取り除くと、window が null になる）
+      const shown = await page.evaluate(async (frames) => {
+        const frame = document.createElement('iframe');
+        document.body.append(frame);
+        const doc = frame.contentDocument;
+        if (!doc) throw new Error('iframe の文書がない');
+        doc.body.style.writingMode = 'vertical-rl';
+        window.sp01.view.dispatchEvent(new CustomEvent('load', { detail: { doc, index: -1 } }));
+        frame.remove();
+        const detached = doc.defaultView === null;
+        await window.sp01.waitForFrames(frames);
+        return { detached, scrolled: window.sp01.view.renderer.scrolled };
+      }, SETTLE_FRAMES + 1);
+      expect(shown.detached, '外した文書は、window から外れている').toBe(true);
+      expect(shown.scrolled, '外れた文書（縦書き）に合わせて、表示方式を変えない').toBe(false);
+    });
   });
 
   // =========================================================================================
@@ -683,6 +906,7 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
       ).toBeGreaterThanOrEqual(moved.viewport.right - TOLERANCE);
 
       const numbers = (ids: readonly string[]): number[] => ids.map(paragraphNumber);
+      expect(after.length, '進んだあとも、画面に段落がある').toBeGreaterThan(0);
       expect(
         Math.min(...numbers(after)),
         '入ってきた段落は、前の画面の最後の段落以降（境目の段落は、両方に入りうる）',

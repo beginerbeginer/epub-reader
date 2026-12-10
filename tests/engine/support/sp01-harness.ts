@@ -42,8 +42,6 @@ export interface LoadedSection {
 }
 
 export interface Sp01Options {
-  /** false なら、本を開くだけで、`init` しない。 */
-  init: boolean;
   /** 本の CSS の `text-combine: horizontal` を、`text-combine-upright: all` に書き換えるか。 */
   rewriteTextCombine: boolean;
   /**
@@ -90,8 +88,6 @@ export interface DigitsMeasure {
   second: Box;
   /** 要素の計算済み `text-combine-upright`。 */
   combine: string;
-  /** 要素の計算済み `font-size`（px）。 */
-  fontSize: number;
 }
 
 export interface Sp01Harness {
@@ -99,17 +95,21 @@ export interface Sp01Harness {
   /** `load` の記録（表示された順）。 */
   readonly loaded: LoadedSection[];
   /** 本の CSS を書き換えた箇所の数。 */
-  rewrites: number;
+  readonly rewrites: number;
+  /** 本の CSS の `text-combine: horizontal` を、`text-combine-upright: all` に書き換える（書き換えた数が、`rewrites` に足される）。 */
+  rewriteCss(css: string): string;
   open(url: string, options: Sp01Options): Promise<void>;
   /** 表示中の文書。 */
   current(): { index: number; doc: Document };
   /** `index` の章が表示され、表示方式がその組み方向に合い、組みが整っている。 */
   isReady(index: number): boolean;
   layout(selector: string): Layout;
-  boxOf(target: Element | Range): Box;
   rubyMeasure(ruby: Element): RubyMeasure;
   digitsMeasure(element: Element): DigitsMeasure;
-  /** 画面（view）と重なる段落（`p[id]`）のID。文書の順。 */
+  /**
+   * 画面（view）と重なる段落（`p[id]`）のID。文書の順。スクロール表示だけで使う。ページ送りでは、
+   * 頁をまたぐ段落の矩形が、頁をまたいで広がり、画面内かを、矩形だけでは見られない。
+   */
   visibleParagraphIds(): string[];
   /** 本文の iframe の位置を足した、画面の座標での、要素の矩形。 */
   hostBoxOf(element: Element): Box;
@@ -150,7 +150,6 @@ export async function installSp01Harness(root: string): Promise<void> {
   const loaded: LoadedSection[] = [];
   const state: { options: Sp01Options } = {
     options: {
-      init: true,
       rewriteTextCombine: true,
       flowTiming: 'frame',
       horizontalFlow: 'paginated',
@@ -178,20 +177,73 @@ export async function installSp01Harness(root: string): Promise<void> {
     return boxOf(range);
   };
 
-  // 仮実装：`load` を記録するだけ。表示方式の切り替えと、本の CSS の書き換えは、まだ入れていない
+  /**
+   * 文書の組み方向に合う表示方式。縦書きは、常にスクロール（ページ送りだと、頁が縦に積まれて、本文が
+   * 上へ動く。読む向きに合わない）。横書きは、利用者が保存した方式。
+   */
+  const flowFor = (doc: Document): Flow =>
+    axisOf(doc) === 'vertical' ? 'scrolled' : state.options.horizontalFlow;
+  const currentFlow = (): Flow => (view.renderer.scrolled ? 'scrolled' : 'paginated');
+  const applyFlow = (doc: Document): void => {
+    const flow = flowFor(doc);
+    if (currentFlow() !== flow) view.renderer.setAttribute('flow', flow);
+  };
+
+  // 文書が表示されるたびに、組み方向を見て、表示方式を合わせる。
+  // - 組み方向は、本文ルート（`body`）の計算済み writing-mode で見る。`load` の時点で、本の CSS は効いている。
+  // - 表示方式は、`load` のハンドラの中では、変えない。foliate-js が、その文書の大きさを整える前に
+  //   `render()` が走って、縦書きの文書の全体の幅が、本文の幅より狭くなり、後ろの頁に進めなくなる。
+  //   次のフレームで変えれば、整ったあとなので、壊れない（`flowTiming: 'immediate'` が、壊れる側の記録）。
+  // - 次のフレームを待つ間に、別の文書に替わることがある（章を続けて移したとき）。外れた文書の
+  //   window は null で、組み方向を読むと例外になる。外れていたら触らない。新しい文書の load が、
+  //   自分で合わせる。foliate-js の移動の中では、文書が外れる時機が揃わないので、試験は、
+  //   表示している文書の外で作った文書に load を送り、次のフレームの前に外して、確かめる。
+  // - `setTimeout(0)` でも壊れなかったが、`requestAnimationFrame` にした。次の描画の前に切り替えが済み、
+  //   横書きと縦書きの境で、組みの違う1フレームが見えない。
   view.addEventListener('load', (event) => {
     const { doc, index } = (event as CustomEvent<{ doc: Document; index: number }>).detail;
     loaded.push({ index, writingMode: writingModeOf(doc), axis: axisOf(doc) });
+    const { flowTiming } = state.options;
+    if (flowTiming === 'immediate') applyFlow(doc);
+    else if (flowTiming === 'frame')
+      requestAnimationFrame(() => {
+        if (view.renderer.getContents().some((content) => content.doc === doc)) applyFlow(doc);
+      });
   });
+
+  // 草枕などの古い書き方（`-epub-text-combine: horizontal`）を、標準の `text-combine-upright: all` に直す。
+  // - foliate-js の paginator は、本の CSS から `-epub-` の接頭辞を外す（`text-combine: horizontal` になる）が、
+  //   Chromium は、接頭辞のない `text-combine` を知らないので、数字が組まれない。
+  // - paginator の listener のあとに走らせるので、`view.open()` のあとで足す。そのときの CSS は、すでに
+  //   `-epub-` が外れているので、`-epub-text-combine` ではなく `text-combine` を探す。
+  // - `text-combine-upright: digits 2` には、しない。`horizontal` は「すべて」の意味で、数字以外の
+  //   縦中横（英字の略語など）も、本の作者の意図では、組まれる。
+  // - vendor/foliate-js の本体は、直さない（CLAUDE.md 5）。
+  let rewrites = 0;
+  const rewriteCss = (css: string): string =>
+    css.replace(/(?<![-\w])text-combine\s*:\s*horizontal/gi, () => {
+      rewrites += 1;
+      return 'text-combine-upright: all';
+    });
+  const rewriteTextCombine = (event: Event): void => {
+    const { detail } = event as CustomEvent<{ data: string | Promise<string>; type: string }>;
+    if (detail.type !== 'text/css') return;
+    detail.data = Promise.resolve(detail.data).then(rewriteCss);
+  };
 
   const harness: Sp01Harness = {
     view,
     loaded,
-    rewrites: 0,
+    get rewrites() {
+      return rewrites;
+    },
+    rewriteCss,
     async open(url, options) {
       state.options = options;
       await view.open(url);
-      if (options.init) await view.init({ showTextStart: true });
+      if (options.rewriteTextCombine)
+        view.book.transformTarget.addEventListener('data', rewriteTextCombine);
+      await view.init({ showTextStart: true });
     },
     current,
     isReady(index) {
@@ -202,12 +254,11 @@ export async function installSp01Harness(root: string): Promise<void> {
       if (location?.section.current !== index || !Number.isFinite(location.fraction)) return false;
       if (doc.fonts.status === 'loading') return false;
       if (state.options.flowTiming === 'never') return true;
-      const vertical = axisOf(doc) === 'vertical';
-      const flow = vertical ? 'scrolled' : state.options.horizontalFlow;
-      if ((view.renderer.getAttribute('flow') === 'scrolled' ? 'scrolled' : 'paginated') !== flow)
-        return false;
-      // 縦書きのスクロール表示は、スクロールできる幅が、本文の幅に足りていること（同期的に変えたときの壊れ方）
-      return !vertical || view.renderer.viewSize + 1 >= doc.documentElement.scrollWidth;
+      if (currentFlow() !== flowFor(doc)) return false;
+      // 縦書きのスクロール表示は、全体の幅が、本文の幅に足りていること（同期的に変えると、足りなくなる）
+      return (
+        axisOf(doc) !== 'vertical' || view.renderer.viewSize + 1 >= doc.documentElement.scrollWidth
+      );
     },
     layout(selector) {
       const { doc } = current();
@@ -218,7 +269,6 @@ export async function installSp01Harness(root: string): Promise<void> {
         boxes: [...doc.querySelectorAll(selector)].map((element) => boxOf(element)),
       };
     },
-    boxOf,
     rubyMeasure(ruby) {
       const rt = ruby.querySelector('rt');
       const marker = ruby.querySelector('rp, rt');
@@ -246,7 +296,6 @@ export async function installSp01Harness(root: string): Promise<void> {
         first: textRangeBox(node, 0, 1),
         second: textRangeBox(node, 1, 2),
         combine: style.textCombineUpright,
-        fontSize: Number.parseFloat(style.fontSize),
       };
     },
     visibleParagraphIds() {
