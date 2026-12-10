@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+// ビルドの種類：本番のバンドルから、試験用の仕掛けが消えること（詳細設計§7.1「試験用ビルド」、M1-07a）。
+// 本番（pnpm build）と試験用（pnpm build:e2e の --mode e2e）の2つを、一時フォルダへ実際にビルドして、
+// 出力の中身を調べる。設定（electron.vite.config.ts）が、ビルド時の定数を、モードごとに正しく置き換えるか、
+// 置き換わったあとの分岐が、バンドルから本当に消えるかは、実際にビルドしないと分からない。
+//
+// 実行：node --test "scripts/*.test.ts"（pnpm test:scripts）。2回のビルドで数秒かかる。
+//
+// あえてやらなかったこと：
+// - pnpm build の前の patches:apply は動かさない。パッチは foliate-js を読む renderer にだけ関わり、
+//   この検査が見る main には関わらない。vendor/foliate-js を、試験が書き換えるのも避けたい。
+//   renderer が foliate-js を読むようになったら（M3-06）、ビルドが失敗して気づける。
+// - 出力の文字列を、1つずつ照合しない。READER_TEST_ という接頭辞（環境変数の名前の決まり）で見る。
+//   試験用の仕掛けが増えても（READER_TEST_CRASH_AT など）、この検査を直さずに守れる。
+// - 配布物（.app）の中身は見ない。それは PKG の仕事（M3-18）。ここで守るのは、ビルドの出力まで。
+// - 出力を、リポジトリの out/・out-e2e/ に書かない。開発中の出力や、動いている E2E を壊さないため。
+
+const root = resolve(import.meta.dirname, '..');
+const electronVite = join(root, 'node_modules/electron-vite/bin/electron-vite.js');
+
+/** 試験用の仕掛けの名前の決まり（環境変数）。 */
+const TEST_ONLY_NAME = /READER_TEST_/;
+
+function build(outDir: string, mode?: string): void {
+  const args = [
+    electronVite,
+    'build',
+    ...(mode === undefined ? [] : ['--mode', mode]),
+    '--outDir',
+    outDir,
+    '--logLevel',
+    'error',
+  ];
+  const result = spawnSync(process.execPath, args, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  assert.equal(
+    result.status,
+    0,
+    `ビルドに失敗した（モード：${mode ?? '本番'}）\n${result.stdout}${result.stderr}`,
+  );
+}
+
+/** フォルダの下のファイルを、すべて、フォルダからの相対パスで返す。 */
+function filesUnder(directory: string): string[] {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(directory, join(entry.parentPath, entry.name)))
+    .sort();
+}
+
+/** 正規表現に当たるファイルを、フォルダからの相対パスで返す。 */
+function filesMatching(directory: string, pattern: RegExp, within = ''): string[] {
+  return filesUnder(directory)
+    .filter((file) => file.startsWith(within))
+    .filter((file) => pattern.test(readFileSync(join(directory, file), 'utf8')));
+}
+
+describe('ビルドの種類：本番のバンドルから、試験用の仕掛けが消える', () => {
+  let work = '';
+  let production = '';
+  let e2e = '';
+
+  before(
+    () => {
+      work = mkdtempSync(join(tmpdir(), 'build-modes-'));
+      production = join(work, 'out');
+      e2e = join(work, 'out-e2e');
+      build(production);
+      build(e2e, 'e2e');
+    },
+    { timeout: 300_000 },
+  );
+
+  after(() => {
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  test('3つのプロセス（main・preload・renderer）が、どちらのビルドにも出力される', () => {
+    for (const directory of [production, e2e]) {
+      const files = filesUnder(directory);
+      assert.ok(files.includes('main/index.js'), `main/index.js が無い：${files.join(', ')}`);
+      assert.ok(
+        files.includes('preload/index.cjs'),
+        `preload/index.cjs が無い：${files.join(', ')}`,
+      );
+      assert.ok(
+        files.includes('renderer/index.html'),
+        `renderer/index.html が無い：${files.join(', ')}`,
+      );
+    }
+  });
+
+  // 検査の目が、見えていることの確認。これが無いと、「本番に無い」の検査は、何を探しても無いと答える
+  // 検査（探す文字列が違っていても通る検査）になりうる。
+  test('試験用ビルドの main には、データフォルダの環境変数の名前（READER_TEST_USER_DATA）がある', () => {
+    assert.deepEqual(filesMatching(e2e, /READER_TEST_USER_DATA/), ['main/index.js']);
+  });
+
+  test('本番ビルドの出力には、READER_TEST_ で始まる名前が、どのファイルにも1つもない', () => {
+    assert.deepEqual(filesMatching(production, TEST_ONLY_NAME), []);
+  });
+
+  test('本番ビルドの main に、試験用の仕掛けの関数名（prepareTestBuild）も、ビルド時の定数の名前も残っていない', () => {
+    assert.deepEqual(filesMatching(production, /prepareTestBuild/), []);
+    assert.deepEqual(filesMatching(production, /__READER_TEST_HOOKS__/), []);
+  });
+
+  test('試験用ビルドでも、ビルド時の定数の名前は残らない（定数は値に置き換わっている）', () => {
+    assert.deepEqual(filesMatching(e2e, /__READER_TEST_HOOKS__/), []);
+  });
+
+  test('試験用ビルドでも、仕掛けが入るのは main だけ（preload と renderer には、READER_TEST_ が入らない）', () => {
+    assert.deepEqual(filesMatching(e2e, TEST_ONLY_NAME, 'preload/'), []);
+    assert.deepEqual(filesMatching(e2e, TEST_ONLY_NAME, 'renderer/'), []);
+  });
+
+  test('package.json の build:e2e は、試験用のモードで動かし、本番の build は、試験用のモードにも出力先にも触れない', () => {
+    const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      readonly scripts: Readonly<Record<string, string>>;
+    };
+    assert.match(scripts['build:e2e'] ?? '', /--mode e2e/);
+    assert.doesNotMatch(scripts.build ?? '', /--mode/);
+    assert.doesNotMatch(scripts.build ?? '', /out-e2e/);
+  });
+});
+
+// 出力先は、ビルドの種類（モード）で決まる。設定（electron.vite.config.ts）を読んで、実際にビルドせずに調べる。
+// 上のビルドの検査は、`--outDir` で出力先を一時フォルダへ逸らしているので、既定の出力先は見ていない。
+//
+// あえてやらなかったこと：
+// - build:e2e に `--outDir out-e2e`（相対パス）を渡す作り。electron-vite 6.0.0 は、相対パスの outDir を、
+//   renderer の root（src/renderer）から解決する。main・preload は out-e2e/ に出るのに、renderer だけ
+//   src/renderer/out-e2e/ に出て、画面が出ないアプリになる（SP-07a の試験①が、これで落ちて分かった）。
+//   絶対パスで渡せば直るが、package.json に、シェルの書き方（$PWD）が入る。出力先は、設定のほうに置いた。
+// - 既定の出力先へ実際にビルドする検査。開発中の out/・out-e2e/ を、試験が書き換えてしまう。
+//   出力が、実際に、アプリから読める位置に出ることは、実Electronの試験（SP-07a ①）が確かめる。
+describe('ビルドの出力先：本番は out/、試験用は out-e2e/', () => {
+  interface ProcessConfig {
+    readonly build?: { readonly outDir?: string };
+  }
+  interface UserConfig {
+    readonly main: ProcessConfig;
+    readonly preload: ProcessConfig;
+    readonly renderer: ProcessConfig;
+  }
+  type ConfigFunction = (environment: { mode: string; command: 'build' }) => UserConfig;
+
+  async function resolveConfig(mode: string): Promise<UserConfig> {
+    const module = (await import(pathToFileURL(join(root, 'electron.vite.config.ts')).href)) as {
+      readonly default: unknown;
+    };
+    assert.equal(
+      typeof module.default,
+      'function',
+      '設定は、モードを受け取る関数でなければならない',
+    );
+    return (module.default as ConfigFunction)({ mode, command: 'build' });
+  }
+
+  for (const [mode, directory] of [
+    ['production', 'out'],
+    ['e2e', 'out-e2e'],
+  ] as const) {
+    test(`${mode} のモードでは、3つのプロセスの出力先が、どれも ${directory}/ の下の、絶対パスになる`, async () => {
+      const config = await resolveConfig(mode);
+
+      for (const name of ['main', 'preload', 'renderer'] as const) {
+        assert.equal(config[name].build?.outDir, resolve(root, directory, name), name);
+      }
+    });
+  }
+
+  test('build:e2e は、出力先を、コマンドラインの --outDir で渡さない', () => {
+    const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      readonly scripts: Readonly<Record<string, string>>;
+    };
+    assert.doesNotMatch(scripts['build:e2e'] ?? '', /--outDir/);
+  });
+});

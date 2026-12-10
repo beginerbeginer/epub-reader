@@ -284,6 +284,7 @@ describe('planChecks（どのファイルに、どの検査をかけるか）', 
       '.git/hooks/pre-commit',
       'node_modules/a/index.js',
       'out/main/index.js',
+      'out-e2e/main/index.js',
       'dist/a.js',
       'vendor/foliate-js/view.js',
       'tools/epubcheck/a.js',
@@ -298,6 +299,7 @@ describe('planChecks（どのファイルに、どの検査をかけるか）', 
 
   test('名前が前方一致するだけのフォルダ・ファイルは、除外しない（outdated/、vendor.ts）', () => {
     assert.notEqual(plan('outdated/a.ts'), undefined);
+    assert.notEqual(plan('out-e2e-notes/a.ts'), undefined);
     assert.notEqual(plan('vendor.ts'), undefined);
     assert.notEqual(plan('tests/fixtures/generated-keep/a.ts'), undefined);
   });

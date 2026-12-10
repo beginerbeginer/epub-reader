@@ -68,15 +68,16 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 | やりたいこと | コマンド |
 |---|---|
 | Electronで起動 | `pnpm dev` |
-| ビルド（`out/`） | `pnpm build` |
+| ビルド（`out/`。本番） | `pnpm build` |
+| 実Electronの試験用のビルド（`out-e2e/`。詳細設計§7.1） | `pnpm build:e2e` |
 | rendererだけをブラウザで起動（メモリ保存） | `pnpm dev:web` |
-| foliate-js のパッチを `vendor/foliate-js` に当てる | `pnpm patches:apply`（`pnpm dev`・`pnpm dev:web`・`pnpm build` の前に、自動で動く。詳細設計§3.3） |
+| foliate-js のパッチを `vendor/foliate-js` に当てる | `pnpm patches:apply`（`pnpm dev`・`pnpm dev:web`・`pnpm build`・`pnpm build:e2e` の前に、自動で動く。詳細設計§3.3） |
 | 型検査・lint | `pnpm typecheck`、`pnpm lint`（ESLint と Prettier の検査。警告も0件）、整形は `pnpm format` |
 | 1つのファイルの検査（Claude Code のフックと同じ） | `pnpm check:file <パス>`（Prettier、ESLint、型検査。テスト計画書§9.1） |
 | 開発用スクリプトと、合成EPUBを作る部品の試験 | `pnpm test:scripts`（`node --test "scripts/*.test.ts" "tests/fixtures/build/*.test.ts"`） |
 | 単体・mainの試験 | `pnpm test:unit`、`pnpm test:main` |
 | UI・画像比較・エンジン契約 | `pnpm test:ui`、`pnpm test:vrt`、`pnpm test:engine` |
-| 実Electronの試験 | `pnpm build && pnpm test:e2e` |
+| 実Electronの試験 | `pnpm build:e2e && pnpm test:e2e` |
 | すべての試験 | `pnpm test:all` |
 
 `pnpm dev:web` は、パッチを当てたあと、Vite をそのまま起動する（設定は `vite.web.config.ts`、ポートは 5173 に固定）。`pnpm dev:web --bypass-lock` のように足した引数は、`&&` のあとの Vite に渡る。`electron-vite dev --rendererOnly` は、mainとpreloadのビルドを省くだけで Electron を起動するため使わない。Playwright の `ui`・`vrt`・`engine`・`e2e` は、どれを選んでもこの開発サーバーを自分で起動する。手元では起動済みのものを使い回し、CIでは毎回起動する。
@@ -87,13 +88,13 @@ Playwrightのブラウザは、インストールスクリプトではなく、�
 |---|---|
 | 製品（`pnpm package` で作った `.app`） | `~/Library/Application Support/<productName>/ReaderData/` |
 | 開発（`pnpm dev`） | 製品と分けるため、開発用の `productName`（例：末尾に `-dev`）を使う【推測】 |
-| 実Electronの試験 | `READER_TEST_USER_DATA` で指定した一時フォルダ（試験用ビルドだけで有効） |
+| 実Electronの試験 | `READER_TEST_USER_DATA` で指定した一時フォルダ（試験用ビルドだけで有効。指定がないと起動しない。詳細設計§7.1）。起動の補助（`tests/e2e/support/reader-app.ts`）が、起動のたびに作って、終了のあとで消す |
 
 開発中に製品のデータフォルダを壊さないよう、`pnpm dev` と製品で場所を分ける。
 
 ### 3.2 Linuxで実Electronの試験を動かすとき
 
-E2Eは本来macOSで動かす（テスト計画書§9）。Linuxの開発用コンテナで確かめるときは、画面を持たないので `xvfb-run -a pnpm test:e2e` で動かす。試験は、Linuxのときだけ Chromium のサンドボックスを切る引数（`--no-sandbox`）を付ける。macOSでは付けない。
+E2Eは本来macOSで動かす（テスト計画書§9）。Linuxの開発用コンテナで確かめるときは、画面を持たないので `xvfb-run -a pnpm test:e2e` で動かす（先に `pnpm build:e2e`）。起動の補助は、Linuxのときだけ Chromium のサンドボックスを切る引数（`--no-sandbox`）を付ける。macOSでは付けない。
 
 ### 3.3 Claude Code の設定（`.claude/`）
 
@@ -129,7 +130,8 @@ E2Eは本来macOSで動かす（テスト計画書§9）。Linuxの開発用コ�
 ### 4.1 手順
 
 ```bash
-pnpm build          # main・preload・renderer をビルド（out/）
+pnpm build          # main・preload・renderer をビルド（out/。本番。試験用の仕掛けは入らない）
+pnpm build:e2e      # 実Electronの試験用のビルド（out-e2e/。.app には使わない）
 pnpm package        # .app を作る（dist/）
 pnpm test:package   # 署名とヒューズを検査
 ```
@@ -161,7 +163,7 @@ pnpm test:package   # 署名とヒューズを検査
 | `onlyLoadAppFromAsar` | `true` | `app.asar` 以外からアプリのコードを読まない |
 | `grantFileProtocolExtraPrivileges` | `false` | `file://` に特別な権限を与えない |
 
-`enableNodeCliInspectArguments: false` にすると、Playwrightの `_electron` から起動できなくなる（Playwrightの資料の既知の問題）。そのため、実Electronの試験はパッケージ前のビルド（`out/`）に対して行い、パッケージ済みの `.app` は `pnpm test:package` で署名とヒューズの値だけを検査する（基本設計§3.5）。
+`enableNodeCliInspectArguments: false` にすると、Playwrightの `_electron` から起動できなくなる（Playwrightの資料の既知の問題）。そのため、実Electronの試験はパッケージ前の試験用ビルド（`out-e2e/`。`pnpm build:e2e`）に対して行い、パッケージ済みの `.app` は `pnpm test:package` で署名とヒューズの値だけを検査する（基本設計§3.5）。
 
 ### 4.4 自分のMacへの導入
 
@@ -180,7 +182,7 @@ pnpm test:package   # 署名とヒューズを検査
 |---|---|
 | 起動 | `pull_request` と、`main` への `push`。同じPRの古い実行は取り消す。`main` の実行は、コミットごとに別のグループにして、互いに取り消さない（同じグループでは、待っている実行が新しい実行に置き換えられて消えるため） |
 | Linuxのジョブ | Node.jsとpnpmの版をそろえ、Java（Temurin 21。`actions/setup-java`）を用意する → `pnpm install --frozen-lockfile` → `typecheck`・`lint`・`test:scripts`・`test:unit`・`test:main` → `check:trace`（要件定義書と対応表の食い違い、試験のタグ、「現在の段階」までの AC の試験の有無の検査。引数なし。テスト計画書§10）→ `check:version`（版の検査。リリース管理設計書§8.1）→ `pnpm fixtures`（試験用EPUBを生成し、EPUBCheck で検査する。EPUBCheck は GitHub Releases から取得し、SHA-256を照合する）。まだ無いスクリプトは呼ばない（W-05） |
-| macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。`pnpm fixtures` は動かさない（EPUBCheck に Java が要るため、Linuxのジョブだけ）。試験が使う合成EPUBは、Playwright の `globalSetup` が、試験の前に生成する（テスト計画書§3.2）。Linuxのジョブの完了は待たず、並べて動かす |
+| macOSのジョブ | `macos-26`（Apple Silicon）。Linuxと同じ準備のあと、`pnpm exec playwright install chromium` と `pnpm exec install-electron` → `test:ui`・`test:vrt`・`test:engine` → `build:e2e` → `test:e2e`。`package`・`test:package` は、スクリプトができたタスクで足す。`pnpm fixtures` は動かさない（EPUBCheck に Java が要るため、Linuxのジョブだけ）。試験が使う合成EPUBは、Playwright の `globalSetup` が、試験の前に生成する（テスト計画書§3.2）。Linuxのジョブの完了は待たず、並べて動かす |
 | 基準画像の更新 | 手動起動（`workflow_dispatch`）だけの `update-snapshots.yml`。更新したいブランチを選んで起動する。`macos-26`（`ci.yml` の macOS のジョブと同じ）で、①いまの基準画像と比べる（`pnpm test:vrt`。差分が出ても続ける）→ 差分画像（期待・実際・差分の3枚）を成果物 `snapshot-diffs` に14日間保存、②`pnpm test:vrt --update-snapshots` で更新、③`scripts/snapshots-pr.ts` が、`tests/ui/__screenshots__/` の変更だけを新しいブランチ `update-snapshots/<実行ID>-<試行>` にコミットして push し、起動したブランチ向けのプルリクエストを作る。変更が無ければ、プルリクエストを作らず正常終了する（テスト計画書§5.2）。書き込みの権限（`contents`、`pull-requests`）を持つのは、このワークフローの1つのジョブだけ。トークンを渡すのは、最後のステップだけ |
 | ラベルの検査 | `labels.yml`。`pull_request` の、開く・再オープン・コミットの追加・説明の編集・ラベルの貼り外しで動く。`scripts/check-labels.ts` が、PRのラベルと、PRの説明の `Closes #<番号>` が指すイシューのラベルを、実装計画書§1.2の規則に照らす（種別は1つ、エピックとタスクは段階も1つ）。`ubuntu-24.04`で、Node.js だけ用意する（依存は入れない）。権限は読み取りだけ。同じPRの古い実行は取り消す |
 | 成果物 | 失敗したときだけ、HTMLのレポート（`playwright-report/`）と試験の出力（`test-results/`。画像比較の期待・実際・差分の3枚を含む）を `playwright-results` として14日間保存する。HTMLのレポートはリポジトリにはコミットしない。性能の記録は、PERF のタスクで足す |
@@ -265,13 +267,15 @@ Electronは、サポートされる最新3系列から外れる前に上げる�
 | 症状 | 原因と対処 |
 |---|---|
 | `pnpm install` がビルドスクリプトの未許可で失敗する | `pnpm-workspace.yaml` の `allowBuilds` に追加するか拒否するかを決める。理由を書いて追加する |
-| `vendor/foliate-js` が空 | `git submodule update --init --recursive`（パッチがあるときは、`pnpm dev`・`pnpm build` もこれを案内して止まる） |
-| `pnpm dev`・`pnpm build` が「パッチ … が、vendor/foliate-js に当たりません」で止まる | foliate-js のコミットを上げたか、パッチを変えたか確かめる。名前を示されたパッチを作り直す（§6.3）。手前のパッチは当て済みなので、直して動かし直せば、続きから進む |
-| `pnpm dev`・`pnpm build` が「vendor/foliate-js の状態が、…どの段階とも一致しません」で止まる | `vendor/foliate-js` に、パッチ以外の変更が残っているか、当てたあとでパッチを変えたか、手前のパッチが当たっていないのにあとのパッチだけが当たっている。示されたファイルを `git -C vendor/foliate-js diff` で確かめ、捨ててよければ `git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）で捨てて、動かし直す。何も当てずに止まるので、手の変更は消えていない |
-| `pnpm dev`・`pnpm build` が「パッチに不備があります」で止まる | 示された名前と記録（`理由:`、`試験:`）を直す。書き方は詳細設計§3.3。何も当てていないので、直して動かし直す |
+| `vendor/foliate-js` が空 | `git submodule update --init --recursive`（パッチがあるときは、`pnpm dev`・`pnpm build`・`pnpm build:e2e` もこれを案内して止まる） |
+| `pnpm dev`・`pnpm build`・`pnpm build:e2e` が「パッチ … が、vendor/foliate-js に当たりません」で止まる | foliate-js のコミットを上げたか、パッチを変えたか確かめる。名前を示されたパッチを作り直す（§6.3）。手前のパッチは当て済みなので、直して動かし直せば、続きから進む |
+| `pnpm dev`・`pnpm build`・`pnpm build:e2e` が「vendor/foliate-js の状態が、…どの段階とも一致しません」で止まる | `vendor/foliate-js` に、パッチ以外の変更が残っているか、当てたあとでパッチを変えたか、手前のパッチが当たっていないのにあとのパッチだけが当たっている。示されたファイルを `git -C vendor/foliate-js diff` で確かめ、捨ててよければ `git -C vendor/foliate-js checkout -- .`（パッチが新しいファイルを足していたときは、`git -C vendor/foliate-js clean -fd` も。未追跡のファイルが消える）で捨てて、動かし直す。何も当てずに止まるので、手の変更は消えていない |
+| `pnpm dev`・`pnpm build`・`pnpm build:e2e` が「パッチに不備があります」で止まる | 示された名前と記録（`理由:`、`試験:`）を直す。書き方は詳細設計§3.3。何も当てていないので、直して動かし直す |
 | `pnpm fixtures` が「SHA-256が合いません」で止まる | 取得した配布物が、`scripts/epubcheck.ts` に固定した値と違う。通信の途中で壊れたことがあるので、もう一度動かす。続けて同じなら、配布物が差し替わった可能性があるので、使わずに、公式のリリースページの値と照らす（§6.4）。何も展開せずに止まる |
 | `pnpm fixtures` が「java が見つかりません」で止まる | Java 21 を入れ、`java -version` で確かめる（§1）。生成した本は残っている |
-| Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。`out/main/index.js` を起動する |
+| Playwrightの `_electron.launch` がタイムアウトする | パッケージ済みのアプリを起動していないか確かめる（ヒューズで起動できない）。試験用ビルド（`out-e2e/main/index.js`）を起動する |
+| 実Electronの試験が「試験用ビルドがありません」と言って落ちる | `pnpm build:e2e` を先に動かす（`pnpm build` の出力 `out/` には、試験用の仕掛けが入らないので、試験は使わない） |
+| 試験用ビルドが「READER_TEST_USER_DATA」と言って、終了コード 64 で終了する | 試験用ビルドを、試験の補助（`launchReaderApp()`）を通さずに起動した。手で動かすときは、`READER_TEST_USER_DATA=<絶対パスの空のフォルダ>` を付ける（詳細設計§7.1） |
 | 画像比較が手元では通り、CIで落ちる（またはその逆） | 基準画像はCIの環境で作る決まり（テスト計画書§5.2）。手元で作った基準画像をコミットしていないか確かめる |
 | CIでだけ `scripts/lint.test.ts` の「待たない Promise」の試験が落ちる | typescript-eslint は `CI=true` のとき、型情報を最初の内容のまま使い回す。試験の冒頭で `TSESTREE_SINGLE_RUN=false` にしてあるか確かめる。手元の再現は `CI=true pnpm test:scripts` |
 | `.app` が起動しない | `codesign --verify --deep --strict <アプリ>.app` で署名を確かめる。ヒューズを書き換えた後に署名し直しているか確かめる |

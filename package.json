@@ -12,6 +12,7 @@
     "dev": "pnpm patches:apply && electron-vite dev",
     "dev:web": "pnpm patches:apply && vite --config vite.web.config.ts",
     "build": "pnpm patches:apply && electron-vite build",
+    "build:e2e": "pnpm patches:apply && electron-vite build --mode e2e",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",

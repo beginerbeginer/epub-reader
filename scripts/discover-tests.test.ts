@@ -14,7 +14,7 @@ import { classifyTestFile, LAYERS } from './traceability-vocabulary.ts';
 // だけは、一時フォルダに、小さな偽のリポジトリを作って確かめる。
 //
 // 次のことは、あえてやらなかった。
-// - 本物のリポジトリの、特定の試験（tests/e2e/launch.spec.ts の @spike など）を、見つかるはずの試験として
+// - 本物のリポジトリの、特定の試験（tests/e2e/sp07a-electron-automation.spec.ts の @spike など）を、見つかるはずの試験として
 //   固定しない。試験の入れ替えのたびに、この試験が壊れる。本物のリポジトリでは、読めること（落ちない、
 //   置き場所と層が合う）だけを確かめる。どの試験が、どのタグを持つかの検査は、M0-08b2 の仕事。
 

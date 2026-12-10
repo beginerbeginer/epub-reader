@@ -60,7 +60,8 @@ epub-reader/
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
 │  │  ├─ import/                取り込み、判定表（§9）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
-│  │  └─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
+│  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
+│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え。§7.1。強制終了・書き込み失敗の注入は、テスト計画書§7）
 │  ├─ preload/
 │  │  └─ index.ts               contextBridge で公開する窓口（§6.3）
 │  └─ renderer/
@@ -87,7 +88,7 @@ epub-reader/
 │  ├─ main/                     Vitest（Node環境、main のモジュール）
 │  ├─ ui/                       Playwright（Vite開発サーバー＋メモリ保存）
 │  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験。SP-00 の試験もここ。support/ に、試験が使う型の定義など）
-│  ├─ e2e/                      Playwright _electron（パッケージ前のビルド）
+│  ├─ e2e/                      Playwright _electron（パッケージ前の試験用ビルド。support/ に、起動とダイアログ・外部ブラウザの置き換えの補助。§15）
 │  ├─ package/                  配布物の検査（署名、ヒューズ）
 │  ├─ fixtures/
 │  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts）、本ごとの生成（f03.ts など）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、Playwright の試験の前に生成する global-setup.ts、それらの試験（*.test.ts。global-setup.ts は scripts/playwright-config.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts）
@@ -146,7 +147,7 @@ D-01〜D-06 は、自前のESLint規則 `epub-reader/layer-imports`（import の
 ### 3.3 foliate-js の扱い
 
 - `vendor/foliate-js` はGitサブモジュールで、固定したコミットを指す。サブモジュール内のファイルを直接編集しない。
-- 変更が必要な場合は、`patches/foliate-js/` にパッチを置く。パッチ1つにつき、理由と対応する試験を記録する。`scripts/apply-foliate-patches.ts`（`pnpm patches:apply`）が、`pnpm dev`・`pnpm dev:web`・`pnpm build` の前に、パッチを `vendor/foliate-js` へ当てる。パッチが無い間は、何もせず、何も出力しない。
+- 変更が必要な場合は、`patches/foliate-js/` にパッチを置く。パッチ1つにつき、理由と対応する試験を記録する。`scripts/apply-foliate-patches.ts`（`pnpm patches:apply`）が、`pnpm dev`・`pnpm dev:web`・`pnpm build`・`pnpm build:e2e` の前に、パッチを `vendor/foliate-js` へ当てる。パッチが無い間は、何もせず、何も出力しない。
 - アダプタは、foliate-js の公開している要素とメソッドだけを使う。内部の変数・非公開の関数に触れない。
 
 #### パッチの決まりと、適用スクリプトの振る舞い
@@ -546,11 +547,25 @@ interface ReaderApi {
 
 ### 7.1 起動の順序
 
-1. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
-2. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
-3. 試験用ビルドに限り、環境変数 `READER_TEST_USER_DATA` があれば `app.setPath('userData', ...)` で切り替える。本番ビルドではビルド時の定数でこの処理を取り除く。
+1. 試験用ビルドに限り、`app.setPath('userData', ...)` で、環境変数 `READER_TEST_USER_DATA` が指すフォルダへ切り替える（下の「試験用ビルド」）。本番ビルドでは、この処理は取り除かれている。
+2. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
+3. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
 4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。
 5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。
+
+1 を 2 より前にする理由：単一インスタンスのロックのファイル（`SingletonLock`・`SingletonSocket`・`SingletonCookie`）は、そのときの `userData` の中に作られる（SP-07a で確認。`docs/spikes/SP-07a.md`）。切り替えがあとだと、試験が、製品のデータフォルダにロックを作る。製品のアプリが動いているあいだは試験が始まらず、試験が製品のデータフォルダにファイルを書く。切り替えを先にすれば、ロックが試験用のフォルダごとに取られ、製品と試験、試験どうしを、同時に動かせる。
+
+#### 試験用ビルド
+
+実Electronの試験は、本番とは別の「試験用ビルド」を起動する。
+
+| 項目 | 内容 |
+|---|---|
+| 作り方 | `pnpm build:e2e`（`electron-vite build --mode e2e`）。出力は `out-e2e/`。出力先は、ビルドのモードで決まり、`electron.vite.config.ts` に置く（本番は `out/`、`e2e` は `out-e2e/`。3つのプロセスとも絶対パス）。本番の `pnpm build` と出力先を分け、試験用ビルドを `.app` に入れてしまわないようにする。コマンドラインの `--outDir` に相対パスは渡さない：electron-vite 6.0.0 は、相対パスを renderer だけ、その root（`src/renderer`）から解決し、`src/renderer/out-e2e/` に出てしまう（SP-07a の試験①が、画面が出ないことで見つけた。検査は `scripts/build-modes.test.ts`） |
+| ビルド時の定数 | `__READER_TEST_HOOKS__`（真偽値）。`electron.vite.config.ts` が、main の `define` で、`--mode e2e` のときだけ `true`、ほかは `false` にする。試験用の仕掛け（`src/main/test-hooks/`）は、`if (__READER_TEST_HOOKS__) { … }` の中からだけ呼ぶ。本番では `false` に置き換わり、その中身と、呼ばれなくなった仕掛けのコードが、バンドルから消える |
+| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前が1つもなく、試験用のバンドルにはあることを確かめる（`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
+| 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
+| 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
 
 ### 7.2 セキュリティ設定
 
@@ -921,6 +936,8 @@ interface ExportService {
 | `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
 | `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
 | `MARGIN_RANGE` | 0〜5の段階 | 余白 |
+| `TEST_USER_DATA_ENV` | `'READER_TEST_USER_DATA'` | 試験用ビルドで、データフォルダを指す環境変数の名前（§7.1）。値は仮ではなく、確定 |
+| `EXIT_CODE_TEST_BUILD_MISUSE` | 64 | 試験用ビルドが、データフォルダの指定を受けられずに終了するときの終了コード（§7.1）。値は仮ではなく、確定 |
 
 ## 14. エッジケース
 
@@ -949,9 +966,10 @@ interface ExportService {
 | 本文の目印 | 合成EPUBの段落には `id="p-<章>-<段落>"` を付け、試験は「画面内にあるか」を `getBoundingClientRect` で判定する |
 | 時刻 | `Ports.clock` を差し替えて固定する |
 | 乱数 | `Ports.newId` を差し替えて固定する |
-| データフォルダ | 実Electronの試験では `READER_TEST_USER_DATA` で一時フォルダを指定する（試験用ビルドだけ） |
-| ダイアログ | 実Electronの試験では、main の `dialog.showOpenDialog`・`showSaveDialog` を Playwright の `electronApp.evaluate` で置き換え、選択・取消の結果だけを返す |
-| 外部ブラウザ | 実Electronの試験では `shell.openExternal` を置き換え、呼ばれたURLと回数を記録する |
+| データフォルダ | 実Electronの試験は、試験用ビルド（§7.1）を、`READER_TEST_USER_DATA` に一時フォルダを指定して起動する。起動の補助（`tests/e2e/support/reader-app.ts`）が、起動のたびに新しい一時フォルダを作り、終了のあとで消す（起動に失敗したときは、その場で消す）。指定がないと、試験用ビルドは起動しない |
+| ダイアログ | 実Electronの試験では、main の `dialog.showOpenDialog`・`showSaveDialog` を Playwright の `electronApp.evaluate` で置き換え、選択・取消の結果だけを返す。起動の補助が、起動の直後に置き換える（置き換え忘れて、本物のダイアログが開き、試験が止まるのを防ぐ）。結果を積まずに呼ばれたら、本物を開かず、例外にする。呼ばれたときの引数も記録する |
+| 外部ブラウザ | 実Electronの試験では `shell.openExternal` を、起動の補助が置き換え、呼ばれたURLと回数を記録する。本物のブラウザは開かない |
+| 置き換えが届く書き方 | main のコードは、`dialog.showOpenDialog(…)`・`shell.openExternal(…)` のように、呼ぶ時点で `dialog`・`shell` の持ち物を引く。`const { showOpenDialog } = dialog` のように、取り出して持つと、置き換えが届かない |
 
 ## 16. 未確定事項
 

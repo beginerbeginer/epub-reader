@@ -111,9 +111,9 @@ jobs:
       - run: pnpm test:ui
       - run: pnpm test:vrt
       - run: pnpm test:engine
-      # 実 Electron の試験は、パッケージ前のビルド（out/）を起動する（docs/10 §4.3）。
+      # 実 Electron の試験は、パッケージ前の試験用ビルド（out-e2e/）を起動する（docs/10 §4.3、詳細設計§7.1）。
       # pnpm package・test:package は、スクリプトができたタスクで足す
-      - run: pnpm build
+      - run: pnpm build:e2e
       - run: pnpm test:e2e
 
       # 失敗したときだけ、HTML のレポートと、試験の出力（画像比較の期待・実際・差分の3枚を含む）を残す

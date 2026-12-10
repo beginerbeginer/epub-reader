@@ -1960,7 +1960,9 @@ describe('REAL_ENVIRONMENT（本物の接点）', () => {
 
   test('findTests は、本物の見つけ方：このリポジトリの試験のファイルを、層つきで返す', () => {
     const { files } = REAL_ENVIRONMENT.findTests(REAL_ENVIRONMENT.root);
-    const launch = files.find((file) => file.file === 'tests/e2e/launch.spec.ts');
+    const launch = files.find(
+      (file) => file.file === 'tests/e2e/sp07a-electron-automation.spec.ts',
+    );
     assert.equal(launch?.layer, 'E2E');
     assert.ok(launch.tests.length > 0);
   });

@@ -381,7 +381,7 @@ describe('ci.yml の内容（docs/10 §5）', () => {
         'pnpm test:ui',
         'pnpm test:vrt',
         'pnpm test:engine',
-        'pnpm build',
+        'pnpm build:e2e',
         'pnpm test:e2e',
       ];
       const positions = wanted.map((command) => runs.indexOf(command));

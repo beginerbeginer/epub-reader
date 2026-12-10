@@ -47,8 +47,9 @@
 | `pnpm install` | 依存の導入（`pnpm-workspace.yaml` の `allowBuilds` で許可したものだけビルドスクリプトを実行） |
 | `pnpm dev` | 開発用に起動（Electron） |
 | `pnpm dev:web` | rendererだけをVite開発サーバーで起動（メモリ保存） |
-| `pnpm patches:apply` | foliate-js のパッチを `vendor/foliate-js` に当てる（`dev`・`dev:web`・`build` の前に自動で動く） |
-| `pnpm build` | パッケージ前のビルド（`out/`） |
+| `pnpm patches:apply` | foliate-js のパッチを `vendor/foliate-js` に当てる（`dev`・`dev:web`・`build`・`build:e2e` の前に自動で動く） |
+| `pnpm build` | パッケージ前のビルド（`out/`。本番。試験用の仕掛けは入らない） |
+| `pnpm build:e2e` | 実Electronの試験用のビルド（`out-e2e/`。試験用の仕掛けが入る。`.app` には使わない） |
 | `pnpm package` | `.app` を作る（アドホック署名、ヒューズ設定） |
 | `pnpm typecheck` | 型検査 |
 | `pnpm lint` | lint（ESLint と Prettier の検査。依存の向きの規則を含む） |
@@ -61,7 +62,7 @@
 | `pnpm test:ui` | UI試験（Playwright、Vite開発サーバー） |
 | `pnpm test:vrt` | 画像比較（macOSだけ） |
 | `pnpm test:engine` | エンジン契約試験 |
-| `pnpm test:e2e` | 実Electronの試験（先に `pnpm build`） |
+| `pnpm test:e2e` | 実Electronの試験（先に `pnpm build:e2e`） |
 | `pnpm test:package` | 配布物の署名・ヒューズの検査（先に `pnpm package`） |
 | `pnpm test:all` | 上の試験をすべて |
 | `pnpm check:trace` | ACと試験の対応の検査（手元で別の段階を試すときは `pnpm check:trace --stage R1`。CI では使わない） |
@@ -90,7 +91,7 @@ Claude Code では、ファイルを Edit・Write するたびに、フック（
 - 時刻と乱数は `Ports.clock`・`Ports.newId` を差し替えて固定する。
 - 要素は `data-testid`（`docs/04-ui-design.md` §7）で探す。文言で探さない。
 - 本文の位置は、合成EPUBの段落ID（`p-<章>-<段落>`）が画面内にあるかで判定する。
-- 実Electronの試験では、データフォルダを `READER_TEST_USER_DATA` で一時フォルダにし、ダイアログと `shell.openExternal` を置き換える。
+- 実Electronの試験は、`tests/e2e/support/reader-app.ts` の `launchReaderApp()` で起動する（`_electron.launch` を直接呼ばない）。データフォルダを `READER_TEST_USER_DATA` で一時フォルダにし、ダイアログと `shell.openExternal` を置き換える仕事は、補助が行う（`docs/03` §15）。
 - 再実行で通った試験は「不安定」です。隠さずに報告する。
 - 報告・PR・コミットでテストを呼ぶときは、JSTQB の用語に従う（`docs/11-glossary.md` §7。コンポーネントテスト、システムテスト、リグレッションテストなど）。設計書の本文の「試験」は、そのままでよい。
 
