@@ -33,14 +33,18 @@ export interface PlacedBook {
 }
 
 /**
- * EPUBを、試験用ビルドの本の置き場（`userDataDir` の下）に置く。同じ本を2回置いても、同じ場所を同じ内容で
- * 書き直すだけで、失敗しない。
+ * EPUBのバイト列を、試験用ビルドの本の置き場（`userDataDir` の下）に置く。同じ本を2回置いても、同じ場所を同じ内容で
+ * 書き直すだけで、失敗しない。試験が、その場で作った本（宛先を差し替えた F-10 など）に使う。
  */
-export async function placeBook(userDataDir: string, epubPath: string): Promise<PlacedBook> {
-  const bytes = await readFile(epubPath);
+export async function placeBookBytes(userDataDir: string, bytes: Uint8Array): Promise<PlacedBook> {
   const bookId = createHash('sha256').update(bytes).digest('hex');
   const directory = join(testDataRoot(userDataDir), 'books', bookId);
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, 'book.epub'), bytes);
   return { bookId, size: bytes.byteLength };
+}
+
+/** EPUBのファイルを、試験用ビルドの本の置き場に置く（`placeBookBytes` と同じ）。 */
+export async function placeBook(userDataDir: string, epubPath: string): Promise<PlacedBook> {
+  return placeBookBytes(userDataDir, await readFile(epubPath));
 }

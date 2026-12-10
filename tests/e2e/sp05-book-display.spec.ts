@@ -3,6 +3,7 @@ import { APP_CSP, CSP_HEADER_NAME } from '../../src/main/security/csp.ts';
 import {
   bookFrameWith,
   bookHostUrl,
+  goToInHost,
   openBookInHost,
   waitForBookHost,
 } from './support/book-host.ts';
@@ -44,7 +45,6 @@ interface PageGlobals {
   readonly crypto: {
     readonly subtle: { digest(algorithm: string, data: ArrayBuffer): Promise<ArrayBuffer> };
   };
-  readonly e2eHost?: { readonly view: { goTo(target: string): Promise<unknown> } };
   fetch(url: string): Promise<PageResponse>;
 }
 
@@ -114,19 +114,6 @@ async function readF09(): Promise<{ readonly font: string; readonly paragraphs: 
 }
 
 type F09Paragraph = F09Expected['chapters'][number]['paragraphs'][number];
-
-/**
- * 確認用のページの、foliate-js の view で、場所へ移る（`href` は、本の中のパス（zip の根から）と、`#` に続くID）。
- * 見つからない場所へ移ろうとしても、foliate-js は、例外にせず、コンソールにエラーを出して戻る。
- * 移れたことは、移った先の要素が出ることで、呼ぶ側が確かめる。
- */
-async function goToInHost(window: Page, href: string): Promise<void> {
-  await window.evaluate(async (target) => {
-    const page = globalThis as unknown as PageGlobals;
-    if (page.e2eHost === undefined) throw new Error('確認用のページが、開かれていない');
-    await page.e2eHost.view.goTo(target);
-  }, href);
-}
 
 /** 本文のフレームの中の、画像（`selector`）の状態。読み込みの終わりと、実際の大きさと、代替テキスト。 */
 function readImage(

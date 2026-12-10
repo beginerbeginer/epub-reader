@@ -1,5 +1,5 @@
 import { expect, type Frame, type Page } from '@playwright/test';
-import { placeBook, type PlacedBook } from './book-store.ts';
+import { placeBook, placeBookBytes, type PlacedBook } from './book-store.ts';
 import type { ReaderApp } from './reader-app.ts';
 
 // 実Electronの試験が、確認用のページ（詳細設計§7.1。src/renderer/adapters/foliate/e2e-host.*）で本を開く補助。
@@ -47,6 +47,35 @@ export async function openBookInHost(reader: ReaderApp, epubPath: string): Promi
   await reader.window.goto(bookHostUrl(placed.bookId));
   await waitForBookHost(reader.window);
   return placed;
+}
+
+/** その場で作った本（バイト列）を、データフォルダに置き、確認用のページで開いて、`ready` まで待つ。 */
+export async function openBookBytesInHost(
+  reader: ReaderApp,
+  bytes: Uint8Array,
+): Promise<PlacedBook> {
+  const placed = await placeBookBytes(reader.userDataDir, bytes);
+  await reader.window.goto(bookHostUrl(placed.bookId));
+  await waitForBookHost(reader.window);
+  return placed;
+}
+
+/** 確認用のページの中の、foliate-js の view（`globalThis.e2eHost.view`）の、使う部分。 */
+interface HostGlobals {
+  readonly e2eHost?: { readonly view: { goTo(target: string): Promise<unknown> } };
+}
+
+/**
+ * 確認用のページの、foliate-js の view で、場所へ移る（`href` は、本の中のパス（zip の根から）と、`#` に続くID）。
+ * 見つからない場所へ移ろうとしても、foliate-js は、例外にせず、コンソールにエラーを出して戻る。
+ * 移れたことは、移った先の要素が出ることで、呼ぶ側が確かめる。
+ */
+export async function goToInHost(window: Page, href: string): Promise<void> {
+  await window.evaluate(async (target) => {
+    const page = globalThis as unknown as HostGlobals;
+    if (page.e2eHost === undefined) throw new Error('確認用のページが、開かれていない');
+    await page.e2eHost.view.goTo(target);
+  }, href);
 }
 
 /**

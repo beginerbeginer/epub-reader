@@ -9,6 +9,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { SecurityEvent } from '../../../src/main/security/types.ts';
+import { SECURITY_LOG_KEY, type SecurityLog } from '../../../src/main/test-hooks/security-log.ts';
 import { TEST_USER_DATA_ENV } from '../../../src/shared/constants.ts';
 
 // 実Electronの試験の、起動の補助（詳細設計§15、テスト計画書§2.1）。実Electronの試験は、必ずこれで起動する。
@@ -82,6 +84,15 @@ export interface ReaderApp {
     /** shell.openExternal に渡されたURLを、呼ばれた順に返す。本物のブラウザは開かない。 */
     openExternalCalls(): Promise<string[]>;
   };
+  readonly security: {
+    /**
+     * main が止めた・断ったことの記録（詳細設計§7.2 の observer）を、古い順に返す。
+     * 数えるのは、main に届いたものだけ。CSP や iframe の sandbox が、main に届く前に止めたものは、含まれない。
+     */
+    events(): Promise<SecurityEvent[]>;
+    /** 記録を空にする。起動のときに付く記録（権限の確認など）を、試験の前に捨てるのに使う。 */
+    clear(): Promise<void>;
+  };
   /** アプリを閉じる。二重に閉じてもよい。一時フォルダは、試験の終わりに、まとめて消える。 */
   close(): Promise<void>;
 }
@@ -111,6 +122,8 @@ interface ReplacementState {
 interface StateHolder {
   __readerE2E: ReplacementState;
 }
+/** main の globalThis に置いてある、止めた記録（src/main/test-hooks/security-log.ts）。evaluate の関数の中だけで使う。 */
+type SecurityLogHolder = Record<string, SecurityLog | undefined>;
 
 /** ダイアログと外部ブラウザを置き換える。起動の直後に1回だけ呼ぶ。 */
 async function installReplacements(app: ElectronApplication): Promise<void> {
@@ -206,6 +219,28 @@ function describeReaderApp(app: ElectronApplication, window: Page, userDataDir: 
     shell: {
       openExternalCalls: () =>
         app.evaluate(() => (globalThis as unknown as StateHolder).__readerE2E.externalUrls),
+    },
+    security: {
+      events: () =>
+        app.evaluate((_electron, key) => {
+          const log = (globalThis as unknown as SecurityLogHolder)[key];
+          if (log === undefined) {
+            throw new Error(
+              '止めた記録が、main にありません。試験用ビルド（pnpm build:e2e）で起動していますか',
+            );
+          }
+          return log.events();
+        }, SECURITY_LOG_KEY),
+      clear: () =>
+        app.evaluate((_electron, key) => {
+          const log = (globalThis as unknown as SecurityLogHolder)[key];
+          if (log === undefined) {
+            throw new Error(
+              '止めた記録が、main にありません。試験用ビルド（pnpm build:e2e）で起動していますか',
+            );
+          }
+          log.clear();
+        }, SECURITY_LOG_KEY),
     },
     close: () => app.close(),
   };

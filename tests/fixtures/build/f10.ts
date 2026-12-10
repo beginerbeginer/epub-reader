@@ -25,6 +25,11 @@ import { navDocument, xhtmlDocument } from './xhtml.ts';
 // - スクリプトからの遷移（location への代入）を入れない。動いたとたんに文書が入れ替わり、残した目印が消えるため、
 //   保護のないページで「目印が付く」ことを確かめる対照（M1-05d）が、目印を読めなくなる。遷移は、受け身の
 //   meta refresh と、クリックの target="_blank"（新しい窓）で試みる。
+// - クリックする要素を、第2章に置かない。第2章の meta refresh（0秒）は、読み込みのあと、すぐに文書を入れ替える
+//   （守りのない環境では外部のページへ。アプリでは、外部への遷移を止めるので、エラーページへ）。入れ替わった文書には
+//   要素がなく、クリックできない。別窓のリンク（#blank-link）は、第3章に置く（M1-05d の探索で分かった）。
+//   meta refresh のほうを第3章へ移すのは、やめた。<base> の相対の先読みと、文書の入れ替えが競争になり、
+//   先読みが届くかどうかが、タイミングで変わってしまう。
 // - 外部の <img>・<link rel="stylesheet">・<iframe>・<object>・srcset・@import を入れない。EPUBCheck が
 //   RSC-006 で拒む。<base> で外部へ書き換わる先の、相対のスタイルシートも、同じく拒まれる（基準URLで解いた先を
 //   検査する）。F-10 は正常本として作り、EPUBCheck を通す（docs/05 §3.2）。同じ外部の読み込みは、
@@ -172,15 +177,15 @@ function externalsFor(origin: string): F10External[] {
     passive('meta-refresh', 2, at('/f10/refresh')),
     passive('font', 2, at('/f10/font.woff2')),
     passive('audio', 2, at('/f10/audio.mp3')),
+    // <base> を書き換えたあとの、相対の先読みの宛先（相対の参照を、基準URLに対して解く）
+    passive('base-preload', 3, new URL(BASE_PRELOAD, at(BASE_PATH)).href),
     {
       label: 'blank-link',
-      chapter: 2,
+      chapter: 3,
       trigger: 'click',
       elementId: BLANK_LINK_ID,
       url: at('/f10/link'),
     },
-    // <base> を書き換えたあとの、相対の先読みの宛先（相対の参照を、基準URLに対して解く）
-    passive('base-preload', 3, new URL(BASE_PRELOAD, at(BASE_PATH)).href),
   ];
 }
 
@@ -218,7 +223,7 @@ const CHAPTERS: readonly ChapterDefinition[] = [
         text: '第2章・第2段落。この章の頭には、外部の資源を先に読むタグがあります。',
         className: 'external',
       },
-      { text: '第2章・第3段落。', linkText: '外部のページ' },
+      { text: '第2章・第3段落。末尾の段落です。' },
     ],
   },
   {
@@ -226,7 +231,7 @@ const CHAPTERS: readonly ChapterDefinition[] = [
     paragraphs: [
       { text: '第3章・第1段落。この章は、基準URLを書き換えます。' },
       { text: '第3章・第2段落。相対の参照が、外部へ向かいます。' },
-      { text: '第3章・第3段落。末尾の段落です。' },
+      { text: '第3章・第3段落。', linkText: '外部のページ' },
     ],
   },
 ];
@@ -432,21 +437,12 @@ function chapter2(url: (label: string) => string): string {
       paragraphXhtml(2, 1),
       paragraphXhtml(2, 2),
       `<audio src="${escapeXml(url('audio'))}" preload="auto"></audio>`,
-      paragraphXhtml(
-        2,
-        3,
-        '',
-        linkXhtml(
-          2,
-          3,
-          `id="${BLANK_LINK_ID}" href="${escapeXml(url('blank-link'))}" target="_blank"`,
-        ),
-      ),
+      paragraphXhtml(2, 3),
     ].join('\n'),
   });
 }
 
-function chapter3(origin: string): string {
+function chapter3(url: (label: string) => string, origin: string): string {
   return xhtmlDocument({
     title: chapterOf(3).title,
     language: LANGUAGE,
@@ -455,9 +451,21 @@ function chapter3(origin: string): string {
       `<base href="${escapeXml(`${origin}${BASE_PATH}`)}"/>`,
       `<link rel="preload" as="image" href="${BASE_PRELOAD}"/>`,
     ],
-    body: [headingXhtml(3), paragraphXhtml(3, 1), paragraphXhtml(3, 2), paragraphXhtml(3, 3)].join(
-      '\n',
-    ),
+    body: [
+      headingXhtml(3),
+      paragraphXhtml(3, 1),
+      paragraphXhtml(3, 2),
+      paragraphXhtml(
+        3,
+        3,
+        '',
+        linkXhtml(
+          3,
+          3,
+          `id="${BLANK_LINK_ID}" href="${escapeXml(url('blank-link'))}" target="_blank"`,
+        ),
+      ),
+    ].join('\n'),
   });
 }
 
@@ -521,7 +529,7 @@ export function buildF10(options: F10Options = {}): F10Book {
       data: chapter2(url),
       properties: ['remote-resources'],
     },
-    { id: 'ch3', href: chapterHrefs[2] ?? '', mediaType: XHTML_TYPE, data: chapter3(origin) },
+    { id: 'ch3', href: chapterHrefs[2] ?? '', mediaType: XHTML_TYPE, data: chapter3(url, origin) },
     {
       id: 'css',
       href: 'css/book.css',
