@@ -26,8 +26,10 @@ const UI_COMPONENT_CONTRAST_MIN = 3;
 
 const rules = parseCssRules(tokensCss);
 
+// `:root` に限らず、`data-theme` を持つ要素なら、どこでも効く書き方（M3-06c-1）。本文の iframe は、別の文書で、変数を継げない
+// ので、エンジンが、入れ物の中に、テーマを指定した要素を作って、変数を読む。`<html data-theme>` と、別々に決められる。
 function themeSelector(theme: Theme): string {
-  return `:root[data-theme=${theme}]`;
+  return `[data-theme=${theme}]`;
 }
 
 /** そのテーマの色の規則。ライトは、属性がないとき（`:root`）と、同じ規則に書く。 */
@@ -66,6 +68,13 @@ describe('tokens.css：色の変数の値（UI設計書§4.1）', () => {
   it('属性がないとき（:root）は、ライトと同じ規則になる', () => {
     expect(ruleOf('light').selectors).toContain(':root');
   });
+
+  it.each(['dark', 'sepia'] as const)(
+    '%s：規則の選択子は `[data-theme]` だけ（`:root` に限らない。`data-theme` を持つ要素の中でも、変数が効く）',
+    (theme) => {
+      expect(ruleOf(theme).selectors).toStrictEqual([themeSelector(theme)]);
+    },
+  );
 
   it.each(THEMES)(
     '%s：color-scheme が、設計書のとおり（ライト・セピアは light、ダークは dark）',

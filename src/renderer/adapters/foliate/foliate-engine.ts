@@ -17,6 +17,7 @@ import type {
   PositionRestore,
   ReaderEngine,
   RelocationCause,
+  RenderSettings,
   SectionText,
 } from '../../application/ports/reader-engine.ts';
 import {
@@ -359,8 +360,8 @@ export class FoliateEngine implements ReaderEngine {
     });
   }
 
-  applySettings(): Promise<void> {
-    return Promise.reject(unimplemented('applySettings', 'M3-06c'));
+  applySettings(settings: RenderSettings): Promise<void> {
+    return Promise.reject(unimplemented('applySettings', `M3-06c-1（${settings.theme}）`));
   }
 
   drawAnnotations(): Promise<AnnotationId[]> {
