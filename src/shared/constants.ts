@@ -34,3 +34,63 @@ export const BOOK_ID_PATTERN = /^[0-9a-f]{64}$/;
 
 /** 表紙の保存名（`cover.<拡張子>`）の拡張子。探す順（詳細設計§7.3）。 */
 export const COVER_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp'] as const;
+
+// ここから下は、詳細設計§13 の、仮の値の定数（M2-01）。【Q7】は、SP-06 の実測のあとで決める（検索以外の分。M3-19）。
+// 表の MB・GB は、2進の単位。
+const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
+
+/** 保存形式の版。初版は 1（詳細設計§4.5）。 */
+export const SCHEMA_VERSION = 1;
+
+/** 取り込める最大のファイルサイズ（バイト）。【Q7】 */
+export const IMPORT_MAX_FILE_BYTES = 200 * MIB;
+
+/** EPUB・バックアップ ZIP の、最大のエントリ数。【Q7】 */
+export const ZIP_MAX_ENTRIES = 10_000;
+
+/** ZIP の1エントリの、最大の展開サイズ（バイト）。【Q7】 */
+export const ZIP_MAX_ENTRY_BYTES = 200 * MIB;
+
+/** ZIP の合計の、最大の展開サイズ（バイト）。書籍とバックアップで分ける。【Q7】 */
+export const ZIP_MAX_TOTAL_BYTES_BOOK = GIB;
+export const ZIP_MAX_TOTAL_BYTES_BACKUP = 50 * GIB;
+
+/** 位置の保存を、まとめる待ち時間（ミリ秒）。 */
+export const POSITION_DEBOUNCE_MS = 1000;
+
+/** 連続して移動している間の、位置を保存する間隔の上限（ミリ秒。要件Q9）。 */
+export const POSITION_MAX_INTERVAL_MS = 5000;
+
+/** 終了時の保存待ちの上限（ミリ秒）。 */
+export const FLUSH_TIMEOUT_MS = 3000;
+
+/** 検索語の入力が止まってから、検索を始めるまでの時間（ミリ秒）。 */
+export const SEARCH_DEBOUNCE_MS = 250;
+
+/** 検索結果の、前後の文脈の文字数。 */
+export const SEARCH_CONTEXT_CHARS = 30;
+
+/** ファイル選択の識別子（token）の有効期間（ミリ秒）。 */
+export const TOKEN_TTL_MS = 60_000;
+
+/** 書き出すファイル名の、書名の部分の最大の文字数。 */
+export const EXPORT_TITLE_MAX_CHARS = 80;
+
+/**
+ * CFI の最大の長さ（UTF-16 の単位。詳細設計§4.1）。保存ファイルと IPC に、巨大な文字列を入れさせない。
+ * foliate-js が作る CFI は、数十〜数百文字の見込み【推測】。
+ */
+export const CFI_MAX_LENGTH = 4096;
+
+// 範囲を持つ設定は、`{ min, max, step }` の形で持つ。
+// 行間の刻み 0.1 は、2進の小数で正確に表せない。値が刻みに合うかの判定は、誤差を許す（設定の検証。M2-05）。
+
+/** 文字サイズ（倍率）。 */
+export const FONT_SCALE_RANGE = { min: 0.75, max: 2, step: 0.125 } as const;
+
+/** 行間（倍率）。 */
+export const LINE_HEIGHT_RANGE = { min: 1.2, max: 2.4, step: 0.1 } as const;
+
+/** 余白（段階値）。 */
+export const MARGIN_RANGE = { min: 0, max: 5, step: 1 } as const;

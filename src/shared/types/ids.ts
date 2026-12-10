@@ -1,0 +1,60 @@
+// 識別子の型と、検証（詳細設計§4.1）。信頼できない入力（IPC の引数、保存ファイルの中身）を、型の付いた値に変える入口。
+// main は、パスを組み立てる前に、必ず parseBookId を通す。
+import { BOOK_ID_PATTERN, CFI_MAX_LENGTH } from '../constants.ts';
+import { err, ok } from '../result.ts';
+import type { Result } from '../result.ts';
+import type { ValidationError } from './errors.ts';
+
+/** EPUBファイル内容のSHA-256（小文字の16進64文字）。 */
+export type BookId = string & { readonly __brand: 'BookId' };
+
+/** 注釈・しおりの識別子（UUID v4）。 */
+export type AnnotationId = string & { readonly __brand: 'AnnotationId' };
+export type BookmarkId = string & { readonly __brand: 'BookmarkId' };
+
+/** バックアップ世代の識別子（作成日時＋乱数。ファイル名に使える文字だけ）。 */
+export type GenerationId = string & { readonly __brand: 'GenerationId' };
+
+/** EPUB CFI（`epubcfi(...)` を含む完全な文字列）。 */
+export type Cfi = string & { readonly __brand: 'Cfi' };
+
+/** ISO 8601 の日時（タイムゾーン付き）。 */
+export type IsoDateTime = string & { readonly __brand: 'IsoDateTime' };
+
+const CFI_PREFIX = 'epubcfi(/';
+const CFI_SUFFIX = ')';
+
+// 制御文字（Unicode の一般カテゴリ Cc。U+0000〜U+001F と U+007F〜U+009F）。
+// 範囲を `[\u0000-\u001f]` と直接書くと、no-control-regex に止められる。性質で書けば、C1 も、同じ1つの式で含められる。
+// フラグは `u` だけ。`g` や `y` を付けると、`test()` が前回の位置を覚え、同じ入力でも結果が変わる。
+const CONTROL_CHARACTER = /\p{Cc}/u;
+
+// detail には、何が不正かの種類だけを書く。入力の値は入れない（ValidationError）。
+const invalid = (detail: string): ValidationError => ({ code: 'VALIDATION', detail });
+
+/**
+ * BookId を検証する。引数は信頼できない入力なので `unknown` を受ける。
+ * 文字列でない値は、文字列に直さずに不正とする（正規表現の `test()` は、配列や String オブジェクトを文字列に直して通してしまう）。
+ */
+export function parseBookId(value: unknown): Result<BookId, ValidationError> {
+  if (typeof value !== 'string') return err(invalid('BookId は、文字列でなければならない'));
+  if (!BOOK_ID_PATTERN.test(value))
+    return err(invalid('BookId は、小文字の16進64文字でなければならない'));
+  return ok(value as BookId);
+}
+
+/**
+ * Cfi を、構文の入り口だけ検証する（文字列、長さ、`epubcfi(/` と `)` で挟んだ形、制御文字がない）。
+ * 段の数、角括弧の対応、章が存在するかは調べない。位置が解けるかは、エンジンが決める（§5.4）。
+ * ここで調べると、エンジンと規則が二重になり、食い違ったときに、エンジンが読めるはずの位置を、先に捨ててしまう。
+ */
+export function parseCfi(value: unknown): Result<Cfi, ValidationError> {
+  if (typeof value !== 'string') return err(invalid('Cfi は、文字列でなければならない'));
+  // 長さを先に見る。巨大な文字列を、正規表現で走査しない
+  if (value.length > CFI_MAX_LENGTH) return err(invalid('Cfi が、長すぎる'));
+  if (!value.startsWith(CFI_PREFIX) || !value.endsWith(CFI_SUFFIX)) {
+    return err(invalid('Cfi は、epubcfi(/ で始まり、) で終わる形でなければならない'));
+  }
+  if (CONTROL_CHARACTER.test(value)) return err(invalid('Cfi は、制御文字を含んではならない'));
+  return ok(value as Cfi);
+}
