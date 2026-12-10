@@ -159,6 +159,12 @@ const OTHER_CHAPTER_POSITION = 'epubcfi(/6/6!/4/28[p-3-13])';
 /** 利用者の操作で動いたあとの位置を、保存する数（目印から `next()` を重ねる）。 */
 const USER_POSITION_COUNT = 3;
 
+/**
+ * 測る復元の数（F-03 の2つの表示方式 18 + 18、F-04 の 18、草枕の 12）。数を式から求めると、条件や位置を
+ * 減らしても、試験が通り続ける。減らしたことに気づけるように、数そのものを固定する。
+ */
+const USER_POSITION_RESTORES = 66;
+
 /** 利用者の操作で保存した位置を、条件を変えて復元する組み合わせ。 */
 interface UserPositionScenario {
   name: string;
@@ -882,12 +888,7 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
           }
         }
       }
-      expect(restores, '測った復元の数').toBe(
-        USER_POSITION_SCENARIOS.reduce(
-          (sum, { layouts }) => sum + Object.keys(layouts).length * USER_POSITION_COUNT,
-          0,
-        ),
-      );
+      expect(restores, '測った復元の数').toBe(USER_POSITION_RESTORES);
     });
 
     test('判定の確認：復元した点は、画面に出ていると判定され、同じ章の遠い点と、別の章の点は、画面に出ていないと判定される', async ({
