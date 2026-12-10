@@ -386,7 +386,7 @@ interface TocItem {
 }
 
 interface Relocation {
-  cfi: Cfi;
+  cfi: Cfi;                             // 保存する位置。アダプタが、下の「保存する位置」の規則で決める（見えている範囲の始点とは限らない）
   progress: number;                     // 0〜1（本全体）
   chapterTitle: string | null;
   sectionIndex: number;
@@ -475,6 +475,14 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 - **縦書きを `scrolled` に固定する理由：** 頁をめくる表示のまま縦書きの文書を開くと、頁が縦に並び、進むと本文が上へ動く（横へ動かない）。
 - **縦中横：** 本の CSS の `-epub-text-combine: horizontal`（F-01）は、foliate-js が接頭辞（`-epub-`）を外すと `text-combine: horizontal` になり、Chromium が解釈しない（数字が縦に積まれる）。アダプタは、book の `transformTarget` の `data` イベント（`type` が `text/css`）で、`text-combine-upright: all` に書き換える。foliate-js の接頭辞外しのあとに働くよう、`view.open()` のあとで、リスナーを足す。
 - **進む操作：** `view.next()`・`view.prev()`（縦書きのスクロール表示では、進むと、最初の段落が右へ出て、後の段落が左から入る）。`goLeft()`・`goRight()` は使わない。この2つは、`book.dir` だけで向きを決め、文書の組み方向を見ない（F-05 の縦書きの章では、`goLeft()` が「戻る」になる）。キーの向きは、UI設計書§6.3 の表のとおり、`axis` と `pageProgression` から、UI が決める。
+
+**保存する位置（SP-02 ①〜③。M1-02a〔#102〕の試験で確かめる）**：アダプタが `Relocation.cfi` に入れる位置は、foliate-js の `relocate` が運ぶ `cfi`（`view.lastLocation.cfi`）を、そのままは使わない。これは、いま見えている範囲（頁の始まりから終わり）の範囲CFIで、その始点は、移動先の段落より前にあることが多い（頁をめくる表示では、前の段落の終わりが、同じ頁の先頭に入るため）。文字サイズや画面幅が違う条件で開き直すと、頁の割れ方が変わり、この始点を含む頁に、目印の段落が入らないことがある。事前の探り（使い捨ての測定。F-03、目印9つ、保存と違う条件5通り、Linux の Chromium）では、頁をめくる横書きで、45通りのうち21通りで、目印の段落が画面の外に出た。移動先の始点を保存すると、同じ測定で、すべて画面に出た。アダプタは、位置を次の規則で決める。
+
+- **移動先が決まる移動のあと**（`goToCfi`・`goToHref`・目次・しおり・検索結果・位置の復元・本の先頭）：移動先の始点。表示している文書の中で、移動先の要素（または範囲）の始まりに、折りたたんだ範囲を作り、`view.getCFI(index, range)` で CFI にする。
+- **利用者の操作で動いたあと**（頁めくり、スクロール、`next`・`prev`・章の移動）：見えている範囲の始点（`CFI.collapse(relocate の cfi)`）。
+- 復元は、この位置を `view.init({ lastLocation })` に渡す。
+
+あえてやらなかったこと：`relocate` の `cfi` を、そのまま保存して、復元のときに頁の中の位置を補うこと。保存する値だけで決まる規則のほうが、試験でき、設定を変えたあとの再実行でも、同じ位置に戻れる。文字サイズなどを変えて foliate-js が位置を直すときの `relocate` と、復元の途中で届く仮の位置の `relocate`（章の先頭の頁）を、いつまで保存の対象にしないか（`PositionSaver`。§11.2）は、SP-02 ④（M1-02b〔#103〕）で確かめる【要確認：SP-02 ④】。
 
 ## 6. IPC
 
@@ -984,7 +992,7 @@ interface ExportService {
 }
 ```
 
-**PositionSaver の規則（Q9）**：位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）の通知は捨てる。位置の解決に失敗して開いた本では、利用者が移動するまで保存しない（元のCFIを保つ）。
+**PositionSaver の規則（Q9）**：保存する値は、エンジンが `Relocation.cfi` に入れた位置（§5.4「保存する位置」。見えている範囲の始点とは限らない）。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）の通知は捨てる。位置の解決に失敗して開いた本では、利用者が移動するまで保存しない（元のCFIを保つ）。
 
 **注釈の保存の規則**：保存が成功してから描画と一覧に反映する（基本設計§7.3）。失敗したら入力を保持し、再試行できる。再試行は同じIDで送る。
 
