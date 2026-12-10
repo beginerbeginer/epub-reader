@@ -440,6 +440,49 @@ test.describe('SP-07a 実Electronの自動起動 @spike', () => {
     });
   });
 
+  // 起動の補助が、起動するアプリに渡す引数。実際に使うのは、SP-05 の net log（`--log-net-log`）。ここでは、害のない、
+  // 名前だけの引数で、「足した引数が、補助が決めた引数のあと、入口の前に、渡した順で並ぶ」ことと、「Chromium が、
+  // スイッチとして読む」ことを見る。並びは、main の `process.argv` で見る。`app.commandLine.hasSwitch('no-sandbox')` は、
+  // 引数に無くても true になる（Electron が、別の経路で付ける）ので、補助が決めた引数が残るかを見分けられない。
+  test.describe('補助：起動に渡す引数（launchReaderApp の args）', () => {
+    const FIRST = 'reader-test-launch-first';
+    const SECOND = 'reader-test-launch-second';
+    const argvOf = (reader: ReaderApp): Promise<string[]> =>
+      reader.app.evaluate(() => process.argv.slice(1));
+
+    test('args で渡した引数は、補助が決めた引数のあと、入口の前に、渡した順で並ぶ', async ({
+      launchReaderApp,
+    }) => {
+      const reader = await launchReaderApp({ args: [`--${FIRST}=1`, `--${SECOND}=2`] });
+
+      expect(await argvOf(reader)).toEqual([
+        ...PLATFORM_ARGS,
+        `--${FIRST}=1`,
+        `--${SECOND}=2`,
+        TEST_BUILD_ENTRY,
+      ]);
+    });
+
+    test('args を省くと、補助が決めた引数と、入口だけが並ぶ', async ({ launchReaderApp }) => {
+      const reader = await launchReaderApp();
+
+      expect(await argvOf(reader)).toEqual([...PLATFORM_ARGS, TEST_BUILD_ENTRY]);
+    });
+
+    test('args で渡した引数は、Chromium のスイッチとして読まれる（コマンドラインの値を引ける）', async ({
+      launchReaderApp,
+    }) => {
+      const reader = await launchReaderApp({ args: [`--${FIRST}=1`, `--${SECOND}=2`] });
+
+      const values = await reader.app.evaluate(
+        ({ app }, names) => names.map((name) => app.commandLine.getSwitchValue(name)),
+        [FIRST, SECOND],
+      );
+
+      expect(values).toEqual(['1', '2']);
+    });
+  });
+
   test.describe('補助：起動に失敗したとき（launchReaderApp）', () => {
     // 試験用ビルドに起動を断らせるため、データフォルダの指定を空にする（終了コード 64）。
     // Playwright が投げる例外には、アプリの標準エラー出力が入る。断った理由（環境変数の名前）が入っていれば、
