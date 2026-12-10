@@ -1,0 +1,276 @@
+import type { Page, TestInfo } from '@playwright/test';
+import type { FoliateEngine } from '../../../src/renderer/adapters/foliate/foliate-engine.ts';
+import type {
+  EngineEvent,
+  Relocation,
+  SectionInfo,
+  TocItem,
+} from '../../../src/renderer/application/ports/reader-engine.ts';
+import type { Result } from '../../../src/shared/result.ts';
+import type { AppError } from '../../../src/shared/types/errors.ts';
+import { repositoryRoot } from './sp02-common.ts';
+
+// アダプタ（FoliateEngine。M3-06）のエンジン契約試験の足場（テスト計画書§5.6）。
+// Vite の開発サーバーが配るアダプタを、ページの中で import() し、実物の foliate-js で本を開く。
+//
+// あえてやらなかったこと：
+// - SP-00〜SP-02 の足場（sp02-harness.ts）と、道具を共有すること。あちらは、foliate-js を直接使い、アダプタの
+//   外から、組みが落ち着くまで待つ・目印の段落を見るなどの道具を持つ。この足場は、アダプタが外へ見せるもの
+//   （ReaderEngine の操作と、通知）だけを使う。同じ道具に混ぜると、アダプタが、foliate-js の中身に頼って
+//   動いていても、試験が通ってしまう。
+// - 通知の記録に、時刻を持たせること。順序だけを見る。時間で区切る試験は、状態（通知が届いたこと）を待つ。
+
+/** 試験が使う合成EPUB（tests/fixtures/generated/）。 */
+export type EngineBookId = 'F-03' | 'F-04' | 'F-05' | 'F-06';
+
+/** アダプタの置き場所。Vite の root は src/renderer。 */
+const ADAPTER_URL = '/adapters/foliate/foliate-engine.ts';
+
+/** 本文を置く画面の大きさ（px）。SP-00〜SP-02 の試験と同じ。 */
+export interface EngineScreen {
+  width: number;
+  height: number;
+}
+
+/** 作り物の通知のために、`view.lastLocation` に入れる値（foliate-js が入れる形のうち、アダプタが読むもの）。 */
+export interface SyntheticLocation {
+  fraction?: number;
+  cfi: string;
+  section?: { current: number; total: number };
+  tocItem?: { label: string };
+}
+
+/** 作り物の通知を出す相手（`<foliate-view>`）の、最小の型。 */
+export interface SyntheticView extends HTMLElement {
+  renderer: HTMLElement & { getContents(): { index: number; doc: Document }[] };
+  lastLocation: SyntheticLocation | null | undefined;
+}
+
+export interface SyntheticOptions {
+  /** `relocate` の `reason`。既定は `page`。 */
+  reason?: string;
+  /** `relocate` の `index`。既定は、いま表示している章。 */
+  index?: number;
+}
+
+/**
+ * 作り物の通知（テスト計画書§5.6）。実物の foliate-js では、狙って起こしにくい場面（遅れて届く通知、仮の通知、
+ * 検査に通らない位置）を、アダプタに向けて直接出す。出した結果として、アダプタが購読者へ届けた通知を返す。
+ */
+export interface SyntheticNotifier {
+  /**
+   * `view.renderer` に `relocate` を出す。foliate-js 自身の聞き手は、`relocate` のたびに `view.lastLocation` を
+   * 上書きするので、与えた値が残るように、`lastLocation` を読み出し専用の値に差し替えてから出す。
+   */
+  relocateOn(
+    view: SyntheticView,
+    location: SyntheticLocation | null | undefined,
+    options?: SyntheticOptions,
+  ): EngineEvent[];
+  /** `view` に `load`（本文の文書が表示された）を出す。文書は、このページの文書。 */
+  loadOn(view: SyntheticView, index?: number): EngineEvent[];
+}
+
+export interface EngineHarness {
+  readonly engine: FoliateEngine;
+  /** 購読して溜めた通知（届いた順）。 */
+  readonly events: EngineEvent[];
+  /** 入れ物（`engine.element()`）を置いた親。画面の大きさを決める。 */
+  readonly host: HTMLElement;
+  /** 最初の購読を解除する。 */
+  readonly unsubscribe: () => void;
+  readonly synthetic: SyntheticNotifier;
+}
+
+declare global {
+  interface Window {
+    engineHarness: EngineHarness;
+  }
+}
+
+/**
+ * アダプタを読み込み、道具（window.engineHarness）を置く。page.evaluate に渡して、ブラウザの中で動かすので、
+ * 外側の変数は使えない（引数だけ）。
+ */
+export async function installEngineHarness(args: {
+  adapterUrl: string;
+  screen: EngineScreen;
+}): Promise<void> {
+  const adapter = (await import(
+    args.adapterUrl
+  )) as typeof import('../../../src/renderer/adapters/foliate/foliate-engine.ts');
+  const engine = new adapter.FoliateEngine();
+  const host = document.createElement('div');
+  host.style.position = 'fixed';
+  host.style.top = '0';
+  host.style.left = '0';
+  host.style.width = `${String(args.screen.width)}px`;
+  host.style.height = `${String(args.screen.height)}px`;
+  document.body.append(host);
+  host.append(engine.element());
+  const events: EngineEvent[] = [];
+  const unsubscribe = engine.subscribe((event) => {
+    events.push(event);
+  });
+  const synthetic: SyntheticNotifier = {
+    relocateOn(view, location, options = {}) {
+      Object.defineProperty(view, 'lastLocation', {
+        configurable: true,
+        get: () => location,
+        set: () => undefined,
+      });
+      const [content] = view.renderer.getContents();
+      // foliate-js 自身の聞き手が、位置の計算に使う値（範囲）。表示している文書があれば、その本文全体を渡す
+      const range = content ? content.doc.createRange() : undefined;
+      if (range && content) range.selectNodeContents(content.doc.body);
+      const detail = {
+        reason: options.reason ?? 'page',
+        index: options.index ?? content?.index ?? 0,
+        range,
+        fraction: 0.5,
+        size: 0.1,
+      };
+      const before = events.length;
+      view.renderer.dispatchEvent(new CustomEvent('relocate', { detail }));
+      return events.slice(before);
+    },
+    loadOn(view, index = 0) {
+      const before = events.length;
+      view.dispatchEvent(new CustomEvent('load', { detail: { doc: document, index } }));
+      return events.slice(before);
+    },
+  };
+  window.engineHarness = { engine, events, host, unsubscribe, synthetic };
+}
+
+/** 既定の画面の大きさ。 */
+export const SCREEN: EngineScreen = { width: 800, height: 600 };
+
+/** ページを開き直し、アダプタを置く。呼ぶたびに、画面ごと作り直す（本物の再読み込み）。 */
+export async function bootEngine(page: Page, screen: EngineScreen = SCREEN): Promise<void> {
+  await page.goto('/');
+  await page.evaluate(installEngineHarness, { adapterUrl: ADAPTER_URL, screen });
+}
+
+export function engineBookUrl(testInfo: TestInfo, id: EngineBookId): string {
+  return `/@fs${repositoryRoot(testInfo)}/tests/fixtures/generated/${id}.epub`;
+}
+
+/** EPUB でないファイル（リポジトリの package.json）の URL。 */
+export function notEpubUrl(testInfo: TestInfo): string {
+  return `/@fs${repositoryRoot(testInfo)}/package.json`;
+}
+
+export type OpenResult = Result<{ toc: TocItem[] }, AppError>;
+
+export function openBook(page: Page, url: string): Promise<OpenResult> {
+  return page.evaluate((target) => window.engineHarness.engine.open(target), url);
+}
+
+/** `open` の結果と、`open` が終わった瞬間までに届いていた通知の数。 */
+export interface CountedOpen {
+  result: OpenResult;
+  eventCountWhenResolved: number;
+}
+
+/**
+ * `open` を呼び、終わった瞬間に、届いている通知の数を数える。`open` が終わったあとに届く通知（組み直しの `anchor`）と、
+ * 終わるまでに届く通知を分けるには、ページの中で、同じ続きの中で数える。Playwright の呼び出しを分けると、
+ * 間に届いた通知が混ざる。
+ */
+export function openBookCounting(page: Page, url: string): Promise<CountedOpen> {
+  return page.evaluate(async (target) => {
+    const result = await window.engineHarness.engine.open(target);
+    return { result, eventCountWhenResolved: window.engineHarness.events.length };
+  }, url);
+}
+
+export function closeBook(page: Page): Promise<void> {
+  return page.evaluate(() => window.engineHarness.engine.close());
+}
+
+/** これまでに届いた通知の写し。 */
+export function recordedEvents(page: Page): Promise<EngineEvent[]> {
+  return page.evaluate(() => [...window.engineHarness.events]);
+}
+
+/** これまでに届いた、位置の通知。 */
+export async function recordedRelocations(page: Page): Promise<Relocation[]> {
+  const events = await recordedEvents(page);
+  return events.flatMap((event) => (event.type === 'relocate' ? [event.relocation] : []));
+}
+
+/** これまでに届いた、章の通知。 */
+export async function recordedSections(page: Page): Promise<SectionInfo[]> {
+  const events = await recordedEvents(page);
+  return events.flatMap((event) => (event.type === 'section-change' ? [event.section] : []));
+}
+
+/** 入れ物の中の `<foliate-view>` の数。 */
+export function viewCount(page: Page): Promise<number> {
+  return page.evaluate(
+    () => window.engineHarness.engine.element().querySelectorAll('foliate-view').length,
+  );
+}
+
+/**
+ * 本文の iframe（`blob:` の URL）の数。本文の iframe は、閉じた shadow root の中にあり、ページの中からは
+ * 数えられない（SP-00）。Playwright のフレームの一覧で数える。
+ */
+export function bodyFrameCount(page: Page): number {
+  return page.frames().filter((frame) => frame.url().startsWith('blob:')).length;
+}
+
+/** 描画のフレームを、`frames` 回、待つ。何も届かないこと（しばらく静かなこと）を見るために区切る。 */
+export function waitFrames(page: Page, frames: number): Promise<void> {
+  return page.evaluate(
+    (count) =>
+      new Promise<void>((resolve) => {
+        const step = (remaining: number): void => {
+          if (remaining <= 0) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(() => {
+            step(remaining - 1);
+          });
+        };
+        step(count);
+      }),
+    frames,
+  );
+}
+
+/** 静かな状態と見なすために、通知が増えないまま続けて待つフレームの数。 */
+const QUIET_FRAMES = 30;
+/** 待つフレームの上限（60fps で約10秒）。これを超えたら、静かにならないとして失敗にする。 */
+const MAX_QUIET_FRAMES = 600;
+
+/**
+ * 通知が、しばらく増えなくなるまで待つ。本を開いたあとの、組み直しの通知（anchor）は、数回、続けて届く（SP-02）。
+ * それが済むのを待ってから、次の操作をするために使う。時間（ms）でなく、フレームの数で区切る。
+ */
+export function quiet(page: Page): Promise<void> {
+  return page.evaluate(
+    ({ needed, limit }) =>
+      new Promise<void>((resolve, reject) => {
+        let seen = window.engineHarness.events.length;
+        let still = 0;
+        let total = 0;
+        const step = (): void => {
+          const now = window.engineHarness.events.length;
+          if (now === seen) still += 1;
+          else {
+            seen = now;
+            still = 0;
+          }
+          total += 1;
+          if (still >= needed) resolve();
+          else if (total >= limit) reject(new Error('通知が、静かにならない'));
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    { needed: QUIET_FRAMES, limit: MAX_QUIET_FRAMES },
+  );
+}
