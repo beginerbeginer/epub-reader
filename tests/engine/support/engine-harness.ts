@@ -375,3 +375,48 @@ export async function bodyComputed<Name extends string>(
       [...properties],
     ) as Promise<Record<Name, string>>;
 }
+
+// ---------------------------------------------------------------------------------------------
+// 段落の位置（M3-06c-2。表示方式で、本文が、どちらへ動くかを見る）
+// ---------------------------------------------------------------------------------------------
+
+/** 画面（ページ）の座標での矩形。 */
+export interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 段落の位置。`first` は、最初の1行（最初の断片）。`all` は、すべての断片を含む外接の矩形。 */
+export interface ParagraphBoxes {
+  first: ScreenBox;
+  all: ScreenBox;
+}
+
+/**
+ * 段落（`id`）の、画面の座標での位置。本文の iframe の位置を足す（頁をめくる表示でも、スクロール表示でも、
+ * 外側の入れ物が動くので、iframe の中の座標だけでは、動いたことが分からない）。段落が列に割れるときも、
+ * `first` は、最初の1行を指す。
+ */
+export async function paragraphBoxes(page: Page, id: string): Promise<ParagraphBoxes> {
+  const frame = await bodyFrame(page);
+  return frame.evaluate((paragraphId) => {
+    const element = document.getElementById(paragraphId);
+    if (element === null) throw new Error(`段落 ${paragraphId} が、本文に無い`);
+    const frameElement = window.frameElement;
+    if (frameElement === null) throw new Error('本文の iframe が、window から取れない');
+    const origin = frameElement.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const [firstRect] = Array.from(range.getClientRects());
+    if (firstRect === undefined) throw new Error(`段落 ${paragraphId} に、矩形が無い`);
+    const toBox = (rect: DOMRect): ScreenBox => ({
+      left: rect.left + origin.left,
+      top: rect.top + origin.top,
+      right: rect.right + origin.left,
+      bottom: rect.bottom + origin.top,
+    });
+    return { first: toBox(firstRect), all: toBox(range.getBoundingClientRect()) };
+  }, id);
+}
