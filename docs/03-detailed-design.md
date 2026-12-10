@@ -1143,6 +1143,27 @@ interface Notice {
 
 `uiStore` の `dialog`（D-01〜D-04）と `focusReturn`（フォーカスの戻り先）は、ダイアログとパネルを作るタスク（M3-04・M3-05・M3-10）で、必要な形を決めて足す（DOM の要素そのものは、ストアに入れない）。
 
+### 11.4 テーマ（M3-02）
+
+UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-theme>` で切り替える。
+
+| 場所 | 中身 |
+|---|---|
+| `renderer/styles/tokens.css` | 色の変数（`--color-*`、`--color-highlight-*`）と、文字の変数（`--font-*`）。テーマごとの規則（`:root[data-theme='dark']` など。属性がないときは、ライト）。値を持つのは、このファイルだけ |
+| `renderer/styles/base.css` | `html`・`body` の文字・背景。`tokens.css` の変数だけを使う |
+| `renderer/styles/index.css` | 上の2つを、この順に読み込む。`main.tsx` が読み込む |
+| `renderer/domain/theme.ts` | `resolveTheme(preference: ThemePreference, systemIsDark: boolean): Theme`。`system` のときは、`systemIsDark` が真なら `dark`、偽なら `light`。ほかは、渡された値を返す |
+| `renderer/ui/theme.ts` | `applyThemePreference(root: Pick<HTMLElement, 'dataset'>, preference: ThemePreference, appearance: SystemAppearance): () => void`。`root.dataset.theme` に、決めたテーマを入れる。設定が `system` のときだけ、`appearance` の `change` のたびに、決め直す（`light`・`dark`・`sepia` のときは、聞かない）。返す関数で、聞くのをやめる。`SystemAppearance` は、`MediaQueryList` のうち、`matches` と、`change` の `addEventListener`・`removeEventListener` だけの型。実物の `MediaQueryList` を、そのまま渡せる。`DARK_APPEARANCE_QUERY`（`'(prefers-color-scheme: dark)'`）も、ここから出す |
+| `renderer/main.tsx` | 起動時に、`index.css` を読み込み、`DEFAULT_SETTINGS.theme` と `matchMedia(DARK_APPEARANCE_QUERY)` で `applyThemePreference` を呼ぶ。設定のストアにつなぐのは M3-07 |
+
+あえてやらなかったこと：
+
+- テーマを、React の状態にして、部品へ渡すこと。色の変数と `data-theme` で足りる。状態にすると、テーマを変えるたびに、画面の全体が描き直される。
+- OS の外観を、CSS の `prefers-color-scheme` だけで切り替えること。設定の「ライト」「セピア」を、OS の外観より優先できなくなる。
+- 色の値を、TypeScript の定数にも持つこと。値の置き場所が2つになり、食い違う。試験は、CSS を読んで、値と、コントラスト比を確かめる。
+- `applyThemePreference` の引数を、`HTMLElement`・`MediaQueryList` そのままの型にすること。単体試験は Node 環境で動き（DOM を置かない。`vitest.config.ts`）、作り物を渡すのに、型の読み替え（`as`）が要る。使う部分だけの型にすれば、実物は、そのまま渡せ、作り物も、読み替えなしで渡せる。
+- 描画の前に、`index.html` のインラインのスクリプトで、テーマを決めること。CSP の `script-src 'self'` を緩める必要がある（CLAUDE.md の必ず守ること6）。起動の一瞬の色は、ここでは扱わない（ウィンドウを作る側〔main〕の課題）。
+
 ## 12. Markdown書き出し
 
 ### 12.1 ファイル名

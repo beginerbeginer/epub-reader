@@ -1,0 +1,73 @@
+/*
+ * 色と文字の変数（UI設計書§4・§5、詳細設計書§11.4）。色の値を持つのは、このファイルだけ。
+ * ほかの CSS・部品は、`var(--color-*)` で使い、色の値を直接書かない（CLAUDE.md の必ず守ること10）。
+ *
+ * テーマは、`<html data-theme="light|dark|sepia">` で切り替える（`ui/theme.ts` が、属性を書く）。
+ * 属性がないときは、ライトの値になる。
+ *
+ * あえてやらなかったこと：
+ * - `prefers-color-scheme` の `@media` で、ダークの値に切り替えること。設定の「ライト」「セピア」を、OS の外観より
+ *   優先できなくなる。OS の外観は、`ui/theme.ts` が聞いて、`data-theme` に写す。
+ * - テーマごとに、ファイルを分けること。3つの値を並べて見比べられなくなり、UI設計書§4.1 の表との突き合わせが、
+ *   ファイルをまたぐ。
+ * - テーマに依らない文字の変数まで、テーマごとの規則に書くこと。値が3つに増え、食い違いの元になる。
+ */
+
+/* ライト。属性がないとき（`:root`）も、この値 */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: #ffffff;
+  --color-surface: #f6f8fa;
+  --color-text: #1f2328;
+  --color-text-sub: #57606a;
+  --color-accent: #0b5cad;
+  --color-danger: #b3261e;
+  --color-border: #7d8590;
+  --color-highlight-yellow: #fff3b0;
+  --color-highlight-green: #d3f2d6;
+  --color-highlight-blue: #d6e8ff;
+  --color-highlight-pink: #ffdce8;
+  --color-highlight-purple: #e9ddff;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-bg: #1e1f22;
+  --color-surface: #2a2c30;
+  --color-text: #e6e6e6;
+  --color-text-sub: #a9adb4;
+  --color-accent: #7ab7ff;
+  --color-danger: #ff8a80;
+  --color-border: #7a808a;
+  --color-highlight-yellow: #5a4a00;
+  --color-highlight-green: #1f4a2a;
+  --color-highlight-blue: #1c3a66;
+  --color-highlight-pink: #5c2338;
+  --color-highlight-purple: #3f2d66;
+}
+
+:root[data-theme='sepia'] {
+  color-scheme: light;
+  --color-bg: #f4ecd8;
+  --color-surface: #eadfc6;
+  --color-text: #3b2f20;
+  --color-text-sub: #6b5a44;
+  --color-accent: #8a4b12;
+  --color-danger: #a0281c;
+  --color-border: #857559;
+  --color-highlight-yellow: #f2dc8c;
+  --color-highlight-green: #cfe3b8;
+  --color-highlight-blue: #c9dbea;
+  --color-highlight-pink: #f0cfcf;
+  --color-highlight-purple: #dccfea;
+}
+
+/* 文字。テーマに依らない。本文の大きさ・行間・余白は、エンジンへ渡す表示設定なので、ここには置かない */
+:root {
+  --font-ui: -apple-system, 'Hiragino Sans', sans-serif;
+  --font-size-ui: 13px;
+  --font-size-sub: 12px;
+  --font-body-mincho: 'Hiragino Mincho ProN', serif;
+  --font-body-gothic: 'Hiragino Sans', sans-serif;
+}

@@ -22,6 +22,8 @@ import { describe, test } from 'node:test';
 // 手順を、実際に最初から動かして確かめること。新しい Mac での初回のセットアップは、CI では作れない
 // （CI のランナーには、Node.js や Git が、すでに入っている）。コマンドの名前と版の食い違いだけを見る。
 // 起動できることそのものは、実 Electron の試験（E2E）が見る。
+// 画面ができたかを、ファイルがあるかどうかで決めること。`ui/` には、画面でない部品も入る（テーマを適用する処理の
+// theme.ts、文言の messages.ts など）。画面の部品（React のコンポーネント。.tsx）があるかで見る。
 // README の文章を、一字ずつ決めること。見るのは、節の名前と、目印の1文だけ。節の順も、見ない。
 // docs/10 との照らし合わせ。README は docs/10 の要約で、細部は docs/10 へ案内する。食い違いは、レビューで見る。
 // 存在しないコマンドを「予定」と書いて挙げること。`pnpm package` のように、まだ scripts にないものは、
@@ -48,7 +50,7 @@ const REQUIRED_HEADINGS: readonly string[] = [
 
 // 読む画面がないあいだ、「いまの状態」に置く1文。画面ができたら、この文ごと、書き直す
 const NOT_YET_SENTENCE = '本を読む画面は、まだありません';
-// 読む画面（React のコンポーネント）を置く場所（詳細設計§2）。.gitkeep だけなら、画面はまだない
+// 読む画面（React のコンポーネント。.tsx）を置く場所（詳細設計§2）。.tsx がなければ、画面はまだない
 const UI_DIR = 'src/renderer/ui';
 
 // 手で確認させる手順の言い回し（CLAUDE.md の規則1。合否は自動試験で決める）
@@ -187,7 +189,10 @@ describe('README.md', () => {
   });
 
   test('本を読む画面がないあいだは、ないと書いてある。画面ができたら、その文を直す', () => {
-    const uiStarted = readdirSync(resolve(ROOT, UI_DIR)).some((name) => name !== '.gitkeep');
+    const uiStarted = readdirSync(resolve(ROOT, UI_DIR), {
+      encoding: 'utf8',
+      recursive: true,
+    }).some((name) => name.endsWith('.tsx'));
     if (uiStarted) {
       assert.ok(
         !readme.includes(NOT_YET_SENTENCE),
