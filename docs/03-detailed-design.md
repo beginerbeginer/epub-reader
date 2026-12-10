@@ -54,8 +54,8 @@ epub-reader/
 │  │  └─ result.ts              Result型（§5.1）
 │  ├─ main/                     Electronのmainプロセス
 │  │  ├─ index.ts               起動処理（§7.1）
-│  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓（§7.2）
-│  │  ├─ protocol/              カスタムプロトコル（§7.3）
+│  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
+│  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
 │  │  ├─ ipc/                   IPCの受付と検証（§6）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
 │  │  ├─ import/                取り込み、判定表（§9）
@@ -550,8 +550,8 @@ interface ReaderApi {
 1. 試験用ビルドに限り、`app.setPath('userData', ...)` で、環境変数 `READER_TEST_USER_DATA` が指すフォルダへ切り替える（下の「試験用ビルド」）。本番ビルドでは、この処理は取り除かれている。
 2. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
 3. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
-4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。
-5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。
+4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。`webContents` ごとの設定（`guardWebContents`。§7.2）は、`app.on('web-contents-created')` で登録する。ウインドウより前（準備完了の前）に登録して、作られた直後の最初の読み込みから守る。
+5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。表示するのは `app://ui/index.html`（`APP_UI_ENTRY_URL`。§7.3）。開発時（`pnpm dev`）だけ、開発サーバーを表示する。
 
 1 を 2 より前にする理由：単一インスタンスのロックのファイル（`SingletonLock`・`SingletonSocket`・`SingletonCookie`）は、そのときの `userData` の中に作られる（SP-07a で確認。`docs/spikes/SP-07a.md`）。切り替えがあとだと、試験が、製品のデータフォルダにロックを作る。製品のアプリが動いているあいだは試験が始まらず、試験が製品のデータフォルダにファイルを書く。切り替えを先にすれば、ロックが試験用のフォルダごとに取られ、製品と試験、試験どうしを、同時に動かせる。
 
@@ -567,35 +567,107 @@ interface ReaderApi {
 | 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
 | 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
 
+#### 開発サーバーの扱い
+
+開発サーバーのオリジン（`devServerOrigin`）は、`app.isPackaged` が `false` で、試験用ビルドでもないときだけ、環境変数 `ELECTRON_RENDERER_URL`（`DEV_SERVER_URL_ENV`。`electron-vite dev` が設定する）から決める。値が `http:`・`https:` のURLでなければ `null`。配布した `.app` と試験用ビルドでは、環境変数があっても見ず、常に `null`。最初の実装は、環境変数があれば、本番でも、そのURLを読み込んでいた。それだと、配布したアプリが、環境変数ひとつで、開発サーバーのオリジン（通信の遮断が許してしまうオリジン）の、任意のページを表示する。試験用ビルドが見ないのは、実Electronの試験が、本番と同じ経路（`app://ui`）を確かめるため（起動の補助も、この環境変数を外す。テスト計画書§2.1）。
+
 ### 7.2 セキュリティ設定
 
 ```ts
-declare function installSecurity(session: Electron.Session, options: { devServerOrigin: string | null }): void;
+interface SecurityOptions {
+  /** 開発時（pnpm dev）の、開発サーバーのオリジン（例：http://localhost:5173）。配布した .app と試験用ビルドでは null */
+  devServerOrigin: string | null;
+  /** 止めた・断ったことの受け口。試験用ビルドだけが渡す（本番では渡さず、何も起きない） */
+  observer?: (event: SecurityEvent) => void;
+}
+
+type SecurityEvent =
+  | { kind: 'request-blocked'; url: string; resourceType: string }
+  | { kind: 'permission-denied'; permission: string; origin: string; phase: 'request' | 'check' }
+  | { kind: 'navigation-blocked'; url: string; isMainFrame: boolean }
+  | { kind: 'window-open-denied'; url: string };
+
+/** セッションの設定：CSP、通信の遮断、権限 */
+declare function installSecurity(session: Electron.Session, options: SecurityOptions): void;
+/** webContents ごとの設定：遷移、新規窓。作られるすべての webContents に付ける（§7.1 の 4） */
+declare function guardWebContents(contents: Electron.WebContents, options: SecurityOptions): void;
+/** 外部リンクの検査。OSへ渡してよければ、解析したあとのURL（URL.href）を返す。だめなら null */
+declare function parseExternalUrl(value: unknown): string | null;
+/** 開発サーバーのオリジンを決める（§7.1「開発サーバーの扱い」）。決まらなければ null */
+declare function resolveDevServerOrigin(input: {
+  env: Readonly<Record<string, string | undefined>>;
+  packaged: boolean;
+  testBuild: boolean;
+}): string | null;
 ```
 
 | 対象 | 設定 |
 |---|---|
-| CSP | `session.webRequest.onHeadersReceived` で、アプリの文書に次のCSPを付ける：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: app:; font-src 'self' blob: data: app:; connect-src 'self' app: blob:; media-src 'none'; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'`。カスタムプロトコルの応答にも同じヘッダを付ける。`style-src` の `'unsafe-inline'` は書籍のCSSに必要【要確認：SP-05で、なくても表示できるか確かめる】 |
-| 通信の遮断 | `session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] })` で、スキームが `app:`・`blob:`・`data:`・`devtools:` 以外を取り消す。開発時だけ `devServerOrigin` を許可する |
-| 権限 | `setPermissionRequestHandler` と `setPermissionCheckHandler` は常に拒否する |
-| 遷移 | `will-navigate`、`will-frame-navigate` で、遷移先のオリジンが自アプリ以外なら止める。オリジンは `new URL()` で比較し、文字列の前方一致で比べない |
-| 新規窓 | `setWindowOpenHandler` は常に `{ action: 'deny' }`。外部リンクは renderer の明示操作から `shell:openExternal` で受ける |
-| 外部リンク | `shell:openExternal` は、`new URL()` で解析でき、スキームが `http:` か `https:` で、長さが上限（§13）以内のURLだけを `shell.openExternal` に渡す |
+| CSP | `session.webRequest.onHeadersReceived` で、`app:` の応答に、次のCSPを付ける（応答がすでに持つ `Content-Security-Policy` は、名前の大文字小文字を問わず、取り除いてから）：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: app:; font-src 'self' blob: data: app:; connect-src 'self' app: blob:; media-src 'none'; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'`。カスタムプロトコルのハンドラも、自分の応答に同じヘッダを付ける（§7.3）。両方で付けるのは、どちらかが働かなくなっても、ヘッダが欠けないようにするため（実Electron 45.6.2 では、`protocol.handle` の応答にも `onHeadersReceived` が呼ばれることを確かめた。M1-05b）。開発サーバーの応答（`pnpm dev` のときだけ）には付けない。Vite が HTML に差し込むインラインのスクリプト（React の Fast Refresh）が、`script-src 'self'` で動かなくなるため。CSP の検証は、`app://ui` から読む `pnpm build:e2e` で行う。`style-src` の `'unsafe-inline'` は書籍のCSSに必要【要確認：SP-05で、なくても表示できるか確かめる】 |
+| 通信の遮断 | `session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] })` で、次以外を取り消す（`{ cancel: true }`）：`new URL()` で解析できて、スキームが `app:`・`data:`・`devtools:` のもの。`blob:` で、埋め込まれたURL（`blob:app://ui/<uuid>` の `app://ui/<uuid>`）が自アプリ（下の「遷移」）のもの。開発時（`devServerOrigin` が `null` でないとき）だけ、開発サーバー（`http:`・`https:` と、ホットリロードの `ws:`・`wss:`。ホストとポートが一致するもの）。解析できないURLは取り消す。取り消したら、`observer` に `request-blocked` を渡す |
+| 権限 | `setPermissionRequestHandler` は `callback(false)`、`setPermissionCheckHandler` は `false` を、常に返す。拒否するたびに、`observer` に `permission-denied` を渡す |
+| 遷移 | `guardWebContents` が、`will-navigate` と `will-frame-navigate` で、遷移先が自アプリでなければ、`preventDefault()` で止める。自アプリとは、`app://ui/…`（開発時は、開発サーバーのオリジンも）。サブフレームでは、これに加えて、本文の読み込みに使う `blob:app://ui/…`、`about:blank`、`about:srcdoc`。比較は、`new URL()` で解析した、スキーム・ホスト名・ポート・認証情報で行い、文字列の前方一致では比べない（`app://ui.example/`、`app://ui@example/`、`http://localhost:51730/` のような抜け道を止める）。`app:` は、WHATWG の URL では `origin` が `'null'` になるので、`origin` では比べられない。止めたら、`observer` に `navigation-blocked` を渡す |
+| 新規窓 | `guardWebContents` が、`setWindowOpenHandler` で、常に `{ action: 'deny' }` を返す。外部リンクは renderer の明示操作から `shell:openExternal` で受ける。止めたら、`observer` に `window-open-denied` を渡す |
+| 外部リンク | `shell:openExternal`（§6）は、`parseExternalUrl` が返したURLだけを `shell.openExternal` に渡す。`parseExternalUrl` は、文字列で、長さが `EXTERNAL_URL_MAX_LENGTH`（§13）以内で、`new URL()` で解析でき、スキームが `http:` か `https:` のときだけ、解析したあとの `href` を返す。元の文字列ではなく `href` を渡すのは、`new URL()` が取り除く改行・タブや、スキームの大文字小文字の違いを、OSに持ち込まないため |
+
+あえてやらなかったこと。
+`installSecurity` に `webContents` の守りまで持たせる案（設計書の初版の署名）。遷移と新規窓は、セッションではなく `webContents` の設定で、`session` から `webContents` を引けない。`app.on('web-contents-created')` が要り、`app` を偽物にして試験するより、`webContents` を受ける関数に分けて、1つずつ試験するほうが、簡単で確かだった。
+`app:` を `ui`・`book`・`cover` のホストだけに絞る遮断。ハンドラが、ほかのホストに 404 を返すので、遮断を二重にしても、守れるものが増えない。
+`devtools:` の応答にCSPを付けること。DevTools の画面は、それ自身の方針で動く。
+遮断のフィルターを `<all_urls>` 以外にすること。`<all_urls>` で `app:` の要求も届くことは、実Electron 45.6.2 で確かめた。外へ出られるスキーム（`http:`・`https:`・`ws:`・`wss:`）は、すべてこのフィルターに入る。
 
 ### 7.3 カスタムプロトコル
 
 ```ts
-declare function registerAppScheme(): void;               // app の準備完了前に呼ぶ
-declare function installAppProtocol(ctx: { dataRoot: () => string; appRoot: string }): void;
+/** app の準備完了前に呼ぶ（§7.1 の 3） */
+declare function registerAppScheme(protocol: Pick<Electron.Protocol, 'registerSchemesAsPrivileged'>): void;
+/**
+ * 準備完了後に呼ぶ（§7.1 の 4）。dataRoot は、有効世代のフォルダ（ReaderData/sets/<世代ID>）を返す。
+ * 世代が替わる（復元）ので、要求のたびに呼ぶ。
+ */
+declare function installAppProtocol(
+  protocol: Pick<Electron.Protocol, 'handle'>,
+  ctx: { dataRoot: () => string; appRoot: string },
+): void;
+/** installAppProtocol の中身。Electron に依存しない（試験は、これを呼ぶ） */
+declare function createAppRequestHandler(ctx: {
+  dataRoot: () => string;
+  appRoot: string;
+}): (request: { url: string; method: string }) => Promise<Response>;
 ```
 
-- `protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }])`。`bypassCSP` は付けない。
-- 経路：
-  - `app://ui/<path>`：アプリのUI（ビルド済みの renderer）。
+- スキームの権限：`protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])`。`bypassCSP` は付けない。`standard` と `secure` は、`app://ui` を安全なオリジン（Web Crypto が使える。基本設計§4.4）にするため、`supportFetchAPI` は `fetch` のため。`corsEnabled` は、画面（`app://ui`）から `app://book/<bookId>` を `fetch` するため：ホスト名が違うので、別オリジンの取得になる。実Electron 45.6.2 で、設計書の初版の権限（`corsEnabled` なし）だと、この `fetch` は「Failed to fetch」で失敗し、応答に `Access-Control-Allow-Origin: app://ui` を付けても直らず、`corsEnabled: true` で通ることを確かめた（M1-05b）。`corsEnabled` は、`app:` の内容を、どのオリジンの文書からも読めるようにする。読まれて困る内容（利用者の本）は `app:` だけにあり、`app:` を読める文書は、通信を遮断したセッションの中（`app://ui` と、本文の `blob:app://ui/…`）にしかなく、本文のスクリプトは CSP が止める（§7.2）。
+- 経路（判定は、URLのホスト名。クエリ文字列とフラグメントは見ない）：
+  - `app://ui/<path>`：アプリのUI（ビルド済みの renderer。`appRoot`）。
   - `app://book/<bookId>`：有効世代の `books/<bookId>/book.epub`。
-  - `app://cover/<bookId>`：有効世代の表紙。
-- パスの検証（すべての経路）：①URLをデコードする、②`path.resolve(root, '.' + pathname)` で解決する、③解決したパスが `root + path.sep` で始まらなければ 403、④`fs.realpath` でシンボリックリンクを解決して③をもう一度行う、⑤GET・HEAD以外は 405。`book`・`cover` は bookId を §4.1 の規則で検証してからパスを作る。
-- 応答には `Content-Type` と §7.2 のCSPを付ける。
+  - `app://cover/<bookId>`：有効世代の `books/<bookId>/cover.<拡張子>`。拡張子は `jpg`、`jpeg`、`png`、`gif`、`webp` の順に探して、最初にあるもの。表紙の保存名は、取り込み（M2-08）が決める。そのとき、この一覧と食い違わせない。
+- 処理の順序（すべての経路）：
+  1. メソッドが GET・HEAD 以外なら 405（`Allow: GET, HEAD`）。
+  2. URLを解析し、パスをデコードする（`decodeURIComponent` を1回だけ。2回デコードすると、`%252e` が `.` になる）。解析・デコードできない、NUL を含む、パスが `/` で始まらない（`app://ui` のようにパスが空のものを除く）は 400。
+  3. `book`・`cover` は、パス（先頭の `/` を除いた残り）が bookId の規則（§4.1。`^[0-9a-f]{64}$`）に合わなければ 400。合えば、`/books/<bookId>/book.epub` などのパスを組み立てる。
+  4. `path.resolve(root, '.' + pathname)` で解決する（先頭に `.` を付けるので、絶対パスの形のパスも、`root` の下になる）。解決したパスが `root + path.sep` で始まらなければ 403。
+  5. `fs.realpath` で、ルートと対象の、シンボリックリンクを解決し、解決した対象が、解決したルートに `path.sep` を足したもので始まらなければ 403。ルートも解決して比べるのは、ルートがシンボリックリンクの下にあるとき、解決していないルートと比べると、正しい要求を 403 にしてしまうため（macOS では `/var` が `/private/var` への別名で、`os.tmpdir()` もそこを通る）。読むのは、解決したあとのパス。
+  6. ファイルでなければ（ない、フォルダ、リンクが切れている・ループ）404。ホスト名が3つのどれでもなければ 404。
+  - `dataRoot()` が例外を投げたら 503（データフォルダが使えない。起動の途中や、案内画面のとき）。上のどれでもない読み取りの失敗は 500。応答の本文に、パスや例外の文面は入れない。
+- 応答：`Content-Type`（下の表）、`Content-Length`、`X-Content-Type-Options: nosniff`、§7.2 のCSP。エラーの応答（`text/plain; charset=utf-8`）にも同じヘッダを付ける。HEAD は、本文なしで、同じヘッダを返す。
+
+| 経路・拡張子 | Content-Type |
+|---|---|
+| `book` | `application/epub+zip` |
+| `cover`・`ui` の `.png` `.jpg` `.jpeg` `.gif` `.webp` `.ico` `.svg` | `image/png`、`image/jpeg`、`image/jpeg`、`image/gif`、`image/webp`、`image/x-icon`、`image/svg+xml` |
+| `ui` の `.html` | `text/html; charset=utf-8` |
+| `ui` の `.js` `.mjs` | `text/javascript; charset=utf-8` |
+| `ui` の `.css` | `text/css; charset=utf-8` |
+| `ui` の `.json` `.map` | `application/json; charset=utf-8` |
+| `ui` の `.woff2` `.woff` `.ttf` `.otf` | `font/woff2`、`font/woff`、`font/ttf`、`font/otf` |
+| それ以外 | `application/octet-stream` |
+
+あえてやらなかったこと。
+ホストを `ui` ひとつにして、`app://ui/book/<bookId>` にする案。同一オリジンになり、`corsEnabled` が要らない。ただし、UI のファイルと書籍の経路が同じ名前の空間に入り、経路を足すたびに、UI のファイル名と衝突しないことを確かめる必要がある。経路名を変える設計書への影響（基本設計§4.4 ほか）も大きい。
+Range 要求（部分取得）への対応。いまの用途（本全体を `fetch` して Blob にする）に要らない。音声・動画は CSP が `media-src 'none'` で止める。
+ファイルの読み込みに、Electron の `net.fetch(file://…)` を使う方法。`net` は Electron の中でしか動かず、MT で試験できない。UI のファイルは `fs.readFile`（asar の中も読める）、本と表紙は、大きいので、ストリームで返す。
+確かめたあとの、リンクの差し替え（確認と読み込みの時間差）の防止。データフォルダは利用者だけが書ける。読むのは、解決したあとのパスで、確かめたものを読む。
+SVG の表紙。スクリプトを含みうる文書で、`<img>` で表示するぶんには動かない（CSP も止める）が、直接開かれたときの考慮が要る。取り込み（M2-08）が SVG の表紙を保存すると決めたときに、足す。
 
 ### 7.4 終了時の保存待ち
 
@@ -938,6 +1010,10 @@ interface ExportService {
 | `MARGIN_RANGE` | 0〜5の段階 | 余白 |
 | `TEST_USER_DATA_ENV` | `'READER_TEST_USER_DATA'` | 試験用ビルドで、データフォルダを指す環境変数の名前（§7.1）。値は仮ではなく、確定 |
 | `EXIT_CODE_TEST_BUILD_MISUSE` | 64 | 試験用ビルドが、データフォルダの指定を受けられずに終了するときの終了コード（§7.1）。値は仮ではなく、確定 |
+| `APP_SCHEME` | `'app'` | アプリ専用のURLのスキーム（§7.3）。値は仮ではなく、確定 |
+| `APP_HOST_UI`・`APP_HOST_BOOK`・`APP_HOST_COVER` | `'ui'`・`'book'`・`'cover'` | `app:` の経路のホスト名（§7.3）。値は仮ではなく、確定 |
+| `APP_UI_ENTRY_URL` | `'app://ui/index.html'` | ウインドウが最初に表示するURL（§7.1）。値は仮ではなく、確定 |
+| `DEV_SERVER_URL_ENV` | `'ELECTRON_RENDERER_URL'` | 開発サーバーのURLを指す環境変数の名前（`electron-vite dev` が設定する。§7.1）。値は仮ではなく、確定 |
 
 ## 14. エッジケース
 
