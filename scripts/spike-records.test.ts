@@ -40,6 +40,14 @@ const RECORDS: readonly SpikeRecord[] = [
     consecutiveCiPasses: 0,
   },
   {
+    // 技術スパイク計画書 SP-01 の「合格」①〜⑥。⑦（本物の Electron・CSP の下でのルビ）は、M1-01d（#94）が確かめる。
+    // そのときに、ここと、記録に、⑦を書き足す（M1-05 と同じように、確かめ終えた番号だけを挙げる）。
+    file: 'docs/spikes/SP-01.md',
+    title: 'SP-01 縦書き・ルビ・縦中横・組み方向',
+    marks: ['①', '②', '③', '④', '⑤', '⑥'],
+    consecutiveCiPasses: 0,
+  },
+  {
     // 技術スパイク計画書 SP-07 の「合格」：SP-07a・SP-07b が CI で3回続けて合格する
     file: 'docs/spikes/SP-07a.md',
     title: 'SP-07a 実Electronの自動起動',
