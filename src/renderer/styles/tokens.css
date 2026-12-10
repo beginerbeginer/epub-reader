@@ -2,8 +2,13 @@
  * 色と文字の変数（UI設計書§4・§5、詳細設計書§11.4）。色の値を持つのは、このファイルだけ。
  * ほかの CSS・部品は、`var(--color-*)` で使い、色の値を直接書かない（CLAUDE.md の必ず守ること10）。
  *
- * テーマは、`<html data-theme="light|dark|sepia">` で切り替える（`ui/theme.ts` が、属性を書く）。
- * 属性がないときは、ライトの値になる。
+ * テーマは、`data-theme="light|dark|sepia"` を持つ要素で切り替える。画面全体は、`<html>` に書く（`ui/theme.ts` が、
+ * 属性を書く）。属性がないときは、ライトの値になる。
+ *
+ * 規則の選択子は、`:root` に限らず、`[data-theme]` にする。本文は、別の文書（iframe）に表示され、変数を継げないので、
+ * 描画エンジンが、入れ物の中に、テーマを指定した要素を作って、変数を読む（詳細設計§5.4「applySettings」）。画面全体の
+ * テーマと、本文のテーマが、別々に決まっても、食い違わない。3つの規則は、強さが同じなので、書く順番（ライト、ダーク、
+ * セピア）を変えない。
  *
  * あえてやらなかったこと：
  * - `prefers-color-scheme` の `@media` で、ダークの値に切り替えること。設定の「ライト」「セピア」を、OS の外観より
@@ -15,7 +20,7 @@
 
 /* ライト。属性がないとき（`:root`）も、この値 */
 :root,
-:root[data-theme='light'] {
+[data-theme='light'] {
   color-scheme: light;
   --color-bg: #ffffff;
   --color-surface: #f6f8fa;
@@ -31,7 +36,7 @@
   --color-highlight-purple: #e9ddff;
 }
 
-:root[data-theme='dark'] {
+[data-theme='dark'] {
   color-scheme: dark;
   --color-bg: #1e1f22;
   --color-surface: #2a2c30;
@@ -47,7 +52,7 @@
   --color-highlight-purple: #3f2d66;
 }
 
-:root[data-theme='sepia'] {
+[data-theme='sepia'] {
   color-scheme: light;
   --color-bg: #f4ecd8;
   --color-surface: #eadfc6;

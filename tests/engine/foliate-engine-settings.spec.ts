@@ -148,7 +148,8 @@ async function edgeOf(page: Page, id: string, edge: 'left' | 'top'): Promise<num
 
 /**
  * 書籍の CSS が、背景と文字の色を指定している状態を作る。書籍の文書の `<head>` の先頭に、規則を足す（書籍の CSS は、
- * 設定の CSS より前にある）。`html, body` と `p` は `!important`、`h1` は `!important` なし、`#p-1-2` は、要素の `style`。
+ * 設定の CSS より前にある）。`html, body` と `p` は `!important`、`h1` は `!important` なし。`span#book-inline` は、
+ * 要素の `style`（`p` の `!important` に負けないよう、段落そのものではなく、段落の中の `span` に付ける）。
  */
 async function paintBookColors(page: Page): Promise<void> {
   const frame = await bodyFrame(page);
@@ -163,7 +164,11 @@ async function paintBookColors(page: Page): Promise<void> {
       document.head.prepend(style);
       const second = document.getElementById('p-1-2');
       if (second === null) throw new Error('段落が無い');
-      second.style.color = blue;
+      const inline = document.createElement('span');
+      inline.id = 'book-inline';
+      inline.textContent = '色つきの文字';
+      inline.style.color = blue;
+      second.append(inline);
     },
     { white: BOOK_WHITE, red: BOOK_RED, green: BOOK_GREEN, blue: BOOK_BLUE },
   );
@@ -234,9 +239,10 @@ async function expectBookColorsHandled(
   expect(await bodyComputed(page, '#ch-1', ['color']), '見出し（書籍：!important なし）').toEqual(
     expected.heading,
   );
-  expect(await bodyComputed(page, '#p-1-2', ['color']), '段落（書籍：要素の style）').toEqual(
-    expected.inline,
-  );
+  expect(
+    await bodyComputed(page, '#book-inline', ['color']),
+    '段落の中の文字（書籍：要素の style）',
+  ).toEqual(expected.inline);
 
   const shown = await bodyComputed(page, 'body', COLOR_PROPERTIES);
   expect(
