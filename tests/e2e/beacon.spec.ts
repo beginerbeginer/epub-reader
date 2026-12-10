@@ -192,6 +192,10 @@ test.describe('受け口（beacon）の自己検査 @env', () => {
     const { port, hostname } = new URL(beacon.origin);
     // 開いたままの接続を残して、止められることを確かめる
     const lingering = connect({ host: hostname, port: Number(port) });
+    lingering.on('error', () => {
+      // 受け口が接続を切ると、macOS では、接続のリセット（ECONNRESET）が届く（Linux では届かない）。
+      // 受け取る先が無いと、試験が、そのエラーで落ちる。この試験が見るのは、止まるかどうかだけ
+    });
     await new Promise<void>((resolve) => {
       lingering.once('connect', resolve);
     });
