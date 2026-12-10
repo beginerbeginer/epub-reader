@@ -21,9 +21,20 @@ const FRAME_WAIT_MS = 10_000;
 /** 確認用のページの、状態の表示（`data-testid`）。`data-state` が、`loading`・`ready`・`error` のどれか。 */
 const STATUS_SELECTOR = '[data-testid="host-status"]';
 
+/** 確認用のページを開くときの指定。 */
+export interface BookHostOptions {
+  /**
+   * 確認用のページが、製品の CSP に重ねて足す、さらに厳しい方針（例：`style-src 'self'`）。ページは、これを、
+   * `<meta http-equiv="Content-Security-Policy">` として、本を開く前に足す。方針は、重ねるほど狭まるので、
+   * 製品の CSP を、ゆるめることはできない（詳細設計§7.1）。
+   */
+  readonly csp?: string;
+}
+
 /** 本の ID を指定する、確認用のページのURL。 */
-export function bookHostUrl(bookId: string): string {
-  return `${BOOK_HOST_URL}?book=${bookId}`;
+export function bookHostUrl(bookId: string, options: BookHostOptions = {}): string {
+  const csp = options.csp === undefined ? '' : `&csp=${encodeURIComponent(options.csp)}`;
+  return `${BOOK_HOST_URL}?book=${bookId}${csp}`;
 }
 
 /**
@@ -42,9 +53,13 @@ export async function waitForBookHost(window: Page): Promise<void> {
 }
 
 /** 本をデータフォルダに置き、確認用のページで開いて、`ready` まで待つ。 */
-export async function openBookInHost(reader: ReaderApp, epubPath: string): Promise<PlacedBook> {
+export async function openBookInHost(
+  reader: ReaderApp,
+  epubPath: string,
+  options: BookHostOptions = {},
+): Promise<PlacedBook> {
   const placed = await placeBook(reader.userDataDir, epubPath);
-  await reader.window.goto(bookHostUrl(placed.bookId));
+  await reader.window.goto(bookHostUrl(placed.bookId, options));
   await waitForBookHost(reader.window);
   return placed;
 }
@@ -53,9 +68,10 @@ export async function openBookInHost(reader: ReaderApp, epubPath: string): Promi
 export async function openBookBytesInHost(
   reader: ReaderApp,
   bytes: Uint8Array,
+  options: BookHostOptions = {},
 ): Promise<PlacedBook> {
   const placed = await placeBookBytes(reader.userDataDir, bytes);
-  await reader.window.goto(bookHostUrl(placed.bookId));
+  await reader.window.goto(bookHostUrl(placed.bookId, options));
   await waitForBookHost(reader.window);
   return placed;
 }
