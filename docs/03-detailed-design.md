@@ -93,9 +93,9 @@ epub-reader/
 │  ├─ fixtures/
 │  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts、試験用フォントと難読化の font.ts）、本ごとの生成（f03.ts、f09.ts、f10.ts など）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、Playwright の試験の前に生成する global-setup.ts、それらの試験（*.test.ts。global-setup.ts は scripts/playwright-config.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts、font-readers.ts）
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成。Playwright の試験は、前に global-setup.ts が書き直す）
-│  │  └─ samples/               IDPFサンプル（ライセンス表記つき）
+│  │  └─ samples/               IDPFサンプル（配布物のまま。README.md に、出典・権利・SHA-256 を記録。docs/05 §3.7）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、IDPFサンプルの記録の検査（check-samples.ts。置いた EPUB と README.md の記録の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）など
 └─ docs/                        設計書一式
 ```
 
