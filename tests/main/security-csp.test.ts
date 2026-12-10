@@ -13,7 +13,7 @@ describe('APP_CSP', () => {
       [
         "default-src 'self'",
         "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline' blob:",
         "img-src 'self' blob: data: app:",
         "font-src 'self' blob: data: app:",
         "connect-src 'self' app: blob:",
@@ -31,6 +31,14 @@ describe('APP_CSP', () => {
     expect(scriptSrc).toBe("script-src 'self'");
     expect(APP_CSP).not.toContain('unsafe-eval');
     expect(APP_CSP).not.toMatch(/https?:|wss?:|\*/);
+  });
+
+  it('blob: を許すのは、style-src のほか、img-src・font-src・connect-src・frame-src だけ（スクリプトなどには足さない）', () => {
+    // 本の CSS は blob: の URL の <link> で読み込まれる（#85）。足したのは style-src の1つだけで、ほかは足さない（CLAUDE.md 6）
+    const withBlob = APP_CSP.split('; ')
+      .filter((directive) => directive.split(' ').includes('blob:'))
+      .map((directive) => directive.split(' ')[0]);
+    expect(withBlob).toEqual(['style-src', 'img-src', 'font-src', 'connect-src', 'frame-src']);
   });
 
   it('同じディレクティブを2回書かない（2つ目は無視され、読み違えの元になる）', () => {
