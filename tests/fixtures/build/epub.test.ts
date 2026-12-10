@@ -249,6 +249,47 @@ describe('epubEntries', () => {
   test('仕様が正しくなければ、例外にする（packageOpf と同じ検査）', () => {
     assert.throws(() => epubEntries({ ...baseSpec, spine: ['missing'] }), /missing/);
   });
+
+  // EPUB の外にある資源（リモート資源。外部のフォント、音声など）は、パッケージ文書の項目にだけ書く。
+  // ZIP にも入れると、EPUBCheck が PKG-009 などで拒む（コンテナの中にない資源が、中にあることになる）。
+  test('href が絶対URL（スキームで始まる）の資源は、マニフェストにだけ書き、ZIP の項目にしない', () => {
+    const remote: EpubResource = {
+      id: 'remote-font',
+      href: 'https://external.invalid/font.woff2',
+      mediaType: 'font/woff2',
+      data: '',
+    };
+    const withRemote: EpubSpec = { ...baseSpec, resources: [nav, remote, chapter] };
+    assert.deepEqual(
+      epubEntries(withRemote).map((entry) => entry.name),
+      [
+        'mimetype',
+        'META-INF/container.xml',
+        'EPUB/package.opf',
+        'EPUB/nav.xhtml',
+        'EPUB/text/c1.xhtml',
+      ],
+    );
+    assert.ok(
+      packageOpf(withRemote).includes(
+        '<item id="remote-font" href="https://external.invalid/font.woff2" media-type="font/woff2"/>',
+      ),
+    );
+  });
+
+  test('スキームの判定：大文字のスキームも絶対URL。途中のコロンだけでは、絶対URLにしない（text/a:b.xhtml は相対）', () => {
+    const resources: EpubResource[] = [
+      nav,
+      { id: 'upper', href: 'HTTP://external.invalid/a', mediaType: 'audio/mpeg', data: '' },
+      { id: 'colon', href: 'text/a:b.xhtml', mediaType: XHTML, data: '本文' },
+    ];
+    assert.deepEqual(
+      epubEntries({ ...baseSpec, resources, spine: ['colon'] })
+        .map((entry) => entry.name)
+        .slice(3),
+      ['EPUB/nav.xhtml', 'EPUB/text/a:b.xhtml'],
+    );
+  });
 });
 
 describe('buildEpub', () => {

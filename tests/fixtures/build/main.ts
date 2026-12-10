@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildControls, type ControlBook } from './controls.ts';
 import { buildF03 } from './f03.ts';
+import { buildF09 } from './f09.ts';
+import { buildF10 } from './f10.ts';
 
 // 合成EPUBの生成の入り口（docs/05 §3.2）。
 // 使い方：node tests/fixtures/build/main.ts [--out <フォルダ>]
@@ -66,7 +68,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 
 /** 作る本の一覧。本を足すときは、ここに足す。 */
 export function buildAll(): FixtureBook[] {
-  return [buildF03()];
+  return [buildF03(), buildF09(), buildF10()];
 }
 
 /** 正常本と壊した本の名前を、合わせて検査する。ファイルは、同じ出力先に並ぶ。 */
