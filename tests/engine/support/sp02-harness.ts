@@ -46,7 +46,33 @@ export interface Sp02OpenOptions {
   flow: Flow;
   /** 復元する位置（CFI）。無ければ、本文の開始位置から表示する。 */
   lastLocation?: string;
+  /** `true` なら、`foliate-view` が出す通知を、`events()` に記録する（M1-02b。復元の途中の通知を見る）。 */
+  record?: boolean;
 }
+
+/**
+ * 記録した通知（`record: true` で開いたとき）。`frame` は、記録を始めてからの、描画のフレームの番号
+ * （通知が、何フレーム目に届いたか。順番と、間隔を見る）。
+ * - `relocate`：foliate-js の paginator が出す `relocate`。アダプタが、保存の対象を決めるために聞く通知
+ *   （`foliate-view` が出す `relocate` には `reason` がないので、paginator の方を聞く。詳細設計§5.4）。
+ *   `reason` は、`navigation`・`anchor`・`scroll`・`page`・`snap`・`selection`。スクロール表示の
+ *   `next`・`prev` だけは、理由が無い（`null`）。`fraction` は、章の中の割合（章の読み込み前は、数でない
+ *   値になる）。`start` は、同じ通知で `foliate-view` が更新した見えている範囲の、始点のCFI（折りたたんだ
+ *   位置）。更新されなかった通知（章の読み込み前など）は `null`。
+ * - `load`：章の文書が読み込まれた。
+ * - `mark`：試験が入れた印（`init-start`・`init-resolved`・`settled`、試験が付ける名前）。
+ */
+export type RecordedEvent =
+  | {
+      source: 'relocate';
+      frame: number;
+      reason: string | null;
+      index: number;
+      fraction: number | null;
+      start: string | null;
+    }
+  | { source: 'load'; frame: number; index: number }
+  | { source: 'mark'; frame: number; name: string };
 
 /** 実際に当たった条件。条件が当たっていない試験は、何も確かめないので、試験が先に確かめる。 */
 export interface AppliedLayout {
@@ -115,6 +141,14 @@ export interface Sp02Harness {
   paragraphStates(): ParagraphState[];
   /** 頁をめくる（`view.next()`）。めくったあと、組みが落ち着くまで待つ。 */
   next(): Promise<void>;
+  /** 頁を戻す（`view.prev()`）。戻したあと、組みが落ち着くまで待つ。 */
+  prev(): Promise<void>;
+  /** 記録した通知（`record: true` で開いたときだけ。`open` のたびに、空から記録し直す）。 */
+  events(): RecordedEvent[];
+  /** 記録に印を入れる（利用者の操作の前後を、記録の中で見分けるため）。 */
+  mark(name: string): void;
+  /** 描画のフレームの番号（記録の `frame` と同じ数え方。ページを作ってからの通し番号）。 */
+  frame(): number;
 }
 
 declare global {
@@ -145,10 +179,48 @@ export async function installSp02Harness(root: string): Promise<void> {
     bottom: number;
   }
 
+  // 描画のフレームに番号を振る。通知が、何フレーム目に届いたか（順番と、間隔）を、記録に残すため。
+  let frameNo = 0;
+  const countFrame = (): void => {
+    frameNo += 1;
+    requestAnimationFrame(countFrame);
+  };
+  requestAnimationFrame(countFrame);
+  let recorded: RecordedEvent[] = [];
+
   let opened: Sp02View | null = null;
   const viewOf = (): Sp02View => {
     if (!opened) throw new Error('本が開かれていない');
     return opened;
+  };
+
+  /**
+   * 通知の記録を付ける。位置の通知は、paginator の `relocate`（`reason` を持つ）で受ける。保存の対象になる
+   * 位置は、同じ通知で `foliate-view` が更新した `lastLocation` から取る。
+   */
+  const attachRecorder = (view: Sp02View): void => {
+    let seen = view.lastLocation;
+    view.renderer.addEventListener('relocate', (event) => {
+      const detail = (event as CustomEvent<{ reason?: string; index: number; fraction?: number }>)
+        .detail;
+      // `foliate-view` の `relocate`（`lastLocation` を更新する）は、`view.open` が先に登録しているので、
+      // この記録より先に動く。更新が無ければ（章の読み込み前の通知など）、この通知の位置は無い。
+      const location = view.lastLocation;
+      const updated = location !== seen && location ? location : null;
+      seen = location;
+      recorded.push({
+        source: 'relocate',
+        frame: frameNo,
+        reason: detail.reason ?? null,
+        index: detail.index,
+        fraction: detail.fraction ?? null,
+        start: updated ? CFI.collapse(updated.cfi) : null,
+      });
+    });
+    view.addEventListener('load', (event) => {
+      const detail = (event as CustomEvent<{ index: number }>).detail;
+      recorded.push({ source: 'load', frame: frameNo, index: detail.index });
+    });
   };
 
   const nextFrame = (): Promise<void> =>
@@ -269,7 +341,7 @@ export async function installSp02Harness(root: string): Promise<void> {
     get view() {
       return viewOf();
     },
-    async open(url, { layout, flow, lastLocation }) {
+    async open(url, { layout, flow, lastLocation, record }) {
       if (opened) {
         opened.close();
         opened.remove();
@@ -281,11 +353,16 @@ export async function installSp02Harness(root: string): Promise<void> {
       document.body.append(view);
       opened = view;
       await view.open(url);
+      recorded = [];
+      if (record) attachRecorder(view);
       // 表示方式と文字の大きさは、章を読み込む前に当てる（読み込みの途中で変えると、組みが崩れる。SP-01）
       view.renderer.setAttribute('flow', flow);
       view.renderer.setStyles(fontCss(layout.fontPercent));
+      harness.mark('init-start');
       await view.init(lastLocation === undefined ? { showTextStart: true } : { lastLocation });
+      harness.mark('init-resolved');
       await harness.settle();
+      harness.mark('settled');
     },
     async settle() {
       const view = viewOf();
@@ -377,6 +454,19 @@ export async function installSp02Harness(root: string): Promise<void> {
     async next() {
       await viewOf().next();
       await harness.settle();
+    },
+    async prev() {
+      await viewOf().prev();
+      await harness.settle();
+    },
+    events() {
+      return [...recorded];
+    },
+    mark(name) {
+      recorded.push({ source: 'mark', frame: frameNo, name });
+    },
+    frame() {
+      return frameNo;
     },
   };
   window.sp02 = harness;
