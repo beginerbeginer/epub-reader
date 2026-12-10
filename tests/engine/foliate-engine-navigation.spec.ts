@@ -23,7 +23,7 @@ import {
   viewCount,
   type EngineBookId,
 } from './support/engine-harness.ts';
-import { registerPageErrorGuard } from './support/sp02-common.ts';
+import { classifyPageError, registerPageErrorGuard } from './support/sp02-common.ts';
 
 // アダプタ（FoliateEngine。M3-06b）の、位置の復元と、移動（詳細設計§5.4、テスト計画書§5.6）。
 // 実物の foliate-js を、Chromium で、アダプタを通して動かす。位置は、本文の frame の中の段落ID が、画面内にあるか
@@ -446,22 +446,6 @@ test.describe('FoliateEngine：移動（goToHref・goToCfi・goToStart）', () =
     }
   });
 
-  test('移動先の章が、読み込みに失敗する：NOT_FOUND。jump は届かない @AC-11', async ({
-    page,
-  }, testInfo) => {
-    await bootEngine(page);
-    await breakSectionsOnOpen(page, [2]);
-    const opened = await openAndSettle(page, testInfo, 'F-03');
-    const before = await eventCount(page);
-
-    const result = await goToHref(page, hrefOf(opened.toc, '第3章 夜の窓'));
-    await quiet(page);
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.code).toBe('NOT_FOUND');
-    expect(jumpsOf(await relocationsSince(page, before)), 'jump は届かない').toStrictEqual([]);
-  });
-
   test('goToStart：本文の先頭へ移れないとき、ENGINE の error が届き、jump は届かない @AC-04', async ({
     page,
   }, testInfo) => {
@@ -523,6 +507,47 @@ test.describe('FoliateEngine：移動（goToHref・goToCfi・goToStart）', () =
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('NOT_FOUND');
     expect(await eventCount(page), '通知は届かない').toBe(before);
+  });
+});
+
+/**
+ * 読み込めない章へ移ったときに、foliate-js が出す、捕まえていない例外。paginator は、章の読み込みに失敗すると、章の番号が
+ * 無いまま `relocate` を出し、`foliate-view` 自身の聞き手（`getCFI`）が、`sections[undefined].cfi` を読んで失敗する。
+ * 聞き手の中の例外なので、移動の呼び出しには届かず、アダプタでは防げない（表示は、移動前の章のまま。位置の通知は、出ない）。
+ */
+const isFailedChapterError = (error: Error): boolean =>
+  error.name === 'TypeError' &&
+  error.message === "Cannot read properties of undefined (reading 'cfi')";
+
+// 見張り（registerPageErrorGuard）を、全体では緩めない。この1本だけ、別の枠に置き、上の例外だけを、数えて許す。
+test.describe('FoliateEngine：移動先の章が、読み込みに失敗する（foliate-js の既知の例外を許す）', () => {
+  test('NOT_FOUND。jump は届かない。捕まえていない例外は、既知の1種類だけ @AC-11', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (error) => {
+      pageErrors.push(error);
+    });
+    await bootEngine(page);
+    await breakSectionsOnOpen(page, [2]);
+    const opened = await openAndSettle(page, testInfo, 'F-03');
+    const before = await eventCount(page);
+
+    const result = await goToHref(page, hrefOf(opened.toc, '第3章 夜の窓'));
+    await quiet(page);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('NOT_FOUND');
+    expect(jumpsOf(await relocationsSince(page, before)), 'jump は届かない').toStrictEqual([]);
+    // 許すのは、上の1種類だけ。ほかの例外は、アダプタの壊れかもしれないので、失敗にする
+    const unexpected = pageErrors
+      .filter((error) => !isFailedChapterError(error) && classifyPageError(error) === 'unknown')
+      .map((error) => error.stack ?? error.message);
+    expect(unexpected, '既知の例外のほかに、捕まえていない例外が出ていない').toStrictEqual([]);
+    testInfo.annotations.push({
+      type: '既知の例外',
+      description: `読み込めない章へ移ると、foliate-js の聞き手が例外を出す（${String(pageErrors.length)}回）。この試験だけが許す`,
+    });
   });
 });
 

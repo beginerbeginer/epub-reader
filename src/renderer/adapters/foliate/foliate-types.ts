@@ -41,10 +41,35 @@ export interface RendererRelocateDetail {
   index: number;
 }
 
+/** 表示中の章。 */
+export interface FoliateContent {
+  /** 章の番号（spine）。 */
+  index: number;
+  /** 表示している本文の文書（iframe の中）。 */
+  doc: Document;
+}
+
 /** `view.renderer`（paginator）。 */
 export interface FoliateRenderer extends HTMLElement {
   /** 表示中の章。何も表示していない（閉じたあと、読み込む前）ときは、空。 */
-  getContents(): readonly { index: number }[];
+  getContents(): readonly FoliateContent[];
+  /** 次の章の先頭へ。最後の章のときは、何も起きない。 */
+  nextSection(): Promise<void>;
+  /** 前の章の先頭へ。最初の章のときは、何も起きない。 */
+  prevSection(): Promise<void>;
+}
+
+/**
+ * 解いた移動先。`view.resolveNavigation`・`view.goTo`・`view.goToTextStart` が返す。
+ */
+export interface FoliateResolved {
+  /** 章の番号（spine）。EPUB は、spine にない章や資源を `-1` にする（章の数を超える番号にはならない）。 */
+  index: number;
+  /**
+   * 表示した文書を渡すと、章の中の移動先を返す。範囲（CFI）・要素（`href` の `#id`）・数（`#` がない移動。章の先頭）・
+   * `null`（`#id` の要素が、文書にない）のどれか。章の番号だけの移動には、無い。
+   */
+  anchor?: (doc: Document) => unknown;
 }
 
 /** `view` の `load` の `detail`。本文の文書が表示されるたびに届く。 */
@@ -61,4 +86,18 @@ export interface FoliateViewElement extends HTMLElement {
   open(url: string): Promise<void>;
   init(options: { lastLocation?: string; showTextStart?: boolean }): Promise<void>;
   close(): void;
+  /**
+   * 移動先（CFI・`href`）を解く。解けなければ、`undefined`（解く途中の例外は握る）か `null`（`href` が、本の資源にない）。
+   * 道筋が壊れた CFI は、章まで解ければ、解ける（壊れているかは、表示した文書に当てるまで分からない）。
+   */
+  resolveNavigation(target: string): FoliateResolved | null | undefined;
+  /** 移動する。失敗は握って、`undefined` を返す（章の読み込みの失敗も含む）。 */
+  goTo(target: string): Promise<FoliateResolved | undefined>;
+  /** 本文の先頭（目次の標識〔`bodymatter`〕、無ければ最初の章）へ移る。失敗は、`goTo` と同じ。 */
+  goToTextStart(): Promise<FoliateResolved | undefined>;
+  /** 頁（スクロール表示では、一画面）を進める。章の終わりでは、次の章へ移る。 */
+  next(): Promise<void>;
+  prev(): Promise<void>;
+  /** 章 `index` の中の範囲の CFI（章の位置を含む完全な CFI）。 */
+  getCFI(index: number, range?: Range | null): string;
 }
