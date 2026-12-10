@@ -427,6 +427,8 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 
 実Electronの前に、MT・PT で確かめるもの（M1-05b）：通信の遮断・権限・遷移・新規窓・外部リンクの判定（`tests/main/security-*.test.ts`。遷移は、前方一致の抜け道を含む）、スキームの権限と、CSP（`tests/main/security-csp.test.ts`）、SEC-06（要求のURLからパスを決める判定は、ファイルに触れず、Node に依存しないので、PT `tests/unit/app-path.prop.test.ts`。どんな文字列でも、断られるか、`.`・`..`・空・`\`・NUL を含まない名前の並びになることを確かめる。実際のファイルは MT `tests/main/app-protocol.test.ts`。一時フォルダの下に、ファイルとシンボリックリンクを作って確かめる。ルート自身がシンボリックリンクの下にある場合も含む）。SEC-02〜04 の「main が止めた数」は、詳細設計§7.2 の `observer` で数える（`observer` を渡すのは、試験用ビルドだけ）。
 
+実Electronでは、`tests/e2e/sp05-main-security.spec.ts`（M1-05b）が、次の3つだけを確かめる。判定そのものは、上の MT・PT が網羅する。①配線：画面が `app://ui/index.html` から安全なコンテキストで出ること、CSP が画面で効くこと（インラインのスクリプトも `eval` も動かない）。②Chromium が URL を解析したあとに main へ届く形（`%2f`・`%5c`・`%00`・空の区間・畳まれた `..`）でも、データの外を読めないこと。画面から、別オリジンの `app://book/`・`app://cover/` へ `fetch` できること（`corsEnabled`）。③画面から、外へ出られないこと（`fetch`・WebSocket・画像、遷移、`window.open`、通知と位置情報）。外のサーバーは試験が手元に立て、要求が1つも届かないことで確かめる。CSP のヘッダが UI と本の応答の両方に付くこと（SEC-09）と、`observer` の記録は、M1-05c が確かめる。
+
 ## 7. 障害の試験（強制終了と復旧）
 
 ### 7.1 仕組み

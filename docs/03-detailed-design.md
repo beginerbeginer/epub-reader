@@ -84,7 +84,7 @@ epub-reader/
 │     ├─ ui/                    Reactのコンポーネント（UI設計書の部品一覧に対応）
 │     └─ styles/                テーマのCSS変数（UI設計書）
 ├─ tests/
-│  ├─ unit/                     Vitest（renderer の domain・application）
+│  ├─ unit/                     Vitest（renderer の domain・application。Node に依存しない main の判定の PT も置く。この層の型検査は Node の型を持たない）
 │  ├─ main/                     Vitest（Node環境、main のモジュール）
 │  ├─ ui/                       Playwright（Vite開発サーバー＋メモリ保存）
 │  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験。SP-00 の試験もここ。support/ に、試験が使う型の定義など）
@@ -606,7 +606,7 @@ declare function resolveDevServerOrigin(input: {
 | CSP | `session.webRequest.onHeadersReceived` で、`app:` の応答に、次のCSPを付ける（応答がすでに持つ `Content-Security-Policy` は、名前の大文字小文字を問わず、取り除いてから）：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: app:; font-src 'self' blob: data: app:; connect-src 'self' app: blob:; media-src 'none'; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'`。カスタムプロトコルのハンドラも、自分の応答に同じヘッダを付ける（§7.3）。両方で付けるのは、どちらかが働かなくなっても、ヘッダが欠けないようにするため（実Electron 45.6.2 では、`protocol.handle` の応答にも `onHeadersReceived` が呼ばれることを確かめた。M1-05b）。開発サーバーの応答（`pnpm dev` のときだけ）には付けない。Vite が HTML に差し込むインラインのスクリプト（React の Fast Refresh）が、`script-src 'self'` で動かなくなるため。CSP の検証は、`app://ui` から読む `pnpm build:e2e` で行う。`style-src` の `'unsafe-inline'` は書籍のCSSに必要【要確認：SP-05で、なくても表示できるか確かめる】 |
 | 通信の遮断 | `session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] })` で、次以外を取り消す（`{ cancel: true }`）：`new URL()` で解析できて、スキームが `app:`・`data:`・`devtools:` のもの。`blob:` で、埋め込まれたURL（`blob:app://ui/<uuid>` の `app://ui/<uuid>`）が自アプリ（下の「遷移」）のもの。開発時（`devServerOrigin` が `null` でないとき）だけ、開発サーバー（`http:`・`https:` と、ホットリロードの `ws:`・`wss:`。ホストとポートが一致するもの）。解析できないURLは取り消す。取り消したら、`observer` に `request-blocked` を渡す |
 | 権限 | `setPermissionRequestHandler` は `callback(false)`、`setPermissionCheckHandler` は `false` を、常に返す。拒否するたびに、`observer` に `permission-denied` を渡す |
-| 遷移 | `guardWebContents` が、`will-navigate` と `will-frame-navigate` で、遷移先が自アプリでなければ、`preventDefault()` で止める。自アプリとは、`app://ui/…`（開発時は、開発サーバーのオリジンも）。サブフレームでは、これに加えて、本文の読み込みに使う `blob:app://ui/…`、`about:blank`、`about:srcdoc`。比較は、`new URL()` で解析した、スキーム・ホスト名・ポート・認証情報で行い、文字列の前方一致では比べない（`app://ui.example/`、`app://ui@example/`、`http://localhost:51730/` のような抜け道を止める）。`app:` は、WHATWG の URL では `origin` が `'null'` になるので、`origin` では比べられない。止めたら、`observer` に `navigation-blocked` を渡す |
+| 遷移 | `guardWebContents` が、`will-navigate` と `will-frame-navigate` で、遷移先が自アプリでなければ、`preventDefault()` で止める。自アプリとは、`app://ui/…`（開発時は、開発サーバーのオリジンも）。サブフレームでは、これに加えて、本文の読み込みに使う `blob:app://ui/…`、`about:blank`、`about:srcdoc`。比較は、`new URL()` で解析した、スキーム・ホスト名・ポート・認証情報で行い、文字列の前方一致では比べない（`app://ui.example/`、`app://ui@example/`、`http://localhost:51730/` のような抜け道を止める）。`app:` は、WHATWG の URL では `origin` が `'null'` になるので、`origin` では比べられない。止めたら、`observer` に `navigation-blocked` を渡す。メインフレームの遷移でも、Electron は先に `will-frame-navigate` を出し、これが止められると `will-navigate` を出さずにやめる（M1-05b で、Electron 45.6.2 の実機で確かめた）。両方に同じ判定を付けるのは、どちらかの出し方が変わっても、止まるようにするため |
 | 新規窓 | `guardWebContents` が、`setWindowOpenHandler` で、常に `{ action: 'deny' }` を返す。外部リンクは renderer の明示操作から `shell:openExternal` で受ける。止めたら、`observer` に `window-open-denied` を渡す |
 | 外部リンク | `shell:openExternal`（§6）は、`parseExternalUrl` が返したURLだけを `shell.openExternal` に渡す。`parseExternalUrl` は、文字列で、長さが `EXTERNAL_URL_MAX_LENGTH`（§13）以内で、`new URL()` で解析でき、スキームが `http:` か `https:` のときだけ、解析したあとの `href` を返す。元の文字列ではなく `href` を渡すのは、`new URL()` が取り除く改行・タブや、スキームの大文字小文字の違いを、OSに持ち込まないため |
 
@@ -666,7 +666,7 @@ declare function createAppRequestHandler(ctx: {
 あえてやらなかったこと。
 ホストを `ui` ひとつにして、`app://ui/book/<bookId>` にする案。同一オリジンになり、`corsEnabled` が要らない。ただし、UI のファイルと書籍の経路が同じ名前の空間に入り、経路を足すたびに、UI のファイル名と衝突しないことを確かめる必要がある。経路名を変える設計書への影響（基本設計§4.4 ほか）も大きい。
 Range 要求（部分取得）への対応。いまの用途（本全体を `fetch` して Blob にする）に要らない。音声・動画は CSP が `media-src 'none'` で止める。
-ファイルの読み込みに、Electron の `net.fetch(file://…)` を使う方法。`net` は Electron の中でしか動かず、MT で試験できない。UI のファイルは `fs.readFile`（asar の中も読める）、本と表紙は、大きいので、ストリームで返す。
+ファイルの読み込みに、Electron の `net.fetch(file://…)` を使う方法。`net` は Electron の中でしか動かず、MT で試験できない。UI のファイルは `fs.readFile`（asar の中も読める。`fs.promises.realpath`・`stat` も、asar の中の経路で動く）、本と表紙は、大きいので、ストリームで返す（`new Response(Readable.toWeb(createReadStream(…)))`）。どちらも、M1-05b で、Electron 45.6.2 の実機で確かめた（`app.asar` から起動し、3 MB の本を `app://book/…` で返して、画面側で SHA-256 が一致すること、`HEAD` が長さだけを返すこと、読みかけの `fetch` を中断しても main が落ちないこと）。パッケージ後の `.app` は、ヒューズで Playwright から起動できない（環境構築・ビルド手順書§4.3）ので、この確認は、M1-05b では実験に留まる。自動試験にするのは M3-18（`out/` を `app.asar` にして、ヒューズの前の Electron で起動する）。
 `path.resolve` した結果が、ルートの下にあるかの、字句だけの検査。手順4が、`.`・`..` と、区切りが空の名前を断るので、組み立てた相対パスは、字句の上でルートの外へ出られない。残る抜け道はシンボリックリンクだけで、字句の検査では見えず、手順6が見る。見えない検査を足しても、守れるものが増えない（最初の案は、この検査を手順4に置いていた）。
 確かめたあとの、リンクの差し替え（確認と読み込みの時間差）の防止。データフォルダは利用者だけが書ける。読むのは、解決したあとのパスで、確かめたものを読む。
 SVG の表紙。スクリプトを含みうる文書で、`<img>` で表示するぶんには動かない（CSP も止める）が、直接開かれたときの考慮が要る。取り込み（M2-08）が SVG の表紙を保存すると決めたときに、足す。
