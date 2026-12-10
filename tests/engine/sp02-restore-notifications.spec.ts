@@ -110,16 +110,6 @@ const QUIET_MS = 700;
 /** 何も届かないことを見るときに待つフレームの数（60fps で、約0.5秒）。 */
 const SILENCE_FRAMES = 30;
 
-/**
- * 「復元の直後のホイールは捨てられる」を見るときの、間引きの時間の内に入ったと見なす、スクロールの間隔の上限（ms）。
- * foliate-js の間引き（250ms）より、余裕をもって短い。ホイールの最初のスクロールが、その前のスクロールから
- * この時間より後に届いたときは、間引きが先に終わっているので、捨てられるかどうかは、確かめられない。
- */
-const IN_WINDOW_MS = 200;
-
-/** 間引きの時間の内でホイールが始まるまで、復元からやり直す回数の上限。遅い環境で、窓を外し続けたときの歯止め。 */
-const WINDOW_ATTEMPTS = 5;
-
 /** 無効な位置。`raw` は、`view.init` にそのまま渡したときの、素の foliate-js の振る舞い。 */
 interface InvalidPosition {
   name: string;
@@ -339,11 +329,6 @@ const countOf = (reasons: readonly (string | null)[], reason: string | null): nu
 /** いま見えている範囲の始点（保存の対象になる位置）。 */
 const visibleStartOf = (page: Page): Promise<string> =>
   page.evaluate(() => window.sp02.visibleStart());
-
-const markOf = (page: Page, name: string): Promise<void> =>
-  page.evaluate((markName) => {
-    window.sp02.mark(markName);
-  }, name);
 
 /** スクロール表示の、章の中の位置（px）。 */
 const startOf = (page: Page): Promise<number> =>
@@ -701,30 +686,23 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
     }, testInfo) => {
       await boot(page, testInfo);
       const saved = (await savePoints(page, testInfo, F03_SCROLLED)).target;
-      // ホイールの位置には、復元の前に、ポインタを置いておく。復元のあと、ホイールまでの手数を減らす
       await page.mouse.move(BASE.width / 2, BASE.height / 2);
-      // 捨てられるのは、間引きの時間（動きが止まってから250ms）の内に始めたスクロールだけ。復元からホイールまでが
-      // 遅い環境では、間引きが先に終わるので、ページの時計で、ホイールの動きが窓に入ったかを測り、入らなければ、
-      // 復元からやり直す（入らなかった回は、何も確かめない。入るまで）
-      let before = 0;
-      let inWindow = false;
-      for (let attempt = 1; attempt <= WINDOW_ATTEMPTS && !inWindow; attempt += 1) {
-        await restoreRecorded(page, testInfo, F03_SCROLLED, BASE, saved);
-        before = await page.evaluate(() => {
-          window.sp02.armScrollGaps();
-          return window.sp02.view.renderer.start;
-        });
-        await page.mouse.wheel(0, WHEEL_DELTA);
-        await markOf(page, 'wheeled');
-        await quiet(page);
-        const gaps = await page.evaluate(() => window.sp02.scrollGaps());
-        inWindow = gaps.length > 0 && Math.max(...gaps) < IN_WINDOW_MS;
-      }
-      expect(
-        inWindow,
-        `ホイールのスクロールが、間引きの時間の内に収まらなかった（${String(WINDOW_ATTEMPTS)}回やり直した）`,
-      ).toBe(true);
-      expect(await startOf(page), 'ホイールで、実際には動いた').toBeGreaterThan(before);
+      // 捨てられるのは、間引きの時間（動きが止まってから250ms）の内に始めたスクロールだけ。実際の時間では、遅い環境で、
+      // 復元（組みが落ち着くまでの待ち）とホイールの命令の往復に、250ms を超えて、窓を外れる。そこで、間引きのタイマーを、
+      // ホイールの動きが届くまで止めておき、窓の内を、時間に頼らず作る
+      await page.evaluate(() => {
+        window.sp02.holdScrollThrottle();
+      });
+      await restoreRecorded(page, testInfo, F03_SCROLLED, BASE, saved);
+      const before = await startOf(page);
+      await page.mouse.wheel(0, WHEEL_DELTA);
+      await expect
+        .poll(() => startOf(page), { message: 'ホイールで、実際には動いた' })
+        .toBeGreaterThan(before);
+      await page.evaluate(() => {
+        window.sp02.releaseScrollThrottle();
+      });
+      await quiet(page);
       expect(
         countOf(reasonsOf(await sinceSettled(page)), 'scroll'),
         '復元の直後の最初のスクロールの通知は、捨てられる',
