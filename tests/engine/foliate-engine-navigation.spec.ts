@@ -98,6 +98,17 @@ function jumpsOf(relocations: Relocation[]): Relocation[] {
   return relocations.filter((relocation) => relocation.cause === 'jump');
 }
 
+/** 目次の標識（`bodymatter`）が指す先を、差し替える。`goToStart` が移る「本文の先頭」は、これで決まる。 */
+async function pointBodymatterAt(page: Page, href: string): Promise<void> {
+  await page.evaluate((target) => {
+    const view = window.engineHarness.engine.element().querySelector('foliate-view') as unknown as {
+      book: { landmarks: { type: string[]; href: string }[] };
+    } | null;
+    if (view === null) throw new Error('foliate-view が無い');
+    view.book.landmarks = [{ type: ['bodymatter'], href: target }];
+  }, href);
+}
+
 /**
  * 本を開いた直後に、指定した章の読み込みを失敗させる細工を、ページに入れる（foliate-js が章を読めないときの再現）。
  * `foliate-view` の `open` を包み、本を開いたあとに、章の `load` を、失敗する関数に差し替える。以後の `open` に効く。
@@ -185,6 +196,26 @@ test.describe('FoliateEngine：位置の復元（open の lastLocation）', () =
 
     expect(second.positionRestore).toBe('restored');
     await expectInViewport(page, 'p-2-15', '節の先頭の段落が出る');
+  });
+
+  test('最初の章（章の番号 0）の位置で開き直すと、restored。その章の段落が出る（章の番号 0 を、使えない位置にしない） @AC-29', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    const first = await openAndSettle(page, testInfo, 'F-03', VALID_POSITION);
+    const before = await eventCount(page);
+    await goToHref(page, hrefOf(first.toc, '第1章 港の朝'));
+    await quiet(page);
+    const [jump] = jumpsOf(await relocationsSince(page, before));
+    if (jump === undefined) throw new Error('jump が届かなかった');
+    expect(jump.sectionIndex, '位置は、最初の章（章の番号 0）の中').toBe(0);
+    await closeBook(page);
+
+    const second = await openAndSettle(page, testInfo, 'F-03', jump.cfi);
+
+    expect(second.positionRestore).toBe('restored');
+    await expectInViewport(page, FIRST_PARAGRAPH, '最初の章の先頭の段落が出る');
+    await expectNotInViewport(page, 'p-2-16', '前に開いていた章の段落は出ない');
   });
 
   test('使えない位置（9通り）：failed。本文の先頭の段落が出る。例外にならず、閉じるときにも例外が出ない @AC-29', async ({
@@ -307,6 +338,35 @@ test.describe('FoliateEngine：移動（goToHref・goToCfi・goToStart）', () =
     const reopened = await openAndSettle(page, testInfo, 'F-03', jump.cfi);
     expect(reopened.positionRestore, '章の先頭の位置が、復元できる').toBe('restored');
     await expectInViewport(page, 'p-3-1', '章の先頭の位置で開き直しても、第3章の先頭が出る');
+  });
+
+  test('goToHref・goToCfi：最初の章（章の番号 0）へ移れる。jump が1回ずつ届く @AC-11', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    const opened = await openAndSettle(page, testInfo, 'F-03', VALID_POSITION);
+    const before = await eventCount(page);
+
+    const byHref = await goToHref(page, hrefOf(opened.toc, '第1章 港の朝'));
+    await quiet(page);
+
+    expect(byHref.ok, '章の番号 0 へ、href で移れる').toBe(true);
+    await expectInViewport(page, FIRST_PARAGRAPH, '最初の章の先頭の段落が出る');
+    const jumps = jumpsOf(await relocationsSince(page, before));
+    expect(jumps, 'jump は1回だけ').toHaveLength(1);
+    expect(jumps[0]?.sectionIndex).toBe(0);
+    const cfiOfFirstChapter = jumps[0]?.cfi;
+    if (cfiOfFirstChapter === undefined) throw new Error('jump が届かなかった');
+    await goToHref(page, hrefOf(opened.toc, '第3章 夜の窓'));
+    await quiet(page);
+    const beforeCfi = await eventCount(page);
+
+    const byCfi = await goToCfi(page, cfiOfFirstChapter);
+    await quiet(page);
+
+    expect(byCfi.ok, '章の番号 0 へ、位置（CFI）で移れる').toBe(true);
+    await expectInViewport(page, FIRST_PARAGRAPH, '第3章から、最初の章の先頭へ戻れる');
+    expect(jumpsOf(await relocationsSince(page, beforeCfi)), 'jump は1回だけ').toHaveLength(1);
   });
 
   test('goToCfi：保存した位置へ移動する。位置は、移動先の段落の始まりを指す @AC-11', async ({
@@ -452,15 +512,7 @@ test.describe('FoliateEngine：移動（goToHref・goToCfi・goToStart）', () =
     await bootEngine(page);
     await openAndSettle(page, testInfo, 'F-03');
     // 目次の標識（bodymatter）が、本にない資源を指す状態を作る
-    await page.evaluate(() => {
-      const view = window.engineHarness.engine
-        .element()
-        .querySelector('foliate-view') as unknown as {
-        book: { landmarks: { type: string[]; href: string }[] };
-      } | null;
-      if (view === null) throw new Error('foliate-view が無い');
-      view.book.landmarks = [{ type: ['bodymatter'], href: 'EPUB/text/none.xhtml' }];
-    });
+    await pointBodymatterAt(page, 'EPUB/text/none.xhtml');
     const before = await eventCount(page);
 
     await goToStart(page);
@@ -473,6 +525,55 @@ test.describe('FoliateEngine：移動（goToHref・goToCfi・goToStart）', () =
       jumpsOf(events.flatMap((event) => (event.type === 'relocate' ? [event.relocation] : []))),
       'jump は届かない',
     ).toStrictEqual([]);
+  });
+
+  test('移動のあとの位置が、仮（割合が有限でない）のとき：移動は成功で返り、jump は出さない（仮の進捗を、保存の対象にしない） @AC-11', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    const opened = await openAndSettle(page, testInfo, 'F-03');
+    const before = await eventCount(page);
+    // foliate-js は、`relocate` のたびに `view.lastLocation` を上書きする。仮の値が残るよう、読み出し専用に差し替える
+    await page.evaluate(() => {
+      const view = window.engineHarness.engine.element().querySelector('foliate-view');
+      if (view === null) throw new Error('foliate-view が無い');
+      Object.defineProperty(view, 'lastLocation', {
+        configurable: true,
+        get: () => ({ cfi: 'epubcfi(/6/4!/4/2)', fraction: Number.NaN }),
+        set: () => undefined,
+      });
+    });
+
+    const result = await goToHref(page, hrefOf(opened.toc, '第3章 夜の窓'));
+    await quiet(page);
+
+    expect(result.ok, '表示は動いたので、移動は成功で返る').toBe(true);
+    await expectInViewport(page, 'p-3-1', '移動先の段落が出る');
+    expect(jumpsOf(await relocationsSince(page, before)), 'jump は出さない').toStrictEqual([]);
+  });
+
+  test('goToStart：標識（bodymatter）が指す節点が、章に無くても、失敗にしない。章の先頭へ移り、jump が1回届く @AC-04', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    const opened = await openAndSettle(page, testInfo, 'F-03', VALID_POSITION);
+    await pointBodymatterAt(page, `${bookPrefix(opened.toc)}text/ch1.xhtml#no-such-node`);
+    const before = await eventCount(page);
+
+    await goToStart(page);
+    await quiet(page);
+
+    const events = (await recordedEvents(page)).slice(before);
+    expect(
+      events.flatMap((event) => (event.type === 'error' ? [event.error] : [])),
+      'error は届かない',
+    ).toStrictEqual([]);
+    const jumps = jumpsOf(
+      events.flatMap((event) => (event.type === 'relocate' ? [event.relocation] : [])),
+    );
+    expect(jumps, 'jump は1回だけ').toHaveLength(1);
+    expect(jumps[0]?.sectionIndex, '最初の章の先頭').toBe(0);
+    await expectInViewport(page, FIRST_PARAGRAPH, '最初の章の先頭の段落が出る');
   });
 
   test('本が開いていないとき：goToCfi・goToHref は NOT_FOUND。ほかの操作は、何もせず、例外にならない @AC-04', async ({
@@ -548,6 +649,35 @@ test.describe('FoliateEngine：移動先の章が、読み込みに失敗する�
       type: '既知の例外',
       description: `読み込めない章へ移ると、foliate-js の聞き手が例外を出す（${String(pageErrors.length)}回）。この試験だけが許す`,
     });
+  });
+
+  test('goToStart：本文の先頭の章が、読み込みに失敗する：ENGINE の error が届き、jump は届かない。例外にならない @AC-04', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (error) => {
+      pageErrors.push(error);
+    });
+    await bootEngine(page);
+    await breakSectionsOnOpen(page, [0]);
+    // 第2章（章の番号 1）から開く。本文の先頭（最初の章）は、読み込めない
+    await openAndSettle(page, testInfo, 'F-03', VALID_POSITION);
+    const before = await eventCount(page);
+
+    await goToStart(page);
+    await quiet(page);
+
+    const events = (await recordedEvents(page)).slice(before);
+    const errors = events.flatMap((event) => (event.type === 'error' ? [event.error] : []));
+    expect(errors.map((error) => error.code)).toStrictEqual(['ENGINE']);
+    expect(
+      jumpsOf(events.flatMap((event) => (event.type === 'relocate' ? [event.relocation] : []))),
+      'jump は届かない',
+    ).toStrictEqual([]);
+    const unexpected = pageErrors
+      .filter((error) => !isFailedChapterError(error) && classifyPageError(error) === 'unknown')
+      .map((error) => error.stack ?? error.message);
+    expect(unexpected, '既知の例外のほかに、捕まえていない例外が出ていない').toStrictEqual([]);
   });
 });
 
@@ -741,5 +871,35 @@ test.describe('FoliateEngine：移動の呼ぶ順（1つずつ、呼んだ順に
       jumpsOf(await relocationsSince(page, before)).map((jump) => jump.sectionIndex),
       'jump は、呼んだ順（第2章、第3章）に届く',
     ).toStrictEqual([1, 2]);
+  });
+
+  test('待たずに続けて呼んだ goToHref と goToStart：あとの goToStart が残り、jump は呼んだ順に届く @AC-04', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    const opened = await openAndSettle(page, testInfo, 'F-03');
+    const before = await eventCount(page);
+    const target = hrefOf(opened.toc, '第3章 夜の窓');
+
+    const result = await page.evaluate(async (href) => {
+      const { engine } = window.engineHarness;
+      // どちらも待たずに呼ぶ
+      const move = engine.goToHref(href);
+      const start = engine.goToStart();
+      const [moved] = await Promise.all([move, start]);
+      return moved;
+    }, target);
+    await quiet(page);
+
+    expect(result.ok, 'goToHref は成功で返る').toBe(true);
+    await expectInViewport(
+      page,
+      FIRST_PARAGRAPH,
+      'あとの goToStart の行き先（本文の先頭）が、最後に出る',
+    );
+    expect(
+      jumpsOf(await relocationsSince(page, before)).map((jump) => jump.sectionIndex),
+      'jump は、呼んだ順（第3章、本文の先頭）に届く',
+    ).toStrictEqual([2, 0]);
   });
 });
