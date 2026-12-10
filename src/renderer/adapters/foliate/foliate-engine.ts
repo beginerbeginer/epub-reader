@@ -12,9 +12,12 @@ import { parseCfi } from '../../../shared/types/ids.ts';
 import type { AnnotationId, Cfi } from '../../../shared/types/ids.ts';
 import type {
   EngineEvent,
+  EngineOpened,
+  OpenOptions,
+  PositionRestore,
   ReaderEngine,
+  RelocationCause,
   SectionText,
-  TocItem,
 } from '../../application/ports/reader-engine.ts';
 import {
   axisOfWritingMode,
@@ -23,8 +26,12 @@ import {
   isRealFraction,
   pageProgressionOf,
 } from './convert.ts';
+import type { RelocateContext } from './convert.ts';
 import type {
+  FoliateContent,
   FoliateLoadDetail,
+  FoliateLocation,
+  FoliateResolved,
   FoliateViewElement,
   RendererRelocateDetail,
 } from './foliate-types.ts';
@@ -32,9 +39,9 @@ import type {
 // ReaderEngine の、foliate-js による実装（詳細設計§5.4、docs/spikes/SP-00.md「ReaderEngine と foliate-js の対応」）。
 // foliate-js を import してよいのは、このフォルダだけ（CLAUDE.md 5）。
 //
-// このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）。移動と復元（06b）、表示設定（06c）、
-// 本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。
-// 黙って何もしない実装にすると、作り忘れに気づけない。
+// このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）と、移動・位置の復元・操作の順序
+// （M3-06b）。表示設定（06c）、本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索
+// （R2・R3）も同じ。黙って何もしない実装にすると、作り忘れに気づけない。
 
 type Listener = (event: EngineEvent) => void;
 
@@ -42,6 +49,9 @@ type Listener = (event: EngineEvent) => void;
 interface Subscription {
   readonly listener: Listener;
 }
+
+/** 位置の通知に使える位置。仮の通知（割合が有限でない）は、これにならない。 */
+type RealLocation = FoliateLocation & { fraction: number };
 
 /** 本を開けなかった理由を、ログ用の `AppError`（`ENGINE`）にする。クラス名は、圧縮されても変わらない形で書く。 */
 function openError(error: unknown): AppError {
@@ -57,15 +67,96 @@ function unimplemented(name: string, task: string): Error {
   return new Error(`FoliateEngine.${name} は、まだ作っていない（${task}）`);
 }
 
+function notFound(detail: string): AppError {
+  return { code: 'NOT_FOUND', detail };
+}
+
+/** いま表示している章。何も表示していない（閉じたあと、読み込みに失敗したあと）ときは、空。 */
+function displayedContents(view: FoliateViewElement): readonly FoliateContent[] {
+  return view.renderer?.getContents() ?? [];
+}
+
+/** 解いた移動先の章が、表示されているなら、その章。 */
+function displayedChapter(
+  view: FoliateViewElement,
+  resolved: FoliateResolved,
+): FoliateContent | undefined {
+  return displayedContents(view).find((content) => content.index === resolved.index);
+}
+
+/** 移動先が、本の中の章を指しているか。EPUB は、spine にない章や資源を `-1` にする（章の数を超える番号にはならない）。 */
+function isInBook(resolved: FoliateResolved | null | undefined): resolved is FoliateResolved {
+  return resolved !== null && resolved !== undefined && resolved.index >= 0;
+}
+
+/** 通知に使える位置を、`view.lastLocation` から読む。仮の通知（割合が有限でない。SP-00）のときは、`null`。 */
+function realLocation(view: FoliateViewElement): RealLocation | null {
+  const location = view.lastLocation;
+  if (!location || !isRealFraction(location.fraction)) return null;
+  return { ...location, fraction: location.fraction };
+}
+
+// `anchor` が返す値の見分け。本文は iframe の中にあり、そこで作られた値は、こちらの窓口の `Range`・`Element` では
+// ないので、`instanceof` では見分けられない。持っているものを見て決める。
+function isRange(value: unknown): value is Range {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'startContainer' in value &&
+    'startOffset' in value
+  );
+}
+
+function isElement(value: unknown): value is Element {
+  return typeof value === 'object' && value !== null && 'nodeType' in value && value.nodeType === 1;
+}
+
+/** 文書の中の、移動先の始まり。 */
+interface Destination {
+  /** 移動先の始まりに、折りたたんだ範囲。 */
+  readonly range: Range;
+  /**
+   * 移動先の節点が、文書にあったか。`href` の `#id` の要素が、文書に無いときだけ `false`（範囲は、本文の始まり）。
+   * 章の番号だけの移動や、`#` のない `href`（章の先頭）は、`true`。
+   */
+  readonly found: boolean;
+}
+
+/**
+ * 解いた移動先 `anchor` を、表示した文書 `doc` に当てて、移動先の始まりを決める（詳細設計§5.4「移動の通知」）。
+ * 範囲なら、その始まり。要素なら、その要素の始まり。ほかは、本文の始まり。
+ *
+ * あえてやらなかったこと：`anchor(doc)` の例外を受け止めること。同じ呼び出しが、`view.goTo` の中で、すでに成功している
+ * （失敗していれば、`view.goTo` が握って、ここへ来ない）。同じ文書への、同じ呼び出しなので、ここで初めて失敗することはない。
+ */
+function destinationOf(doc: Document, anchor: FoliateResolved['anchor']): Destination {
+  const range = doc.createRange();
+  range.setStart(doc.body, 0);
+  range.collapse(true);
+  if (anchor === undefined) return { range, found: true };
+  const target = anchor(doc);
+  if (isRange(target)) {
+    range.setStart(target.startContainer, target.startOffset);
+    range.collapse(true);
+  } else if (isElement(target)) {
+    range.setStart(target, 0);
+    range.collapse(true);
+  }
+  return { range, found: target !== null && target !== undefined };
+}
+
 export class FoliateEngine implements ReaderEngine {
   /** 本を開くたびに、この中へ、新しい `<foliate-view>` を作る。UI層は、これを1回だけ置く。 */
   readonly #host: HTMLElement;
   readonly #subscriptions = new Set<Subscription>();
   /** いま表示している（または、開いている最中の）`<foliate-view>`。閉じると `null`。 */
   #view: FoliateViewElement | null = null;
-  /** `open` が終わっていない `<foliate-view>`。この間に届く `navigation`・`anchor` は、位置の復元の一部（`restore`）。 */
-  #openingView: FoliateViewElement | null = null;
-  /** `open` と `close` を、呼んだ順に1つずつ動かすための列。末尾は、いま動いているか、最後に動いた呼び出しが終わる約束。 */
+  /**
+   * いま動いている操作。位置の通知の `cause` を決める手がかり（`causeOfReason`）。操作は、1つずつ動く（`#serialize`）ので、
+   * 1つだけ持てばよい。本を開く操作と、頁めくり・章の移動の操作だけが、これを変える。移動（`goTo*`）は、変えない（`idle`）。
+   */
+  #context: RelocateContext = 'idle';
+  /** `open`・`close`・移動を、呼んだ順に1つずつ動かすための列。末尾は、いま動いているか、最後に動いた呼び出しが終わる約束。 */
   #queue: Promise<void> = Promise.resolve();
 
   constructor() {
@@ -79,8 +170,8 @@ export class FoliateEngine implements ReaderEngine {
     return this.#host;
   }
 
-  open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>> {
-    return this.#serialize(() => this.#open(bookUrl));
+  open(bookUrl: string, options?: OpenOptions): Promise<Result<EngineOpened, AppError>> {
+    return this.#serialize(() => this.#open(bookUrl, options?.lastLocation));
   }
 
   close(): Promise<void> {
@@ -91,12 +182,14 @@ export class FoliateEngine implements ReaderEngine {
   }
 
   /**
-   * `open` と `close` は、呼んだ順に、1つずつ動かす。待たずに続けて呼ばれても、2つの `<foliate-view>` が入れ物に
-   * 重ならず、`open` の途中で呼ばれた `close` が、作りかけの表示を片付けたあとに、`open` が片付いた表示へ読み込みを続ける
-   * ことも起きない（`close` は、動いている `open` が終わってから動く）。
+   * `open`・`close`・移動（`goToCfi`・`goToHref`・`goToStart`・`next`・`prev`・`nextSection`・`prevSection`）は、呼んだ順に、
+   * 1つずつ動かす。待たずに続けて呼ばれても、2つの `<foliate-view>` が入れ物に重ならず、`open` の途中で呼ばれた `close` が、
+   * 作りかけの表示を片付けたあとに、`open` が片付いた表示へ読み込みを続けることも起きない。移動も、前の頁めくりの最中に呼ぶと、
+   * foliate-js が、黙って捨てる（頁をめくっているあいだは、移動を受け付けない）ので、前の操作が終わってから動かす。
    * あえてやらなかったこと：あとの呼び出しが、前の `open` を取り消すこと。foliate-js の読み込みは途中で止められないので、
-   * 取り消しても、読み込み中の本の片付けは、その `open` が終わるまで待つしかない。重ねて呼ばないのは、呼ぶ側（読書の窓口）の
-   * 仕事だが、アダプタも、重ねて呼ばれたときに壊れない形にしておく。
+   * 取り消しても、読み込み中の本の片付けは、その `open` が終わるまで待つしかない。頁めくりが動いているあいだの呼び出しを
+   * 捨てること。利用者の操作は、捨てずに、順に効かせたほうが、押した回数と動いた回数が合う。重ねて呼ばないのは、呼ぶ側
+   * （読書の窓口と UI）の仕事だが、アダプタも、重ねて呼ばれたときに壊れない形にしておく。
    */
   #serialize<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.#queue.then(operation);
@@ -108,7 +201,10 @@ export class FoliateEngine implements ReaderEngine {
     return result;
   }
 
-  async #open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>> {
+  async #open(
+    bookUrl: string,
+    lastLocation: Cfi | undefined,
+  ): Promise<Result<EngineOpened, AppError>> {
     // 同じ要素に別の本を開いても、前の本の表示は残る（SP-00）。前の本が開いたままなら、先に閉じる
     this.#closeNow();
     const view = document.createElement('foliate-view') as FoliateViewElement;
@@ -118,22 +214,56 @@ export class FoliateEngine implements ReaderEngine {
     // 先に置く。paginator は、置かれてから、画面の大きさを測る
     this.#host.append(view);
     this.#view = view;
-    this.#openingView = view;
+    this.#context = 'opening';
+    let failure: AppError;
     try {
       await view.open(bookUrl);
       // renderer は、`view.open` が作る。`foliate-view` 自身の聞き手（`lastLocation` を更新する）が、すでに付いているので、
       // これから付ける聞き手は、それより後に動く（詳細設計§5.4）
       this.#listen(view);
-      await view.init({ showTextStart: true });
+      const positionRestore = await this.#show(view, lastLocation);
+      // 章の読み込みに失敗すると、foliate-js は、例外にせず、何も表示しないまま終わることがある（`view.goTo` は失敗を握る）
+      if (displayedContents(view).length > 0) {
+        return ok({ toc: convertToc(view.book?.toc), positionRestore });
+      }
+      failure = { code: 'ENGINE', detail: '本文が表示されなかった' };
     } catch (error) {
-      // 作りかけの表示は片付ける。開けなかった理由は、呼び出し側に返す
-      if (this.#view === view) this.#view = null;
-      this.#discard(view);
-      return err(openError(error));
+      failure = openError(error);
     } finally {
-      if (this.#openingView === view) this.#openingView = null;
+      this.#context = 'idle';
     }
-    return ok({ toc: convertToc(view.book?.toc) });
+    // 作りかけの表示は片付ける。開けなかった理由は、呼び出し側に返す
+    if (this.#view === view) this.#view = null;
+    this.#discard(view);
+    return err(failure);
+  }
+
+  /**
+   * 開いた本の、最初の表示を決める。位置を渡されなければ、本文の先頭（`positionRestore`：`start`）。
+   * 渡されたら、検査してから復元する（詳細設計§5.4「位置の復元」）。使えない位置は、本文の先頭を表示して、`failed`。
+   *
+   * 保存した位置を、検査せずに `view.init` へ渡さない（SP-02 ⑤）。章が見つからない位置を渡すと、何も表示されないまま、
+   * 見ていない位置が履歴に入る。位置が解けない場合は、`view.init` が、頁をめくる処理（`next`）へ進んでしまう。
+   * あえてやらなかったこと：復元の失敗を `ENGINE` のエラーにすること。本は開け、先頭から読める。位置が使えなかったことは、
+   * `failed` で呼ぶ側に伝える。例外の中身を、呼ぶ側へ渡すこと。章の読み込みの失敗も、道筋の失敗も、利用者には「位置が
+   * 使えなかった」だけで、区別しても、次にする手当てが変わらない。復元の終わりを、時間や `view.init` の完了で区切ること
+   * （復元に属する通知は、操作〔`#context`〕で決める）。
+   */
+  async #show(view: FoliateViewElement, lastLocation: Cfi | undefined): Promise<PositionRestore> {
+    if (lastLocation === undefined) {
+      await view.init({ showTextStart: true });
+      return 'start';
+    }
+    if (isInBook(view.resolveNavigation(lastLocation))) {
+      try {
+        await view.init({ lastLocation });
+        return 'restored';
+      } catch {
+        // 章の読み込みか、章の中の道筋が、失敗した。下で、本文の先頭を表示する
+      }
+    }
+    await view.goToTextStart();
+    return 'failed';
   }
 
   #closeNow(): void {
@@ -143,32 +273,90 @@ export class FoliateEngine implements ReaderEngine {
     this.#discard(view);
   }
 
-  goToCfi(): Promise<Result<void, AppError>> {
-    return Promise.reject(unimplemented('goToCfi', 'M3-06b'));
+  goToCfi(cfi: Cfi): Promise<Result<void, AppError>> {
+    return this.#serialize(() => this.#goTo(cfi));
   }
 
-  goToHref(): Promise<Result<void, AppError>> {
-    return Promise.reject(unimplemented('goToHref', 'M3-06b'));
+  goToHref(href: string): Promise<Result<void, AppError>> {
+    return this.#serialize(() => this.#goTo(href));
+  }
+
+  /**
+   * 移動先（CFI・`href`）へ移る。移動できなかったときは、表示を動かさずに（または、章の先頭のままで）`NOT_FOUND`。
+   * `jump` の通知は、成功したときだけ出す（詳細設計§5.4「移動」「移動の通知」）。
+   *
+   * 失敗の見分けは、4つある。①`view.resolveNavigation` が解けない・章が本にない（動かす前に断る）。②`view.goTo` が
+   * 何も返さない（移動先の道筋が壊れている。foliate-js は、失敗を握る）。③返っても、移動先の章が表示されていない（章の
+   * 読み込みに失敗した）。④表示した文書に、移動先の節点がない（`href` の `#id` が、文書にない。章の先頭が表示されている）。
+   * あえてやらなかったこと：失敗したときに、元の位置へ戻すこと。壊れた位置への移動は、保存した位置が壊れているときに
+   * 起きる。章の先頭が表示されても、保存済みの位置は、通知が出ない（出ても `layout`）ので、書き換わらない。
+   */
+  async #goTo(target: string): Promise<Result<void, AppError>> {
+    const view = this.#view;
+    if (view === null) return err(notFound('本が開かれていない'));
+    if (!isInBook(view.resolveNavigation(target))) return err(notFound('移動先が、本にない'));
+    const arrived = await view.goTo(target);
+    if (arrived === undefined) return err(notFound('移動先へ移れなかった'));
+    const chapter = displayedChapter(view, arrived);
+    if (chapter === undefined) return err(notFound('移動先の章が、表示されなかった'));
+    const destination = destinationOf(chapter.doc, arrived.anchor);
+    if (!destination.found) return err(notFound('移動先の節点が、章の中にない'));
+    this.#emitJump(view, arrived.index, destination.range);
+    return ok(undefined);
   }
 
   goToStart(): Promise<void> {
-    return Promise.reject(unimplemented('goToStart', 'M3-06b'));
+    return this.#serialize(async () => {
+      const view = this.#view;
+      // 本を閉じる途中に、キーの押下が届いても、例外にしない
+      if (view === null) return;
+      const arrived = await view.goToTextStart();
+      const chapter = arrived === undefined ? undefined : displayedChapter(view, arrived);
+      if (arrived === undefined || chapter === undefined) {
+        // 戻り値に、失敗を表す場所がない。通知で知らせる
+        this.#emit({
+          type: 'error',
+          error: { code: 'ENGINE', detail: '本文の先頭へ移れなかった' },
+        });
+        return;
+      }
+      // 移動先の節点が無くても、失敗にはしない。章の先頭を、移動先の始点にする
+      this.#emitJump(view, arrived.index, destinationOf(chapter.doc, arrived.anchor).range);
+    });
   }
 
   next(): Promise<void> {
-    return Promise.reject(unimplemented('next', 'M3-06b'));
+    return this.#turn((view) => view.next());
   }
 
   prev(): Promise<void> {
-    return Promise.reject(unimplemented('prev', 'M3-06b'));
+    return this.#turn((view) => view.prev());
   }
 
   nextSection(): Promise<void> {
-    return Promise.reject(unimplemented('nextSection', 'M3-06b'));
+    return this.#turn((view) => view.renderer?.nextSection() ?? Promise.resolve());
   }
 
   prevSection(): Promise<void> {
-    return Promise.reject(unimplemented('prevSection', 'M3-06b'));
+    return this.#turn((view) => view.renderer?.prevSection() ?? Promise.resolve());
+  }
+
+  /**
+   * 頁めくり・章の移動。動いているあいだの通知は、利用者の操作（`user`）として届ける（`causeOfReason`）。
+   * 本が開いていないとき（閉じる途中を含む）は、何もしない。
+   * 本の端での `next`・`prev` の防御は、ここに入れない（#107。別のプルリクエスト）。
+   */
+  #turn(step: (view: FoliateViewElement) => Promise<void>): Promise<void> {
+    return this.#serialize(async () => {
+      const view = this.#view;
+      if (view === null) return;
+      this.#context = 'turning';
+      try {
+        await step(view);
+      } finally {
+        this.#context = 'idle';
+      }
+    });
   }
 
   applySettings(): Promise<void> {
@@ -233,13 +421,40 @@ export class FoliateEngine implements ReaderEngine {
   /**
    * 位置の通知。paginator の `relocate`（`reason` を持つ）を聞き、位置は、そのとき `view.lastLocation` から読む。
    * 閉じた `view` から届いたものと、仮の通知（割合が有限でない。SP-00）は、捨てる。
+   * 保存する位置は、いま見えている範囲の始点（詳細設計§5.4「保存する位置」）。
    */
   #onRelocate(view: FoliateViewElement, detail: RendererRelocateDetail): void {
     if (view !== this.#view) return;
-    const location = view.lastLocation;
-    if (!location || !isRealFraction(location.fraction)) return;
-    // いま見えている範囲の、始点。利用者の操作のあとに保存する位置の規則（詳細設計§5.4「保存する位置」）
-    const cfi = parseCfi(CFI.collapse(location.cfi));
+    const location = realLocation(view);
+    if (location === null) return;
+    this.#publish(
+      location,
+      CFI.collapse(location.cfi),
+      causeOfReason(detail.reason, this.#context),
+      detail.index,
+    );
+  }
+
+  /**
+   * 移動が終わったあとの通知（`jump`）。移動先の始点（`destination`）を、保存する位置にする。進捗・章名・章の番号は、
+   * 移動が終わったあとの `view.lastLocation` から読む。仮の通知のときは、出さない。
+   * あえてやらなかったこと：`view.lastLocation.cfi`（見えている範囲）を、そのまま保存すること。移動の最中の `navigation` を
+   * `jump` にすること（`causeOfReason`）。
+   */
+  #emitJump(view: FoliateViewElement, index: number, destination: Range): void {
+    const location = realLocation(view);
+    if (location === null) return;
+    this.#publish(location, view.getCFI(index, destination), 'jump', index);
+  }
+
+  /** 位置の通知を出す。`cfi` が検査に通らないときは、通知の代わりに、`ENGINE` の `error` を出す。 */
+  #publish(
+    location: RealLocation,
+    cfiText: string,
+    cause: RelocationCause,
+    fallbackIndex: number,
+  ): void {
+    const cfi = parseCfi(cfiText);
     if (!cfi.ok) {
       this.#emit({ type: 'error', error: { code: 'ENGINE', detail: cfi.error.detail } });
       return;
@@ -248,10 +463,10 @@ export class FoliateEngine implements ReaderEngine {
       type: 'relocate',
       relocation: {
         cfi: cfi.value,
-        cause: causeOfReason(detail.reason, this.#openingView === view),
+        cause,
         progress: location.fraction,
         chapterTitle: location.tocItem?.label ?? null,
-        sectionIndex: location.section?.current ?? detail.index,
+        sectionIndex: location.section?.current ?? fallbackIndex,
       },
     });
   }
@@ -280,7 +495,7 @@ export class FoliateEngine implements ReaderEngine {
    */
   #discard(view: FoliateViewElement): void {
     try {
-      if ((view.renderer?.getContents().length ?? 0) > 0) view.close();
+      if (displayedContents(view).length > 0) view.close();
       view.book?.destroy?.();
     } finally {
       view.remove();

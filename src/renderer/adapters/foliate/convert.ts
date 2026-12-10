@@ -25,21 +25,35 @@ export function convertToc(items: readonly FoliateTocItem[] | null | undefined):
 }
 
 /**
- * paginator の `relocate` の `reason` を、`RelocationCause` に直す（詳細設計§5.4「通知の種類と、保存の対象」の表）。
+ * いま動いている操作。位置の通知の `cause` を決める手がかり（`causeOfReason`）。
  *
- * - 理由が無い（スクロール表示の `next`・`prev`）・`page`・`scroll`・`snap`：利用者の操作（`user`）。
- * - `navigation`・`anchor`：本を開いている最中は、位置の復元の一部（`restore`）。開いたあとの `anchor` は、組み直し（`layout`）。
- *   開いたあとの `navigation` は、移動を作る（M3-06b）までは `layout`（保存しない側）にする。
+ * - `opening`：本を開いている最中（位置の復元も含む）。
+ * - `turning`：頁めくり・章の移動（`next`・`prev`・`nextSection`・`prevSection`）の最中。
+ * - `idle`：どちらでもない。移動（`goToCfi`・`goToHref`・`goToStart`）の最中も、ここに入る。移動の通知（`jump`）は、
+ *   移動が終わったあとに別に出す（詳細設計§5.4「移動の通知」）ので、移動の最中の通知は、保存しない側に倒す。
+ */
+export type RelocateContext = 'opening' | 'turning' | 'idle';
+
+/**
+ * paginator の `relocate` の `reason` と、いま動いている操作から、`RelocationCause` を決める
+ * （詳細設計§5.4「通知の種類と、保存の対象」の表）。
+ *
+ * - 理由が無い（スクロール表示の `next`・`prev`）・`page`・`scroll`・`snap`：どの操作の最中でも、利用者の操作（`user`）。
+ * - `navigation`：本を開いている最中は、位置の復元の一部（`restore`）。頁めくり・章の移動の最中は、章をまたぐ頁めくりが
+ *   `navigation` で届くので、利用者の操作（`user`）。それ以外（移動の最中を含む）は、組み直し（`layout`）。
+ * - `anchor`：本を開いている最中は `restore`、それ以外は `layout`（組み直しのあとの位置合わせ）。
  * - `selection`：`layout`。
  * - 表にない理由（foliate-js の更新で増えたもの）：`layout`。保存しない側に倒す。保存してしまうと、組み直しの通知が、
  *   元の位置を上書きする（SP-02）。保存しなかったときの損は、次の通知までの遅れだけで、読む位置は失われない。
  *
  * あえてやらなかったこと：復元かどうかを、時間で区切ること（`view.init` が終わったら復元済みと見なすこと）。そのあとに届く
- * `anchor` が、元の位置を上書きする。`reason` と、呼び出し側が持つ「本を開いている最中か」だけで決める。
+ * `anchor` が、元の位置を上書きする。`reason` と、呼び出し側が持つ「いま動いている操作」だけで決める。
+ * 移動の最中の `navigation` を `jump` にすること。最中の通知の位置は、移動先が決まる前のもの（章の先頭の仮の位置など）で、
+ * 移動先の始点ではない。
  */
 export function causeOfReason(
   reason: string | null | undefined,
-  opening: boolean,
+  context: RelocateContext,
 ): RelocationCause {
   switch (reason) {
     case undefined:
@@ -49,8 +63,10 @@ export function causeOfReason(
     case 'snap':
       return 'user';
     case 'navigation':
+      if (context === 'opening') return 'restore';
+      return context === 'turning' ? 'user' : 'layout';
     case 'anchor':
-      return opening ? 'restore' : 'layout';
+      return context === 'opening' ? 'restore' : 'layout';
     case 'selection':
     default:
       return 'layout';

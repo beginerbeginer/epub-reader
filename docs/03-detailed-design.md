@@ -475,13 +475,26 @@ type EngineEvent =
   | { type: 'external-link'; url: string }
   | { type: 'error'; error: AppError };
 
+/** 前回の位置を渡すときの指定（`open` の2つ目の引数）。省略すると、本文の先頭から開く */
+interface OpenOptions {
+  lastLocation?: Cfi;                   // 保存した位置。検査と復元は、アダプタが受け持つ（§5.4「位置の復元」）
+}
+
+/** `'start'`：位置を渡さず、本文の先頭で開いた。`'restored'`：渡した位置で開いた。`'failed'`：位置が使えず、本文の先頭で開いた */
+type PositionRestore = 'start' | 'restored' | 'failed';
+
+interface EngineOpened {
+  toc: TocItem[];
+  positionRestore: PositionRestore;     // ReaderService（§11.2）が、そのまま OpenedBook に渡す
+}
+
 interface ReaderEngine {
   /** 本文を表示する要素を返す。UI層がこれを配置する */
   element(): HTMLElement;
-  open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>>;
+  open(bookUrl: string, options?: OpenOptions): Promise<Result<EngineOpened, AppError>>;
   close(): Promise<void>;
 
-  goToCfi(cfi: Cfi): Promise<Result<void, AppError>>;      // 解決できなければ NOT_FOUND
+  goToCfi(cfi: Cfi): Promise<Result<void, AppError>>;      // 解決できなければ NOT_FOUND（§5.4「移動」）
   goToHref(href: string): Promise<Result<void, AppError>>;
   goToStart(): Promise<void>;
   next(): Promise<void>;
@@ -516,11 +529,17 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 **アダプタの作り：入れ物・開く・閉じる・通知（M3-06a。`src/renderer/adapters/foliate/foliate-engine.ts`）**
 
 - **`element()` は、入れ物を返す。** 入れ物は、アダプタが作る `<div>` で、アダプタが生きているあいだ、同じもの。UI層は、これを1回だけ置けばよい。本を開くたびに、入れ物の中へ新しい `<foliate-view>` を作り、閉じるときに外す（SP-00「本の開閉」。同じ要素に別の本を開くと、前の本の表示が残るため）。
-- **`open(bookUrl)`：** 前の本が開いたままなら、先に閉じる。`<foliate-view>` を入れ物に置いてから、`view.open(bookUrl)`、`view.init({ showTextStart: true })` の順に呼ぶ（`showTextStart` は、目次の標識〔`bodymatter`〕の本文の先頭を開く。無ければ最初の章の先頭）。取得の失敗（`ResponseError`）、空（`NotFoundError`）、EPUB でないもの（`UnsupportedTypeError`）、章の読み込みの失敗は、どれも `ENGINE` の `Result` で返し、`detail` に、例外のクラス名とメッセージを入れる（画面には出さない）。作りかけの `<foliate-view>` は片付ける。本があるかどうかは、呼ぶ側（`ReaderService`）が、`open` の前に調べる。目次は、`{ label, href, subitems }` を `TocItem` に直す（`subitems` が無い項目は `children: []`）。
+- **`open(bookUrl, options?)`：** 前の本が開いたままなら、先に閉じる。`<foliate-view>` を入れ物に置いてから、`view.open(bookUrl)` を呼び、そのあと、位置を渡されなければ、`view.init({ showTextStart: true })` を呼ぶ（`showTextStart` は、目次の標識〔`bodymatter`〕の本文の先頭を開く。無ければ最初の章の先頭。`positionRestore` は `'start'`）。位置（`options.lastLocation`）を渡されたら、下の「位置の復元」の手順で開く。取得の失敗（`ResponseError`）、空（`NotFoundError`）、EPUB でないもの（`UnsupportedTypeError`）、章の読み込みの失敗は、どれも `ENGINE` の `Result` で返し、`detail` に、例外のクラス名とメッセージを入れる（画面には出さない）。章の読み込みの失敗は、foliate-js が例外にせず（`view.goTo` は、失敗を握って、何も返さない）、何も表示されないまま成功で終わることがあるので、`view.init` のあとに、表示している章があること（`view.renderer.getContents()` が空でないこと）を確かめ、無ければ、`ENGINE`（`detail`：「本文が表示されなかった」）にする。作りかけの `<foliate-view>` は片付ける。本があるかどうかは、呼ぶ側（`ReaderService`）が、`open` の前に調べる。目次は、`{ label, href, subitems }` を `TocItem` に直す（`subitems` が無い項目は `children: []`）。
 - **`close()`：** 何かを表示しているとき（`view.renderer.getContents()` が空でないとき）だけ、`view.close()` を呼ぶ。表示していない `view.close()` は TypeError になる（SP-00）。続けて `book.destroy()` を呼び、`<foliate-view>` を入れ物から外す。何も開いていないとき、二度目は、何もしない。
-- **`open` と `close` は、呼んだ順に、1つずつ処理する。** 同時に呼ばれても（`open` を待たずに続けて呼ぶ、`open` の途中で `close` を呼ぶ）、表示が重ならず、片付けが取りこぼされない。あとの呼び出しは、前の呼び出しが終わってから動く（`close` は、動いている `open` が終わってから閉じる）。あえてやらなかったこと：あとの呼び出しが、前の `open` を取り消すこと。foliate-js の読み込みは、途中で止められない。重ねて呼ばない責任は、呼ぶ側（読書の窓口。M3-07）にもあるが、アダプタは、重ねて呼ばれても壊れないようにする。
+- **`open`・`close` と、移動（`goToCfi`・`goToHref`・`goToStart`・`next`・`prev`・`nextSection`・`prevSection`）は、呼んだ順に、1つずつ処理する。** 同時に呼ばれても（`open` を待たずに続けて呼ぶ、`open` の途中で `close` を呼ぶ、頁をめくる `next` を待たずに `goToHref` を呼ぶ）、表示が重ならず、片付けが取りこぼされない。あとの呼び出しは、前の呼び出しが終わってから動く（`close` は、動いている `open` が終わってから閉じる）。移動も同じ列に並べるのは、foliate-js の paginator が、頁めくりの最中（動きの終わりと、そのあとの約 100 ms。`#locked`）に呼ばれた `goTo` を、何も言わずに捨てるため。捨てられると、`Result` は成功なのに、表示が動かない。2つの移動が重なったときも、最後に表示されるのが、読み込みの終わる順で決まり、呼んだ順と合わなくなる。あえてやらなかったこと：あとの呼び出しが、前の `open` を取り消すこと。foliate-js の読み込みは、途中で止められない。頁めくりを、動いている間は捨てること（キーを押し続けて、離したあとも動き続けるのを防ぐため）。アダプタは、呼ばれたものを、順に、すべて行う。押し続けの間引きは、キーを受ける側（UI。M3-12）が、前の操作が終わるまで次を呼ばないことで行う。重ねて呼ばない責任は、呼ぶ側（読書の窓口。M3-07）にもあるが、アダプタは、重ねて呼ばれても壊れないようにする。
 - **片付けの途中で例外が出ても、`<foliate-view>` は、必ず入れ物から取り除く。** 例外は、握りつぶさず、`close` の呼び出し側に渡す（列は止まらず、あとの `open`・`close` は動く）。残った表示は、次に開く本の表示と重なるため。
-- **通知を聞くとき：** `open` の中で、`view.init` を呼ぶ前に、聞き始める。位置は、`view.renderer` の `relocate`（`reason` を持つ）を聞き、そのとき `view.lastLocation` から読む。`lastLocation` の `fraction` が有限でない仮の通知は、捨てる（SP-00）。`open` の最中に届く `navigation`・`anchor` は、`restore` にする（本を開くことも、位置の復元の一部。保存しない）。`open` のあとに届く `navigation`・`anchor` は、`layout` にする（移動の通知〔`jump`〕は、移動の操作を作るとき〔M3-06b〕に足す）。上の表にない `reason`（foliate-js の更新で増えたもの）は、`layout`（保存しない側）にする。閉じた `view` から届いた通知は、捨てる。
+- **通知を聞くとき：** `open` の中で、`view.init` を呼ぶ前に、聞き始める。位置は、`view.renderer` の `relocate`（`reason` を持つ）を聞き、そのとき `view.lastLocation` から読む。`lastLocation` の `fraction` が有限でない仮の通知は、捨てる（SP-00）。`navigation`・`anchor` の `cause` は、いま動いている操作で決める。`open` の最中は、どちらも `restore`（本を開くことも、位置の復元の一部。保存しない）。移動（`goToCfi`・`goToHref`・`goToStart`）の最中は、`navigation`・`anchor` とも `layout`（保存しない。進捗の表示は、これで更新される）。移動の `jump` は、移動が終わったあとに、別に1回出す（下の「移動の通知」）。頁めくり・章の移動（`next`・`prev`・`nextSection`・`prevSection`）の最中は、`navigation` は `user`（章をまたぐ頁めくりは、`navigation` で届く。利用者の操作として、見えている範囲の始点を保存する）、`anchor` は `layout`。どの操作も動いていないときは、どちらも `layout`（組み直し。保存しない）。上の表にない `reason`（foliate-js の更新で増えたもの）は、`layout`（保存しない側）にする。閉じた `view` から届いた通知は、捨てる。
+- **移動：本が開いていないとき。** `goToCfi`・`goToHref` は、`NOT_FOUND`（`detail`：「本が開かれていない」。`NOT_FOUND` の意味に、対象の本がない、を含む）。`goToStart`・`next`・`prev`・`nextSection`・`prevSection` は、何もしない（本を閉じる途中に、キーの押下が届いても、例外にしない）。
+- **`goToCfi(cfi)`・`goToHref(href)`：** 表示を動かす前に、`view.resolveNavigation(target)` で、移動先を解く。何も返らない（解釈できない・本にない）、または章の番号が負（EPUB は、spine にない章や資源を `-1` にする）ときは、表示を動かさずに、`NOT_FOUND`。解けたら、`view.goTo(target)` を呼ぶ。`view.goTo` は、失敗を握って、何も返さないので、何も返らなかったとき（移動先の道筋が壊れている）も、`NOT_FOUND`。返ってきても、移動先の章が表示されていないとき（章の読み込みに失敗した。`view.renderer.getContents()` に、その章の番号がない）も、`NOT_FOUND`。移動したあと、表示した文書の中に、移動先の節点が無いとき（`href` の `#id` が、文書に無い）も、`NOT_FOUND`（章の先頭が表示される）。失敗した移動は、`jump` の通知を出さない。あえてやらなかったこと：失敗したときに、元の位置へ戻すこと。壊れた位置への移動は、保存した位置が壊れているときだけ起きる。章の先頭が表示されても、保存済みの位置は、通知が出ない（出ても `layout`）ので、書き換わらない。章の読み込みに失敗した移動では、foliate-js の paginator が、章の番号を失い（`undefined`）、表示は移動前の章のままになる。`foliate-view` 自身の聞き手が、捕まえていない例外を出す（`getCFI` の `TypeError`。アダプタでは防げない）。位置の通知は、出なくなる（移動前の章の中の頁めくりは、できる）。目次などで、別の章へ移ると、元に戻る。章の文書だけが壊れた本は、取り込みの検査（§9。ZIP・container.xml・OPF・spine の構造）では見つからない。この場合の手当ては、ここでは `NOT_FOUND` を返すところまでにして、元の章へ戻す処理は作らない（作ると、移動の失敗ごとに、元の位置を覚えて戻す仕組みが要る）。
+- **`goToStart()`：** `view.goToTextStart()`（目次の標識〔`bodymatter`〕の本文の先頭。無ければ最初の章の先頭）。通知は `jump`。移動先の節点が無くても、失敗にはしない（章の先頭を、移動先の始点にする）。`view.goToTextStart()` が何も返さないとき（本文の先頭へ移れなかった）は、`ENGINE` の `error` の通知を出す（戻り値に、失敗を表す場所がないため）。このとき `jump` は出さない。
+- **`next()`・`prev()`・`nextSection()`・`prevSection()`：** `view.next()`・`view.prev()`・`view.renderer.nextSection()`・`view.renderer.prevSection()`。通知の `cause` は `user`。最後の章の先の `nextSection`、最初の章の手前の `prevSection` は、行き先がないので、何も起きない（foliate-js が、何もしない）。本の端での `next()`・`prev()` の防御は、#107 で行う（M3-06b のあと、別のプルリクエスト）。
+- **移動の通知（`jump`）：** 成功した移動のあとに、`relocate` を、**1回だけ**出す。`cause` は `jump`、`cfi` は、移動先の始点。進捗・章名・章の番号は、移動が終わったあとの `view.lastLocation` から読む（仮の値のとき〔`fraction` が有限でない〕は、出さない）。移動の最中に paginator が出す `navigation` は、`layout`（保存しない）で、そのまま届く。保存する位置は、移動が終わったあとの、この1回だけが運ぶ（`view.goTo` が返す、解いた移動先〔`index` と `anchor`〕が、そのときに要るため）。移動先の始点は、表示している文書の中で、移動先の始まりに、折りたたんだ範囲を作り、`view.getCFI(index, range)` で CFI にする。移動先は、解いた `anchor`（表示した文書を渡すと、範囲・要素・数・何も無い、のどれかを返す）で決める。範囲なら、その始まり。要素なら、その要素の始まり（`range.setStart(要素, 0)`）。数（`href` に `#` がない、章の先頭）、何も無い、または `anchor` 自体が無い（章の番号だけの移動）ときは、本文（`body`）の始まり。この CFI で復元すると、移動先が画面に出ることは、F-03・F-04 で確かめる。あえてやらなかったこと：`view.lastLocation.cfi`（見えている範囲）を、そのまま保存すること（上の「保存する位置」）。移動の最中の `navigation` を、`jump` にすること。最中の通知の位置は、移動先が決まる前のもの（章の先頭の仮の位置など）で、移動先の始点ではない。保存の対象に混ざると、移動先でなく、手前の位置が残る。
+- **位置の復元（`open` の `options.lastLocation`）：** 保存した位置を、検査せずに `view.init({ lastLocation })` へ渡さない（SP-02 ⑤）。①`view.resolveNavigation(lastLocation)` が、何も返さない、または `index` が負（章が見つからない）なら、`view.init` を呼ばずに、失敗とする（呼ぶと、何も表示されないまま、見ていない位置が履歴に入る）。②`view.init({ lastLocation })` が、例外を出したら、失敗とする。③どちらでもなければ、`'restored'`。失敗のときは、`view.goToTextStart()` で、本文の先頭を表示し、`'failed'`。どちらのときも、このあと、表示している章があることを確かめる（上の `open` の項）。復元の最中と、そのあとに届く `anchor` は、`restore`・`layout` なので、保存する位置は書き換わらない（上の通知の項）。あえてやらなかったこと：復元の失敗を、`ENGINE` のエラーにすること。本は開け、先頭から読める。位置が使えなかったことは、`positionRestore: 'failed'` で、呼ぶ側（ReaderService）が、利用者に知らせる（`POSITION_RESTORE_FAILED`。§11.3）。復元の終わりを、時間や `view.init` の完了で区切ること（下の「通知の種類と、保存の対象」）。
 - **注釈・検索：** `drawAnnotations`・`removeAnnotation`・`sectionTexts`・`textRangeToCfi`・`highlightSearchResult`・`clearSearchHighlight` と、`selection`・`annotation-click` の通知は、R2・R3（M4・M5）で作る。それまでは、呼ぶと例外を投げる（黙って空を返すと、作り忘れに気づけない）。
 
 組み方向（`SectionInfo.axis`）は、本文文書が表示されるたびに、`view` の `load` イベントの `doc` で決める。`doc.body`（本文ルート。用語集）の計算済み `writing-mode` が `vertical-` で始まれば `vertical`、そうでなければ `horizontal`。foliate-js の paginator が、`body` の計算済みの値を読むのと同じ見方で、`html` に指定しても、`body` に指定しても、同じ値になる（`-epub-writing-mode` も、foliate-js が接頭辞を外すので、効く）。`pageProgression` は、`view.book.dir`（spine の `page-progression-direction`。`null` は `default`）で、文書が変わっても変わらない。SP-01 で確かめた、アダプタの決まり：
@@ -543,7 +562,7 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 | `page` | 頁をめくる表示の `next`・`prev` | `user` | 見えている範囲の始点 |
 | なし（`null`）・`scroll` | スクロール表示の `next`・`prev`（なし。続けて `scroll`）と、利用者のスクロール（`scroll`。止まってから約250ms後） | `user` | 見えている範囲の始点 |
 | `snap` | タッチの頁めくりの位置合わせ（macOS のデスクトップでは使わない） | `user` | 見えている範囲の始点 |
-| `navigation` | 移動（`goTo`・位置の復元） | 移動は `jump`、復元は `restore` | `jump` は移動先の始点（アダプタが決める）。`restore` は保存しない |
+| `navigation` | 位置の復元。章をまたぐ頁めくり・章の移動（`next`・`nextSection` など）。移動（`goTo`）の最中にも届く | 復元は `restore`、頁めくり・章の移動は `user`、移動は `layout`（移動が終わったあとに、別に `jump` を出す） | `user` は見えている範囲の始点。`restore`・`layout` は保存しない。`jump` は移動先の始点（アダプタが決める。§5.4「移動の通知」） |
 | `anchor` | 組み直し：章の読み込み、文字の大きさ・画面の大きさ・表示方式の変更。復元の途中の章の先頭の仮の位置と、復元のあとの同じ位置の繰り返しも、これ | `layout`（復元の最中は `restore`） | 保存しない |
 | `selection` | 選択を見える位置へ動かす | `layout` | 保存しない |
 
@@ -1064,7 +1083,7 @@ interface OpenedBook {
   toc: TocItem[];
   userData: BookUserData;
   unresolvedHighlightIds: AnnotationId[];            // 位置不明
-  positionRestore: 'start' | 'restored' | 'failed';
+  positionRestore: PositionRestore;                  // ReaderEngine.open の戻り値（§5.4）を、そのまま渡す
 }
 
 interface PositionSaver {

@@ -8,7 +8,7 @@ import {
 } from '../../src/renderer/adapters/foliate/convert.ts';
 import type { FoliateTocItem } from '../../src/renderer/adapters/foliate/foliate-types.ts';
 
-// アダプタ（M3-06a）の純粋な部分：foliate-js の値を、ReaderEngine の型に直す（詳細設計§5.4）。
+// アダプタ（M3-06a・06b）の純粋な部分：foliate-js の値を、ReaderEngine の型に直す（詳細設計§5.4）。
 // DOM も foliate-js も使わない。foliate-js を動かす確認は、エンジン契約試験（tests/engine/）が受け持つ。
 
 describe('convertToc：目次の変換', () => {
@@ -103,49 +103,53 @@ describe('convertToc：目次の変換', () => {
   });
 });
 
-describe('causeOfReason：relocate の reason から、RelocationCause への変換', () => {
-  // 詳細設計§5.4「通知の種類と、保存の対象」の表。
+describe('causeOfReason：relocate の reason と、いま動いている操作から、RelocationCause への変換', () => {
+  // 詳細設計§5.4「通知の種類と、保存の対象」の表。移動（goTo*）は、'idle' と同じ扱い。
+  // 移動の `jump` は、移動が終わったあとに別に出すので、この関数は返さない。
+  const CONTEXTS = ['opening', 'turning', 'idle'] as const;
+
   it.each([
     ['page', 'user'],
     ['scroll', 'user'],
     ['snap', 'user'],
-  ] as const)('reason %s は、利用者の操作（user）', (reason, cause) => {
-    expect(causeOfReason(reason, false)).toBe(cause);
+  ] as const)('reason %s は、どの操作の最中でも、利用者の操作（user）', (reason, cause) => {
+    for (const context of CONTEXTS) expect(causeOfReason(reason, context)).toBe(cause);
   });
 
-  it('reason が無い（undefined・null。スクロール表示の next・prev）は、利用者の操作（user）', () => {
-    expect(causeOfReason(undefined, false)).toBe('user');
-    expect(causeOfReason(null, false)).toBe('user');
+  it('reason が無い（undefined・null。スクロール表示の next・prev）は、どの操作の最中でも、利用者の操作（user）', () => {
+    for (const context of CONTEXTS) {
+      expect(causeOfReason(undefined, context)).toBe('user');
+      expect(causeOfReason(null, context)).toBe('user');
+    }
   });
 
   it('本を開いている最中の navigation・anchor は、位置の復元（restore）の一部', () => {
-    expect(causeOfReason('navigation', true)).toBe('restore');
-    expect(causeOfReason('anchor', true)).toBe('restore');
+    expect(causeOfReason('navigation', 'opening')).toBe('restore');
+    expect(causeOfReason('anchor', 'opening')).toBe('restore');
   });
 
-  it('本を開いたあとの anchor（組み直し）は、layout', () => {
-    expect(causeOfReason('anchor', false)).toBe('layout');
+  it('頁めくり・章の移動の最中の navigation（章をまたぐ頁めくり）は、利用者の操作（user）', () => {
+    expect(causeOfReason('navigation', 'turning')).toBe('user');
   });
 
-  it('本を開いたあとの navigation は、移動を作る（M3-06b）までは、layout（保存しない側）', () => {
-    expect(causeOfReason('navigation', false)).toBe('layout');
+  it('頁めくり・章の移動の最中の anchor（組み直し）は、layout', () => {
+    expect(causeOfReason('anchor', 'turning')).toBe('layout');
   });
 
-  it('selection（選択を見える位置へ動かす）は、layout', () => {
-    expect(causeOfReason('selection', false)).toBe('layout');
-    expect(causeOfReason('selection', true)).toBe('layout');
+  it('どの操作も動いていないときの navigation・anchor は、layout（保存しない）。移動の最中の navigation も、ここに入る', () => {
+    expect(causeOfReason('navigation', 'idle')).toBe('layout');
+    expect(causeOfReason('anchor', 'idle')).toBe('layout');
   });
 
-  it('表にない reason（foliate-js の更新で増えたもの）は、layout（保存しない側）', () => {
-    expect(causeOfReason('something-new', false)).toBe('layout');
-    expect(causeOfReason('something-new', true)).toBe('layout');
-    expect(causeOfReason('', false)).toBe('layout');
+  it('selection（選択を見える位置へ動かす）は、どの操作の最中でも layout', () => {
+    for (const context of CONTEXTS) expect(causeOfReason('selection', context)).toBe('layout');
   });
 
-  it('利用者の操作の reason は、開いている最中でも、user のまま（時間で区切らず、reason で絞る）', () => {
-    expect(causeOfReason('page', true)).toBe('user');
-    expect(causeOfReason('scroll', true)).toBe('user');
-    expect(causeOfReason(undefined, true)).toBe('user');
+  it('表にない reason（foliate-js の更新で増えたもの）は、どの操作の最中でも layout（保存しない側）', () => {
+    for (const context of CONTEXTS) {
+      expect(causeOfReason('something-new', context)).toBe('layout');
+      expect(causeOfReason('', context)).toBe('layout');
+    }
   });
 });
 

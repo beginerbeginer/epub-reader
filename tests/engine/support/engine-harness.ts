@@ -1,13 +1,14 @@
-import type { Page, TestInfo } from '@playwright/test';
+import { expect, type Frame, type Page, type TestInfo } from '@playwright/test';
 import type { FoliateEngine } from '../../../src/renderer/adapters/foliate/foliate-engine.ts';
 import type {
   EngineEvent,
+  EngineOpened,
   Relocation,
   SectionInfo,
-  TocItem,
 } from '../../../src/renderer/application/ports/reader-engine.ts';
 import type { Result } from '../../../src/shared/result.ts';
 import type { AppError } from '../../../src/shared/types/errors.ts';
+import type { Cfi } from '../../../src/shared/types/ids.ts';
 import { repositoryRoot } from './sp02-common.ts';
 
 // アダプタ（FoliateEngine。M3-06）のエンジン契約試験の足場（テスト計画書§5.6）。
@@ -161,10 +162,18 @@ export function notEpubUrl(testInfo: TestInfo): string {
   return `/@fs${repositoryRoot(testInfo)}/package.json`;
 }
 
-export type OpenResult = Result<{ toc: TocItem[] }, AppError>;
+export type OpenResult = Result<EngineOpened, AppError>;
 
-export function openBook(page: Page, url: string): Promise<OpenResult> {
-  return page.evaluate((target) => window.engineHarness.engine.open(target), url);
+/** 前回の位置は、文字列で渡す（ページの中で、`Cfi` として使う。使えない文字列も、そのまま渡して確かめる）。 */
+export function openBook(page: Page, url: string, lastLocation?: string): Promise<OpenResult> {
+  return page.evaluate(
+    ({ target, location }) =>
+      window.engineHarness.engine.open(
+        target,
+        location === undefined ? undefined : { lastLocation: location as Cfi },
+      ),
+    { target: url, location: lastLocation },
+  );
 }
 
 /** `open` の結果と、`open` が終わった瞬間までに届いていた通知の数。 */
@@ -273,4 +282,63 @@ export function quiet(page: Page): Promise<void> {
       }),
     { needed: QUIET_FRAMES, limit: MAX_QUIET_FRAMES },
   );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 移動・頁めくり（M3-06b）
+// ---------------------------------------------------------------------------------------------
+
+export type MoveResult = Result<void, AppError>;
+
+export function goToHref(page: Page, href: string): Promise<MoveResult> {
+  return page.evaluate((target) => window.engineHarness.engine.goToHref(target), href);
+}
+
+/** 位置は、文字列で渡す（使えない文字列も、そのまま渡して確かめる）。 */
+export function goToCfi(page: Page, cfi: string): Promise<MoveResult> {
+  return page.evaluate((target) => window.engineHarness.engine.goToCfi(target as Cfi), cfi);
+}
+
+export function goToStart(page: Page): Promise<void> {
+  return page.evaluate(() => window.engineHarness.engine.goToStart());
+}
+
+export type TurnName = 'next' | 'prev' | 'nextSection' | 'prevSection';
+
+/** 頁めくり・章の移動。 */
+export function turn(page: Page, name: TurnName): Promise<void> {
+  return page.evaluate((operation) => window.engineHarness.engine[operation](), name);
+}
+
+/** これまでに届いた通知の数。「ここから先に届いたもの」を切り出す目印にする。 */
+export function eventCount(page: Page): Promise<number> {
+  return page.evaluate(() => window.engineHarness.events.length);
+}
+
+/** `count` 件目より後に届いた、位置の通知。 */
+export async function relocationsSince(page: Page, count: number): Promise<Relocation[]> {
+  const events = await recordedEvents(page);
+  return events
+    .slice(count)
+    .flatMap((event) => (event.type === 'relocate' ? [event.relocation] : []));
+}
+
+/** 本文を表示している iframe（`blob:` の URL）。章が変わると作り直されるので、そのつど取り直す。 */
+export async function bodyFrame(page: Page): Promise<Frame> {
+  await expect.poll(() => bodyFrameCount(page), { message: '本文のフレームが1つだけある' }).toBe(1);
+  const [frame] = page.frames().filter((candidate) => candidate.url().startsWith('blob:'));
+  if (!frame) throw new Error('本文のフレームが見つからない');
+  return frame;
+}
+
+/** 段落のIDが、画面の中にある（CLAUDE.md「本文の位置は、段落IDが画面内にあるかで判定する」）。 */
+export async function expectInViewport(page: Page, id: string, message?: string): Promise<void> {
+  const frame = await bodyFrame(page);
+  await expect(frame.locator(`#${id}`), message).toBeInViewport();
+}
+
+/** 段落のIDが、画面の中にない。 */
+export async function expectNotInViewport(page: Page, id: string, message?: string): Promise<void> {
+  const frame = await bodyFrame(page);
+  await expect(frame.locator(`#${id}`), message).not.toBeInViewport();
 }
