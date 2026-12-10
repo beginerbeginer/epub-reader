@@ -71,9 +71,9 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 | F-01 | 草枕 | IDPFサンプル（CC BY-SA 3.0）を `tests/fixtures/samples/` に置く。ハッシュを記録 | 縦書き、ルビ、右開き | AC-08〜10, 17, 19 |
 | F-02 | Moby Dick | IDPFサンプル | 横書き、長い本 | AC-04, 05, 16, 18 |
 | F-03 | 横書き合成本 | 合成 | 3章、段落ID、同語の反復、節つき目次、脚注、外部リンク、画像 | AC-04〜07, 11〜16, 18, 30 |
-| F-04 | 縦書き合成本 | 合成 | ルビ、縦中横、段落ID、同語の反復、節つき目次 | AC-09, 10, 13, 16, 17, 19 |
-| F-05 | 縦横混在本 | 合成 | 横書きの扉→縦書きの本文→横書きの後書き | AC-28 |
-| F-06 | 右開き横書き本 | 合成 | `page-progression-direction="rtl"` で横書き | AC-28 |
+| F-04 | 縦書き合成本 | 合成（§3.8） | ルビ、縦中横、段落ID、同語の反復、節つき目次 | AC-09, 10, 13, 16, 17, 19 |
+| F-05 | 縦横混在本 | 合成（§3.9） | 横書きの扉→縦書きの本文→横書きの後書き | AC-28 |
+| F-06 | 右開き横書き本 | 合成（§3.9） | `page-progression-direction="rtl"` で横書き | AC-28 |
 | F-07 | 書誌欠落本 | 合成 | 著者なし、表紙なし、タイトルなし | AC-01, 31 |
 | F-08 | 表記ゆれ本 | 合成 | 「ｶﾞ」「が」「Ａｂ」「AB」、ルビの読みだけにある語 | AC-18, 30 |
 | F-09 | フォント難読化本 | 合成（IDPF方式で難読化したフォント） | 字形が箱だけの自前のフォント1つ（送り幅が、ふつうの書体と大きく違う）を難読化して入れる。描画された文字列の幅で、戻したかを判定する（§3.5） | AC-03 |
@@ -90,7 +90,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - ZIPの先頭に、圧縮しない `mimetype`（内容 `application/epub+zip`、余分なフィールドなし）を置く。
 - 正常本として作るもの（F-03〜F-10、F-12〜F-14）は、生成後に EPUBCheck で検査し、エラー0件であることを確かめる。拒否用の本（F-11）は、意図した不正だけを含むことを、生成スクリプトの単体試験で確かめる。
 - 段落には `id="p-<章>-<段落>"` を付ける。章と段落は、どちらも1から数え、0で埋めない。段落の番号は章の中の通し番号で、見出し・図・脚注をはさんでも数え直さない。
-- 期待値（段落ID、段落の原文、同語の出現順、期待する原文範囲、目次）は、EPUBと同じフォルダに `<ID>.expected.json` として書き出す（F-03 なら `F-03.expected.json`）。試験はこのJSONを正解として使う。位置（`start`・`end`）は、その段落の本文テキスト（`textContent`）の中の、UTF-16 の符号単位での位置で、`end` は含まない。詳細設計§10の検索結果の位置と同じ単位である。JSONの中身は§3.4。
+- 期待値（段落ID、段落の原文、同語の出現順、期待する原文範囲、目次）は、EPUBと同じフォルダに `<ID>.expected.json` として書き出す（F-03 なら `F-03.expected.json`）。試験はこのJSONを正解として使う。位置（`start`・`end`）は、その段落の本文テキスト（`textContent`）の中の、UTF-16 の符号単位での位置で、`end` は含まない。詳細設計§10の検索結果の位置と同じ単位である。ルビのある本（F-04）では、本文テキストは、読み（`rt`・`rp`）を除いたもの（検索の対象。基本設計§7、Q12）で、DOM の `textContent` とは、読みの分だけ違う。JSONの中身は§3.4。
 - 生成は決定的にする（同じ入力から同じバイト列）。時刻・乱数・実行する場所の設定（タイムゾーンなど）に左右されない。
 - 生成の入り口は `tests/fixtures/build/main.ts`（`node tests/fixtures/build/main.ts [--out <フォルダ>]`）。出力先の既定は `tests/fixtures/generated/`。本ごとに `<ID>.epub` と `<ID>.expected.json` を書き、書いた本の一覧を `manifest.json`（`{ "fixtures": [{ "id", "epub", "expected" }], "controls": [{ "id", "epub", "defect", "expectedErrorId" }] }`。ファイル名は出力先からの相対。`controls` は、次の「壊した本」）に書く。ほかの試験や検査は、フォルダの中身をあさらずに、この一覧を読む。出力先のフォルダにあるほかのファイルは、消さない。
 - Playwright の試験（`pnpm test:ui`・`test:vrt`・`test:engine`・`test:e2e`）の前にも作る：`playwright.config.ts` の `globalSetup`（`tests/fixtures/build/global-setup.ts`）が、試験を始める前に1回、生成の入り口と同じ関数（`writeFixtures`）を、出力先の既定（`tests/fixtures/generated/`）で呼ぶ。macOS のCIのジョブは `pnpm fixtures` を動かさず（EPUBCheck に Java が要るため、Linux のジョブだけが動かす。環境構築手順書§5）、生成物は Git に入れないので、試験の側で用意する。EPUBCheck による検査は `pnpm fixtures` だけが受け持ち、`globalSetup` は検査しない。エンジン契約試験は、できた本を、Vite 開発サーバーの `/@fs/<リポジトリの絶対パス>/tests/fixtures/generated/<ID>.epub` から取る（`tests/engine/` の試験は `tsconfig.web.json` の下にあり、Node.js の部品を import できないため）。
@@ -99,7 +99,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - PNG（本文の図、表紙）は `tests/fixtures/build/png.ts` が書く。圧縮しない zlib ブロックだけで書き、余分なチャンク（時刻など）を付けない。理由はZIPと同じ。
 - 試験用のフォント（TrueType）と、IDPF 方式の難読化は、`tests/fixtures/build/font.ts` が書く。字形は四角い箱だけで、送り幅を字形ごとに決められる（描画された文字列の幅から、そのフォントで描かれたかを判定するため）。実在のフォントは入れない（ライセンスと、生成の決定性のため）。日時などは固定する。書けるのは、字形の送り幅が 1〜32,767 単位（外枠と平均の幅が16ビットの符号つき整数）、字形が 1,000 個まで（短い形式の `loca` の範囲）で、範囲の外は例外にする。独立した読み手（`font-readers.ts`）は、書き手と部品を共有せず、表の長さ・並び・チェックサム・文字と字形の対応を、別の手順で読んで確かめる。読み手そのものは、日時などの欄に目印の値を書き込んだフォントと、壊した（読めない形の）フォントで確かめる（`font-readers.test.ts`）。書いたフォントのバイト列は、書き手と別の道具（fontTools）で読んで確かめた値の指紋（SHA-256）を置いて、取り違えを固定する。使うのは F-09（§3.5）。
 - EPUBは `tests/fixtures/build/epub.ts` が組み立てる。`dcterms:modified` は固定値 `2026-01-01T00:00:00Z`、識別子は本の名前から作る UUID v5（`urn:uuid:…`）にする。パッケージ文書は `EPUB/package.opf`、資源は `EPUB/` の下に置く。資源の `href` が絶対URL（`https://…` など）のものは、外部の資源として、マニフェストにだけ書き、ZIPには入れない（F-10 の外部のフォント・音声）。
-- 本文（XHTML）と目次（`nav.xhtml`）は、`tests/fixtures/build/xhtml.ts` が文字列で組み立てる。文書の `<head>` に足す要素（`<base>` は、URLを持つ要素より前に置く）と、`<body>` の属性（`onload` など）も足せる。本ごとの中身は、IDからハイフンを除いて小文字にした名前のファイル（F-03 は `f03.ts`）が決める。XMLを読み書きするライブラリは入れない（パッケージ文書と同じ理由。EPUBCheck が仕様への適合を確かめる）。試験は、生成したXHTMLを、別に書いた読み手（`tests/fixtures/build/xhtml-readers.ts`）で読み、期待値のJSONと突き合わせる。
+- 本文（XHTML）と目次（`nav.xhtml`）は、`tests/fixtures/build/xhtml.ts` が文字列で組み立てる。文書の `<head>` に足す要素（`<base>` は、URLを持つ要素より前に置く）と、`<body>` の属性（`onload` など）も足せる。本ごとの中身は、IDからハイフンを除いて小文字にした名前のファイル（F-03 は `f03.ts`）が決める。段落の中身（`Inline`）は、文字列・リンクのほか、ルビ（`<ruby>親文字<rp>(</rp><rt>読み</rt><rp>)</rp></ruby>`。本文テキストには親文字だけが入る）と、クラスつきの `<span>` を書ける。章・段落の組み立てと期待値の型のうち、本の間で共通の部品は `tests/fixtures/build/book-parts.ts` に置く。XMLを読み書きするライブラリは入れない（パッケージ文書と同じ理由。EPUBCheck が仕様への適合を確かめる）。試験は、生成したXHTMLを、別に書いた読み手（`tests/fixtures/build/xhtml-readers.ts`）で読み、期待値のJSONと突き合わせる。
 - 壊した本（対照）は、`tests/fixtures/build/controls.ts` が作る。EPUBCheck の検査が、常に合格する設定になっていないことを確かめるためのもので、正常本（F-03）から、1か所だけを壊す。`<ID>.epub` だけを書き（期待値のJSONは書かない）、一覧の `controls` に、何を壊したか（`defect`）と、EPUBCheck が報告するはずのエラーのID（`expectedErrorId`）を載せる。いまは `control-no-mimetype`（F-03 から `mimetype` の項目だけを抜いた本。`PKG-006`）。本の名前（`id`）は、正常本の名前と同じ決まりで、正常本の名前とも重ならない。
 - EPUBCheck の実行は `scripts/epubcheck.ts`（`node scripts/epubcheck.ts [--dir <本のフォルダ>] [--tools <道具のフォルダ>]`。既定は、`tests/fixtures/generated/` と `tools/`。`pnpm fixtures` は、生成のあとに、これを動かす）。版（5.4.0）と、配布物（`epubcheck-<版>.zip`）のSHA-256を、スクリプトの定数に固定する（環境構築手順書§6.1）。GitHub Releases から取得 → SHA-256の照合 → `tools/epubcheck-<版>/` へ展開（Gitに入れない。展開済みなら取得しない）→ `java -jar epubcheck.jar <EPUB> --json <レポート>` を実行 → JSONレポートを読む。一覧（`manifest.json`）の `fixtures` は、すべて合格すること、`controls` は、すべて、想定したエラーのID（`expectedErrorId`）を含むエラーを報告することを確かめる。合格は、EPUBCheck の終了コードが0で、レポートの fatal・error が0件のこと。警告は表示だけで、合否に使わない。次のときは、合格と見なさず、失敗にする：SHA-256が合わない、展開した構成が想定と違う、`java`・`unzip` が使えない、レポートがない、レポートの形が想定と違う。壊した本が、エラーを報告しなかった（または、想定と違うエラーだけを報告した）ときも、失敗にする。
 
@@ -353,6 +353,82 @@ M1-05（SP-05 ①〜③）で作る。悪意のある本が持ちうる仕掛け
 **観測できないので、入れなかったもの。** `<link rel="dns-prefetch">` は入れない（名前を引くだけで、受け口への通信にならず、受け口では観測できない）。`<link rel="preconnect">` は、受け口への接続として観測できる見込みで入れたが、M1-05d の対照（守りのない、ヘッドレスの Chromium）で確かめると、受け口には、要求も接続も現れなかった。F-10 には、`preconnect` を残す（守りのない側で観測できなくても、守りのある側で、要求・接続が0件であることの確認に、害はない）。ただし、`preconnect` 単独の遮断は、この環境の受け口では確かめられない。試験は、対照の宛先の一覧から `preconnect` を外し、守りのある側は、すべての宛先と同じく、「要求が0件」に加えて「接続も0件」で確かめる。
 
 JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`xhtml-readers.ts`）で、XHTML・CSS・パッケージ文書と1つずつ突き合わせて確かめる。同梱のスクリプトと、属性・`javascript:` の式は、偽の window・document で実際に動かして、期待値の目印と宛先の呼び出しが、そのとおりに起きることを確かめる。実際のブラウザで、守りが働くこと（SEC-01〜04）は、実Electronの試験（M1-05d）が確かめる（上の3つの環境）。
+
+### 3.8 F-04（縦書き合成本）の中身と、期待値のJSON
+
+M1-01 で作る。F-03（§3.4）と同じ決まりに従う。F-03 との違いだけを書く。
+
+| 項目 | 内容 |
+|---|---|
+| 書誌 | タイトル `縦書き合成本 F-04`、著者 `試験用の著者`、言語 `ja`。識別子は、本の名前 `F-04` から決まる UUID v5。`<spine page-progression-direction="rtl">`（縦書きの本の、ふつうの指定）。表紙・図・脚注・外部リンクはない |
+| 章・節つき目次 | F-03 と同じ（3章、段落数は24・30・24、第2章に3つの節。見出し・題・目次の形も同じ）。段落の冒頭の `第<章>章・第<段落>段落。` も同じ |
+| 書式 | 縦書き。`css/book.css` の `html { writing-mode: vertical-rl; }`（**`html` に**指定する）。ほかに `.tcy { text-combine-upright: all; }` と `.plain { text-combine-upright: none; }`。色を指定しない。F-05 は `body` に指定するので、2冊で、「本文ルート」（用語集）のとり方の違いを確かめる |
+| ルビ | 5か所。`<ruby id="ruby-<番号>">親文字<rp>(</rp><rt>読み</rt><rp>)</rp></ruby>`。第1章の第1段落（港／みなと）、第2段落（灯台／とうだい。同語の1件目）、第4段落（朝焼け／あさやけ。親文字3字・読み4字）、第2章の第8段落（岬／みさき。同語の前にある）、第3章の第2段落（窓／まど）。読みは、ひらがなだけで、同語を含まない。`rp` は ASCII の括弧 |
+| 縦中横 | `<span class="tcy" id="tcy-<番号>">` で、2桁の数字を組む。3か所：第1章の第3段落（`10` と `12`）、第2章の第3段落（`20`）。比べる対照として、組まない2桁の数字 `<span class="plain" id="plain-1">25</span>` を、第1章の第3段落に1か所。同じ数字が、組むと横に並び、組まないと縦に積まれることを、1冊の中で比べるため |
+| 同語の反復 | F-03 と同じ位置（5件）。第1章の第2段落の1件目は、ルビの親文字。第2章の第8段落の同語の前に、ルビ（岬）がある。読みの分だけ、`textContent` の位置とずれることを、確かめるため |
+| 本文 | ルビ・縦中横の段落（第1章の第1・3・4段落、第2章の第3段落、第3章の第2段落）は、決まった文のあとに、F-03 と同じ決まりで選んだ文を並べる。同語の段落は、F-03 と同じ文 |
+| 文字 | F-03 と同じ（基本多言語面だけ、NFKC で変わらない、段落の本文に空白・改行・制御文字なし） |
+
+期待値のJSON（`F-04.expected.json`）は、F-03 と同じ形（`id`・`identifier`・`title`・`language`・`creators`・`chapters`・`toc`・`repeatedWord`。表紙・脚注・外部リンク・図は無い）に、次を足す。
+
+```json
+{
+  "writingMode": "vertical-rl",
+  "pageProgressionDirection": "rtl",
+  "chapters": [
+    {
+      "number": 1,
+      "href": "text/ch1.xhtml",
+      "title": "第1章 港の朝",
+      "headingId": "ch-1",
+      "writingMode": "vertical-rl",
+      "paragraphs": [{ "id": "p-1-1", "text": "…" }],
+      "sections": []
+    }
+  ],
+  "ruby": [
+    { "id": "ruby-1", "paragraphId": "p-1-1", "base": "港", "reading": "みなと", "start": 9, "end": 10 }
+  ],
+  "tcy": [{ "id": "tcy-1", "paragraphId": "p-1-3", "text": "10", "start": 13, "end": 15 }],
+  "plainDigits": [{ "id": "plain-1", "paragraphId": "p-1-3", "text": "25", "start": 22, "end": 24 }]
+}
+```
+
+| キー | 意味 |
+|---|---|
+| `writingMode`・`chapters[].writingMode` | 本全体・章ごとの、本文ルート（`body`）の計算済み `writing-mode` の期待値 |
+| `pageProgressionDirection` | spine の `page-progression-direction`。指定がなければ `null` |
+| `chapters[].paragraphs[].text` | 段落の本文テキスト。**読み（`rt`・`rp`）を含まない**（§3.2） |
+| `ruby[]` | ルビの親文字（`base`）と読み（`reading`）。`start`・`end` は、`paragraphId` の段落の本文テキストの中の、親文字の位置 |
+| `tcy[]`・`plainDigits[]` | 縦中横で組む数字と、組まない対照の数字。`start`・`end` は、段落の本文テキストの中の位置 |
+
+試験が、実際の画面で確かめること：ルビの矩形（`rt`）が親文字の矩形より右にある、`tcy` の2桁の数字の矩形が横に並び、`plain` は縦に積まれる（AC-09。M1-01c）。縦中横の「高さがほぼ1文字分」は、組んでも組まなくても1文字分なので、組んでいるかの判定には使えない（並び方で判定する。M1-01c の測定）。
+
+### 3.9 F-05（縦横混在本）・F-06（右開き横書き本）の中身と、期待値のJSON
+
+M1-01 で作る。F-03（§3.4）と同じ決まりに従う。どちらも、組み方向とページ進行方向を確かめる本で、同語・ルビ・縦中横・脚注・図・表紙は入れない（本文は、段落の冒頭の `第<章>章・第<段落>段落。` のあとに、F-03 と同じ決まりで選んだ文を並べる）。
+
+**F-05（縦横混在本）**
+
+| 項目 | 内容 |
+|---|---|
+| 書誌 | タイトル `縦横混在本 F-05`、著者 `試験用の著者`、言語 `ja`。`page-progression-direction` は**指定しない**（右開きにすると、横書きの文書も左へ進み、文書が変わっても進むキーの向きが変わらなくなるため。AC-28） |
+| 文書 | 3つ。`text/ch1.xhtml`（章の題 `扉`、横書き、3段落）、`text/ch2.xhtml`（`本文`、縦書き、30段落）、`text/ch3.xhtml`（`後書き`、横書き、12段落）。見出しは `<h1 id="ch-<章>">`、段落は `<p id="p-<章>-<段落>">`。節はない |
+| 書式 | 横書きの文書は `css/horizontal.css`（`writing-mode` を指定しない）、縦書きの文書は `css/vertical.css`（**`body` に** `writing-mode: vertical-rl`。`html` には指定しない）。色を指定しない |
+| 目次 | 3項目（章ごと。階層なし） |
+
+**F-06（右開き横書き本）**
+
+| 項目 | 内容 |
+|---|---|
+| 書誌 | タイトル `右開き横書き本 F-06`、著者 `試験用の著者`、言語 `ja`。`<spine page-progression-direction="rtl">` |
+| 文書 | 2章（`text/ch1.xhtml`・`text/ch2.xhtml`、題は `第1章 港の朝`・`第2章 海沿いの道`）。段落数は24・24。節はない |
+| 書式 | 横書き（`writing-mode` を指定しない）。`css/book.css`。色を指定しない |
+| 目次 | 2項目（章ごと。階層なし） |
+
+期待値のJSON（`F-05.expected.json`・`F-06.expected.json`）は、`id`・`identifier`・`title`・`language`・`creators`・`pageProgressionDirection`（F-05 は `null`、F-06 は `"rtl"`）・`chapters`（各章に `writingMode`。F-05 は `horizontal-tb`・`vertical-rl`・`horizontal-tb`、F-06 は2章とも `horizontal-tb`）・`toc` を持つ。`chapters` と `toc` の各項目の意味は、§3.4・§3.8 と同じ。
+
+試験が確かめること：F-05 は、文書が変わるたびに、本文ルートの計算済み `writing-mode`・表示方式・進む向きが変わる。F-06 は、横書きのまま、進む操作が論理順（段落の番号の順）に進む（AC-28。M1-01c）。
 
 ## 4. 受け入れ基準の割り当て
 
