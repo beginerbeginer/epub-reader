@@ -578,6 +578,17 @@ M1-02b（`tests/engine/sp02-restore-notifications.spec.ts`、`@spike`）は、SP
 - 守りを1つずつ外した版（パッチの変異）で、①〜④の対応する試験が失敗することと、守りを広げすぎた版（何でも抜ける版）で、⑤が失敗することを、実装のときに確かめる（結果は、プルリクエストに書く）。
 - 確かめないこと：背景の色の更新そのもの（`#background` は閉じた shadow root の中にあり、外から読めない。見た目は VRT）。章の読み込みと画面の大きさの通知が重なる例外（`load-race`。§11）。読み込みの途中で本文が無い瞬間を、時間で当てること（macOS の CI で起きた競合は、この試験が作る状態と同じ状態で起こる）。
 
+### 5.6 アダプタ（`FoliateEngine`）のエンジン契約試験（M3-06）
+
+M1 の試験（SP-00〜SP-02）は、foliate-js を直接使った。M3-06 からは、アダプタ（`src/renderer/adapters/foliate/foliate-engine.ts`）を通して、同じ振る舞いを確かめる。試験は `tests/engine/` に置き、タイトルに `@AC-xx` を付ける（`@spike` は付けない）。
+
+- **動かし方：** Vite の開発サーバー（`pnpm dev:web`）が、アダプタの TypeScript を、そのまま配る。試験が、ページの中で、アダプタを `import()` して `FoliateEngine` を作り、入れ物（`element()`）を、決まった大きさ（800×600）で置く。foliate-js は実物、本は合成EPUB（F-03・F-04・F-05）。足場は `tests/engine/support/engine-harness.ts`。
+- **通知の記録：** ページの中で購読し、届いた通知を順に溜める。試験は、溜めた記録を見て判定する。待つときは、状態（通知が届いたこと）を待つ（`waitForTimeout` は使わない。§1）。
+- **例外の見張り：** `registerPageErrorGuard()`（許すのは、既知の `load-race` と `resize-notice` だけ。§11）。
+- **M3-06a で確かめること（AC-04・AC-08）：** 開く・閉じる・目次、閉じるときの片付け（`book.destroy` を1回だけ呼ぶこと）、`relocate`（仮の通知が届かないこと、`cause`、項目の出どころ）、位置が検査に通らないときの `error`、`section-change`（`axis`・`pageProgression`）、失敗の `Result`（種類と理由）、閉じたあと・失敗したあとに届く通知を捨てること、購読（同じ関数の重複、解除、通知の最中の追加）、`open`・`close` を待たずに続けて呼んだときの順序（あとの本だけが残る。`close` は `open` が終わってから動く）、片付けの途中の失敗（壊れた表示を残さず、あとの `open` が動く）。M3-06b〜d で、移動・復元・設定・本文の安全を足す。
+- **作り物の通知：** 遅れて届く通知・仮の通知・検査に通らない位置のように、実物の foliate-js では、狙って起こしにくい場面は、ページの中で、`view.lastLocation` を入れ替え、renderer の `relocate` と view の `load` を直接出して、再現する。確かめるのは、アダプタが、通知を受けて、何を通し、何を捨てるかだけ。foliate-js の振る舞いそのものは、実物で確かめる SP-00〜SP-02 の試験が受け持つ。
+- **単体試験（UT）で確かめること：** 目次の変換、`reason` から `cause` への変換、書字方向の判定、仮の通知の判定。DOM も foliate-js も使わない、純粋な関数にして、`tests/unit/` に置く。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |
