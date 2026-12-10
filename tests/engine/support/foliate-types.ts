@@ -29,6 +29,8 @@ export interface Section {
   cfi: string;
   size: number;
   linear: string | null;
+  /** 章の文書を読み込み、iframe に渡す URL を返す。 */
+  load: () => Promise<string>;
   createDocument(): Promise<Document>;
   resolveHref(href: string): string;
 }

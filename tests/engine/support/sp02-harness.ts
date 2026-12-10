@@ -46,7 +46,51 @@ export interface Sp02OpenOptions {
   flow: Flow;
   /** 復元する位置（CFI）。無ければ、本文の開始位置から表示する。 */
   lastLocation?: string;
+  /** `true` なら、`foliate-view` が出す通知を、`events()` に記録する（M1-02b。復元の途中の通知を見る）。 */
+  record?: boolean;
+  /**
+   * 位置の渡し方（M1-02b。無効な位置の試験）。
+   * - `raw`（既定）：`view.init` に、そのまま渡す。素の foliate-js の振る舞いを見る。
+   * - `guarded`：解決できて、章が見つかり、`view.init` が例外を出さないときだけ、その位置で開く。
+   *   どれかに当たったら、本文の開始位置（`goToTextStart`）で開き、`restoreOutcome()` に失敗と残す。
+   *   アダプタ（M3-06）が、あとで本番のコードとして書くことの下書き。
+   */
+  restore?: 'raw' | 'guarded';
+  /** `false` なら、開いたあとに、組みが落ち着くのを待たない（何も表示されない位置を、試すため）。既定は `true`。 */
+  settle?: boolean;
+  /** 指定した章（spine の番号）の読み込みを、失敗させる（壊れた章の再現）。 */
+  breakSections?: number[];
 }
+
+/** 位置を渡した復元の結果（`restore: 'guarded'` のときだけ）。 */
+export interface RestoreOutcome {
+  /** `start`：位置が無く、本文の開始位置で開いた。`restored`：位置で開いた。`failed`：位置が使えず、本文の開始位置で開いた。 */
+  status: 'start' | 'restored' | 'failed';
+  /** 失敗の理由。失敗でなければ null。 */
+  error: string | null;
+}
+
+/**
+ * 記録した通知（`record: true` で開いたとき）。届いた順に並ぶ。
+ * - `relocate`：foliate-js の paginator が出す `relocate`。アダプタが、保存の対象を決めるために聞く通知
+ *   （`foliate-view` が出す `relocate` には `reason` がないので、paginator の方を聞く。詳細設計§5.4）。
+ *   `reason` は、`navigation`・`anchor`・`scroll`・`page`・`snap`・`selection`。スクロール表示の
+ *   `next`・`prev` だけは、理由が無い（`null`）。`index` は、章の番号（spine）。`fraction` は、章の中の
+ *   割合（章の読み込み前は、数でない値になる）。`start` は、同じ通知で `foliate-view` が更新した、見えている
+ *   範囲の始点のCFI（折りたたんだ位置）。まだ無ければ `null`。
+ * - `load`：章の文書が読み込まれた。
+ * - `mark`：試験が入れた印（`init-start`・`init-resolved`・`settled`、試験が付ける名前）。
+ */
+export type RecordedEvent =
+  | {
+      source: 'relocate';
+      reason: string | null;
+      index: number;
+      fraction: number | null;
+      start: string | null;
+    }
+  | { source: 'load'; index: number }
+  | { source: 'mark'; name: string };
 
 /** 実際に当たった条件。条件が当たっていない試験は、何も確かめないので、試験が先に確かめる。 */
 export interface AppliedLayout {
@@ -74,6 +118,9 @@ export interface MarkerState {
   overlapsScreen: boolean;
 }
 
+/** 位置（CFI）の点の状態。 */
+export type PointState = Pick<MarkerState, 'displayed' | 'startOnScreen'>;
+
 export interface ParagraphState extends MarkerState {
   /** 章の中の `p` の順番（0始まり）。 */
   ordinal: number;
@@ -99,6 +146,19 @@ export interface Sp02Harness {
    * `lastLocation` があれば、そこへ復元し、組みが落ち着くまで待つ。
    */
   open(url: string, options: Sp02OpenOptions): Promise<void>;
+  /**
+   * `open` と同じに開くが、`view.init` の例外を、投げずに返す（無効な位置の試験）。何も表示されない位置の
+   * ために、`settle: false` を渡せる。
+   */
+  tryOpen(url: string, options: Sp02OpenOptions): Promise<{ error: string | null }>;
+  /** 表示されている章の番号（spine）。 */
+  shown(): number[];
+  /** 描画のフレームを、`frames` 回、待つ。届くものがない（何も起きないこと）を見るために、区切る。 */
+  waitFrames(frames: number): Promise<void>;
+  /** `view.close()` を呼ぶ。例外が出たら、そのメッセージ。出なければ null。 */
+  closeView(): string | null;
+  /** 直前の `open`・`tryOpen` が `restore: 'guarded'` だったときの、復元の結果。そうでなければ null。 */
+  restoreOutcome(): RestoreOutcome | null;
   /** 組みが落ち着くまで待つ（位置・大きさ・読み込みが、続くフレームで変わらない）。 */
   settle(): Promise<void>;
   /** 開いたあとで、条件を変える（画面の幅・高さ、文字の大きさ）。変えたあと、組みが落ち着くまで待つ。 */
@@ -111,10 +171,42 @@ export interface Sp02Harness {
   /** 2つの位置（CFI）の前後。a が先なら負、同じなら 0、後なら正。 */
   comparePositions(a: string, b: string): number;
   markerState(marker: Sp02Marker): MarkerState;
+  /**
+   * 位置（CFI）の点が、表示中の章にあるか、その点（以降の最初の空白でない文字）の矩形の中心が、画面の中に
+   * あるか。章が表示されていなければ、`displayed` も `startOnScreen` も偽。保存した位置を、条件を変えて
+   * 復元したあとで、その点が見えているかを見るために使う。
+   */
+  pointState(cfi: string): PointState;
   /** 表示している文書の、すべての `p` の判定（文書の順）。 */
   paragraphStates(): ParagraphState[];
   /** 頁をめくる（`view.next()`）。めくったあと、組みが落ち着くまで待つ。 */
   next(): Promise<void>;
+  /** 頁を戻す（`view.prev()`）。戻したあと、組みが落ち着くまで待つ。 */
+  prev(): Promise<void>;
+  /**
+   * いま見えている範囲の始点（`view.lastLocation` の範囲CFIを、始まりの位置に折りたたんだもの）。利用者の操作の
+   * あとに保存される位置（詳細設計§5.4 の `user`）。
+   */
+  visibleStart(): string;
+  /** 記録した通知（`record: true` で開いたときだけ。`open` のたびに、空から記録し直す）。 */
+  events(): RecordedEvent[];
+  /**
+   * 記録した通知と印の、最後のものから `ms` が経つまで待つ（時間は、ページの `performance.now()` で測る）。
+   * foliate-js は、スクロールの通知を、動きが止まってから 250ms 置いてまとめて出し、プログラムの移動の
+   * 直後の最初の通知を捨てる。その時間を過ぎてから操作する、または、通知が来ないことを見るときに使う。
+   */
+  quiet(ms: number): Promise<void>;
+  /** 記録に印を入れる（利用者の操作の前後を、記録の中で見分けるため）。 */
+  mark(name: string): void;
+  /**
+   * スクロールの間隔の記録を、空から始める。このあとに届いたスクロールごとに、直前のスクロールからの間隔
+   * （ms。ページの `performance.now()`）を、順に残す。最初の1つは、記録を始める前の、最後のスクロールからの
+   * 間隔（`record: true` で開いてから、スクロールが1つも無ければ Infinity）。
+   * 間引き（動きが止まってから250ms）の内にスクロールが始まったかを、時計を操作せずに、あとから確かめるのに使う。
+   */
+  armScrollGaps(): void;
+  /** `armScrollGaps` のあとに届いたスクロールの、直前のスクロールからの間隔（ms）。届いた順。 */
+  scrollGaps(): number[];
 }
 
 declare global {
@@ -145,10 +237,56 @@ export async function installSp02Harness(root: string): Promise<void> {
     bottom: number;
   }
 
+  let recorded: RecordedEvent[] = [];
+  /** 最後のスクロールが届いた時刻（`performance.now()`）。まだ無ければ -Infinity。 */
+  let lastScrollAt = Number.NEGATIVE_INFINITY;
+  /** `armScrollGaps` を呼んだあと。真のあいだ、届いたスクロールの間隔を残す。 */
+  let armedScrollGaps = false;
+  /** `armScrollGaps` のあとに届いたスクロールの、直前のスクロールからの間隔（ms）。 */
+  let scrollGapList: number[] = [];
+  /** 記録に最後に加えた時刻（`performance.now()`）。`quiet` が、静かな時間を測る。 */
+  let lastRecordedAt = performance.now();
+  const pushRecord = (event: RecordedEvent): void => {
+    recorded.push(event);
+    lastRecordedAt = performance.now();
+  };
+
   let opened: Sp02View | null = null;
   const viewOf = (): Sp02View => {
     if (!opened) throw new Error('本が開かれていない');
     return opened;
+  };
+
+  /**
+   * 通知の記録を付ける。位置の通知は、paginator の `relocate`（`reason` を持つ）で受ける。保存の対象になる
+   * 位置は、同じ通知で `foliate-view` が更新した `lastLocation` から取る。
+   */
+  const attachRecorder = (view: Sp02View): void => {
+    view.renderer.addEventListener('relocate', (event) => {
+      const detail = (event as CustomEvent<{ reason?: string; index: number; fraction?: number }>)
+        .detail;
+      // `foliate-view` の `relocate`（`lastLocation` を更新する）は、`view.open` が先に登録しているので、
+      // この記録より先に動く
+      const location = view.lastLocation;
+      pushRecord({
+        source: 'relocate',
+        reason: detail.reason ?? null,
+        index: detail.index,
+        fraction: detail.fraction ?? null,
+        start: location ? CFI.collapse(location.cfi) : null,
+      });
+    });
+    view.addEventListener('load', (event) => {
+      const detail = (event as CustomEvent<{ index: number }>).detail;
+      pushRecord({ source: 'load', index: detail.index });
+    });
+    // paginator は、コンテナのスクロールを、そのまま `scroll` として中継する（間引きは、その次の聞き手）。
+    // 届いた時刻だけ残し、通知の記録には混ぜない（`quiet` の静かな時間を、変えないため）
+    view.renderer.addEventListener('scroll', () => {
+      const now = performance.now();
+      if (armedScrollGaps) scrollGapList.push(now - lastScrollAt);
+      lastScrollAt = now;
+    });
   };
 
   const nextFrame = (): Promise<void> =>
@@ -231,6 +369,29 @@ export async function installSp02Harness(root: string): Promise<void> {
     return null;
   };
 
+  /** 位置の点（範囲の始まり。要素なら、その要素の始まり）以降の、最初の空白でない文字の範囲。 */
+  const firstCharFrom = (doc: Document, found: Range | Element): Range | null => {
+    // 本文は iframe の中の世界の `Range` なので、`instanceof` が合わない。形で見分ける
+    const container = 'startContainer' in found ? found.startContainer : found;
+    const offset = 'startContainer' in found ? found.startOffset : 0;
+    const from = doc.createRange();
+    from.setStart(container, offset);
+    from.setEnd(doc.body, doc.body.childNodes.length);
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!from.intersectsNode(node)) continue;
+      const text = node as Text;
+      const begin = text === container ? offset : 0;
+      const at = text.data.slice(begin).search(/\S/);
+      if (at < 0) continue;
+      const range = doc.createRange();
+      range.setStart(text, begin + at);
+      range.setEnd(text, begin + at + 1);
+      return range;
+    }
+    return null;
+  };
+
   const stateOf = (view: Sp02View, doc: Document, element: Element): MarkerState => {
     const port = toBox(view.getBoundingClientRect());
     const first = firstCharRange(element);
@@ -264,28 +425,121 @@ export async function installSp02Harness(root: string): Promise<void> {
     return [location.cfi, content.index, start, size, viewSize].join('|');
   };
 
+  /** 直前の `open` の、位置を渡した復元の結果（`restore: 'guarded'` のとき）。 */
+  let outcome: RestoreOutcome | null = null;
+
+  /**
+   * 守った開き方。位置が解決できない、章が見つからない、`view.init` が例外で終わる、のどれかなら、本文の
+   * 開始位置で開き直し、失敗として返す。何も表示されない状態にも、例外のあとの中途半端な状態にも、しない。
+   * 章が見つからない位置は、`view.init` を呼ぶ前に止める（呼ぶと、表示されないまま、見ていない位置が履歴に
+   * 入る）。EPUB の章は、見つからないと、`index` が -1 になる（章の数を超える番号にはならない）。
+   */
+  const guardedInit = async (
+    view: Sp02View,
+    lastLocation: string | undefined,
+  ): Promise<RestoreOutcome> => {
+    if (lastLocation === undefined) {
+      await view.init({ showTextStart: true });
+      return { status: 'start', error: null };
+    }
+    const fallBack = async (error: string): Promise<RestoreOutcome> => {
+      await view.goToTextStart();
+      return { status: 'failed', error };
+    };
+    const resolved = view.resolveNavigation(lastLocation);
+    if (!resolved) return fallBack('位置が解決できない');
+    if (resolved.index < 0) return fallBack('章が見つからない');
+    try {
+      await view.init({ lastLocation });
+    } catch (cause) {
+      return fallBack(String(cause));
+    }
+    return { status: 'restored', error: null };
+  };
+
+  /** `open`・`tryOpen` の本体。`tolerant` が真なら、`view.init` の例外を、投げずに返す。 */
+  const openView = async (
+    url: string,
+    options: Sp02OpenOptions,
+    tolerant: boolean,
+  ): Promise<{ error: string | null }> => {
+    const { layout, flow, lastLocation, record, restore = 'raw', settle = true } = options;
+    if (opened) {
+      // 何も表示されていない view（範囲外の位置を、素のまま渡して開いたもの）は、閉じるときにも例外が出る。
+      // 前の試験の壊れを、次に持ち込まないよう、閉じる例外は捨てて、外す
+      try {
+        opened.close();
+      } catch {
+        // 閉じられなくても、外せば、画面から消える
+      }
+      opened.remove();
+      opened = null;
+    }
+    outcome = null;
+    const view = document.createElement('foliate-view') as Sp02View;
+    // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
+    view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
+    document.body.append(view);
+    opened = view;
+    await view.open(url);
+    recorded = [];
+    lastScrollAt = Number.NEGATIVE_INFINITY;
+    scrollGapList = [];
+    armedScrollGaps = false;
+    for (const index of options.breakSections ?? []) {
+      const section = view.book.sections[index];
+      if (!section) throw new Error(`章 ${String(index)} がない`);
+      section.load = () =>
+        Promise.reject(new Error(`章 ${String(index)} の読み込みに失敗（試験で壊した）`));
+    }
+    if (record) attachRecorder(view);
+    // 表示方式と文字の大きさは、章を読み込む前に当てる（読み込みの途中で変えると、組みが崩れる。SP-01）
+    view.renderer.setAttribute('flow', flow);
+    view.renderer.setStyles(fontCss(layout.fontPercent));
+    harness.mark('init-start');
+    let error: string | null = null;
+    try {
+      if (restore === 'guarded') outcome = await guardedInit(view, lastLocation);
+      else await view.init(lastLocation === undefined ? { showTextStart: true } : { lastLocation });
+    } catch (cause) {
+      if (!tolerant) throw cause;
+      error = String(cause);
+    }
+    harness.mark('init-resolved');
+    if (settle) await harness.settle();
+    harness.mark('settled');
+    return { error };
+  };
+
   const harness: Sp02Harness = {
     CFI,
     get view() {
       return viewOf();
     },
-    async open(url, { layout, flow, lastLocation }) {
-      if (opened) {
-        opened.close();
-        opened.remove();
-        opened = null;
+    async open(url, options) {
+      await openView(url, options, false);
+    },
+    tryOpen(url, options) {
+      return openView(url, options, true);
+    },
+    shown() {
+      return viewOf()
+        .renderer.getContents()
+        .map((content) => content.index);
+    },
+    async waitFrames(frames) {
+      for (let frame = 0; frame < frames; frame += 1) await nextFrame();
+    },
+    closeView() {
+      try {
+        viewOf().close();
+        return null;
+      } catch (cause) {
+        return String(cause);
       }
-      const view = document.createElement('foliate-view') as Sp02View;
-      // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
-      view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
-      document.body.append(view);
-      opened = view;
-      await view.open(url);
-      // 表示方式と文字の大きさは、章を読み込む前に当てる（読み込みの途中で変えると、組みが崩れる。SP-01）
-      view.renderer.setAttribute('flow', flow);
-      view.renderer.setStyles(fontCss(layout.fontPercent));
-      await view.init(lastLocation === undefined ? { showTextStart: true } : { lastLocation });
-      await harness.settle();
+    },
+    restoreOutcome() {
+      return outcome;
     },
     async settle() {
       const view = viewOf();
@@ -348,11 +602,9 @@ export async function installSp02Harness(root: string): Promise<void> {
       const range = content.doc.createRange();
       range.setStart(elementOf(content.doc, marker), 0);
       range.collapse(true);
-      const location = view.lastLocation;
-      if (!location) throw new Error('relocate が届いていない');
       return {
         target: view.getCFI(content.index, range),
-        visibleStart: CFI.collapse(location.cfi),
+        visibleStart: harness.visibleStart(),
       };
     },
     comparePositions(a, b) {
@@ -363,6 +615,25 @@ export async function installSp02Harness(root: string): Promise<void> {
       const content = contentAt(view, marker.section);
       if (!content) return { displayed: false, startOnScreen: false, overlapsScreen: false };
       return stateOf(view, content.doc, elementOf(content.doc, marker));
+    },
+    pointState(cfi) {
+      const view = viewOf();
+      const resolved = view.resolveCFI(cfi);
+      const content = contentAt(view, resolved.index);
+      if (!content) return { displayed: false, startOnScreen: false };
+      if (typeof resolved.anchor !== 'function') throw new Error('位置が、章の中で解けない');
+      const first = firstCharFrom(content.doc, resolved.anchor(content.doc));
+      const rect = first
+        ? [...first.getClientRects()].find(
+            (candidate) => candidate.width > 0 || candidate.height > 0,
+          )
+        : undefined;
+      return {
+        displayed: true,
+        startOnScreen:
+          rect !== undefined &&
+          centerInside(hostBox(content.doc, rect), toBox(view.getBoundingClientRect())),
+      };
     },
     paragraphStates() {
       const view = viewOf();
@@ -377,6 +648,35 @@ export async function installSp02Harness(root: string): Promise<void> {
     async next() {
       await viewOf().next();
       await harness.settle();
+    },
+    async prev() {
+      await viewOf().prev();
+      await harness.settle();
+    },
+    async quiet(ms) {
+      for (let frame = 0; frame < MAX_FRAMES; frame += 1) {
+        if (performance.now() - lastRecordedAt >= ms) return;
+        await nextFrame();
+      }
+      throw new Error('通知が止まらない');
+    },
+    visibleStart() {
+      const location = viewOf().lastLocation;
+      if (!location) throw new Error('relocate が届いていない');
+      return CFI.collapse(location.cfi);
+    },
+    events() {
+      return [...recorded];
+    },
+    mark(name) {
+      pushRecord({ source: 'mark', name });
+    },
+    armScrollGaps() {
+      scrollGapList = [];
+      armedScrollGaps = true;
+    },
+    scrollGaps() {
+      return [...scrollGapList];
     },
   };
   window.sp02 = harness;
