@@ -73,6 +73,15 @@ export interface SyntheticNotifier {
   loadOn(view: SyntheticView, index?: number): EngineEvent[];
 }
 
+/** 描画部の `flow` の属性を見るための仕掛け（M3-06c-2）。ページの中に置く。 */
+export interface FlowProbe {
+  /** 本の `load` が届いた時点の `flow` の属性（`load` ごと。属性が無ければ `null`）。 */
+  atLoad: (string | null)[];
+  /** `flow` の属性を書いた回数。同じ値を書いても、数える。 */
+  writes: number;
+  observer: MutationObserver | null;
+}
+
 export interface EngineHarness {
   readonly engine: FoliateEngine;
   /** 購読して溜めた通知（届いた順）。 */
@@ -82,6 +91,8 @@ export interface EngineHarness {
   /** 最初の購読を解除する。 */
   readonly unsubscribe: () => void;
   readonly synthetic: SyntheticNotifier;
+  /** `recordFlowAtLoad`・`flowWritesDuring` が置く。 */
+  flowProbe?: FlowProbe;
 }
 
 declare global {
@@ -374,4 +385,107 @@ export async function bodyComputed<Name extends string>(
       },
       [...properties],
     ) as Promise<Record<Name, string>>;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 段落の位置（M3-06c-2。表示方式で、本文が、どちらへ動くかを見る）
+// ---------------------------------------------------------------------------------------------
+
+/** 画面（ページ）の座標での矩形。 */
+export interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 段落の位置。`first` は、最初の1行（最初の断片）。`all` は、すべての断片を含む外接の矩形。 */
+export interface ParagraphBoxes {
+  first: ScreenBox;
+  all: ScreenBox;
+}
+
+/**
+ * 段落（`id`）の、画面の座標での位置。本文の iframe の位置を足す（頁をめくる表示でも、スクロール表示でも、
+ * 外側の入れ物が動くので、iframe の中の座標だけでは、動いたことが分からない）。段落が列に割れるときも、
+ * `first` は、最初の1行を指す。
+ */
+export async function paragraphBoxes(page: Page, id: string): Promise<ParagraphBoxes> {
+  const frame = await bodyFrame(page);
+  return frame.evaluate((paragraphId) => {
+    const element = document.getElementById(paragraphId);
+    if (element === null) throw new Error(`段落 ${paragraphId} が、本文に無い`);
+    const frameElement = window.frameElement;
+    if (frameElement === null) throw new Error('本文の iframe が、window から取れない');
+    const origin = frameElement.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const [firstRect] = Array.from(range.getClientRects());
+    if (firstRect === undefined) throw new Error(`段落 ${paragraphId} に、矩形が無い`);
+    const toBox = (rect: DOMRect): ScreenBox => ({
+      left: rect.left + origin.left,
+      top: rect.top + origin.top,
+      right: rect.right + origin.left,
+      bottom: rect.bottom + origin.top,
+    });
+    return { first: toBox(firstRect), all: toBox(range.getBoundingClientRect()) };
+  }, id);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 描画部の `flow` の属性（M3-06c-2。属性そのものを見る試験だけが使う）
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * 本の `load` が届いた時点の、描画部（foliate-js の paginator）の `flow` の属性を、記録し始める。本を開く前に呼ぶ。
+ * `load` は、`<foliate-view>` から `document` まで届く（`window` へは届かない）ので、`document` で、捕捉の段階で聞く。
+ * アダプタの聞き手（`<foliate-view>` 自身）より先に動くので、アダプタが何かを書く前の値が取れる。
+ */
+export function recordFlowAtLoad(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const probe = (window.engineHarness.flowProbe ??= { atLoad: [], writes: 0, observer: null });
+    document.addEventListener(
+      'load',
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target.localName !== 'foliate-view') return;
+        probe.atLoad.push((target as SyntheticView).renderer.getAttribute('flow'));
+      },
+      true,
+    );
+  });
+}
+
+/** `recordFlowAtLoad` が溜めた値（`load` が届いた順）。 */
+export function flowsAtLoad(page: Page): Promise<(string | null)[]> {
+  return page.evaluate(() => window.engineHarness.flowProbe?.atLoad ?? []);
+}
+
+/**
+ * `action` を動かしているあいだに、描画部の `flow` の属性を書いた回数。同じ値を書いても数える（属性を書くと、値が同じでも、
+ * 描画部は、組み直すため）。本を開いたあとに呼ぶ。
+ */
+export async function flowWritesDuring(page: Page, action: () => Promise<void>): Promise<number> {
+  await page.evaluate(() => {
+    const view = window.engineHarness.engine.element().querySelector<SyntheticView>('foliate-view');
+    if (view === null) throw new Error('foliate-view がない');
+    const probe = (window.engineHarness.flowProbe ??= { atLoad: [], writes: 0, observer: null });
+    probe.observer?.disconnect();
+    probe.writes = 0;
+    const observer = new MutationObserver((records) => {
+      probe.writes += records.length;
+    });
+    observer.observe(view.renderer, { attributes: true, attributeFilter: ['flow'] });
+    probe.observer = observer;
+  });
+  await action();
+  return page.evaluate(() => {
+    const probe = window.engineHarness.flowProbe;
+    if (probe === undefined || probe.observer === null)
+      throw new Error('flowWritesDuring が、始まっていない');
+    probe.writes += probe.observer.takeRecords().length;
+    probe.observer.disconnect();
+    probe.observer = null;
+    return probe.writes;
+  });
 }
