@@ -341,6 +341,22 @@ const measureRuby = (page: Page, id: string): Promise<RubyMeasure> =>
     return window.sp01.rubyMeasure(element);
   }, id);
 
+/**
+ * 要素 `id`（ruby）の、親文字のテキストノードだけの矩形。足場（`rubyMeasure`）とは別の測り方で、
+ * 親文字の矩形を確かめるのに使う。ruby 要素の矩形は、rt を含むので使えない。
+ */
+const baseTextBox = (page: Page, id: string): Promise<Box> =>
+  page.evaluate((target) => {
+    const { doc } = window.sp01.current();
+    const text = doc.getElementById(target)?.firstChild;
+    if (text?.nodeType !== Node.TEXT_NODE)
+      throw new Error(`${target} の最初の子が、テキストでない`);
+    const range = doc.createRange();
+    range.selectNodeContents(text);
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+  }, id);
+
 /** 表示中の文書の、要素 `id` の、2桁の数字の測定。 */
 const measureDigits = (page: Page, id: string): Promise<DigitsMeasure> =>
   page.evaluate((target) => {
@@ -498,7 +514,8 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
         rubyProblems(measure(box(120, -10, 10, 10)), 'ルビ'),
         '右でも、親文字と同じ高さの範囲にない（上）',
       ).not.toEqual([]);
-      expect(rubyProblems(measure(box(120, 0, 0, 0)), 'ルビ'), '矩形が空').not.toEqual([]);
+      // 中心は右で、高さの範囲の中にある。空の検査だけが、捉える。
+      expect(rubyProblems(measure(box(125, 10, 0, 0)), 'ルビ'), '矩形が空').not.toEqual([]);
       expect(
         rubyProblems(measure(box(120, 0, 10, 40), 'none'), 'ルビ'),
         'rt の display が ruby-text でない（rt が表示されない）',
@@ -615,6 +632,11 @@ test.describe('SP-01 縦書き・ルビ・縦中横・組み方向（固定し�
           const measure = await measureRuby(page, ruby.id);
           expect(measure.baseText, `${ruby.id}：親文字`).toBe(ruby.base);
           expect(measure.readingText, `${ruby.id}：読み`).toBe(ruby.reading);
+          // 中心の前後で見ると、親文字の矩形に ruby 要素の矩形（rt を含む）を使っても、通ってしまう。
+          // 足場が、親文字のテキストだけを測っていることを、別の測り方で確かめる。
+          expect(measure.base, `${ruby.id}：親文字の矩形は、親文字のテキストだけの矩形`).toEqual(
+            await baseTextBox(page, ruby.id),
+          );
           expect(rubyProblems(measure, ruby.id), `${ruby.id}：ルビの位置`).toEqual([]);
         }
       }
