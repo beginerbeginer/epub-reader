@@ -117,13 +117,16 @@ interface InvalidPosition {
   raw: 'first-section' | 'blank' | 'throws';
 }
 
+/** `view.init` が例外で終わる位置の1つ（第2章はあるが、その中の道筋が壊れている）。 */
+const THROWING_POSITION = 'epubcfi(/6/4!/4/9998)';
+
 const INVALID_POSITIONS: InvalidPosition[] = [
   { name: '解釈できない文字列', cfi: 'not a cfi', raw: 'first-section' },
   { name: '空', cfi: '', raw: 'first-section' },
   { name: '中身が空の epubcfi()', cfi: 'epubcfi()', raw: 'first-section' },
   { name: '奇数の段階', cfi: 'epubcfi(/6/5!/4/2)', raw: 'first-section' },
   { name: '範囲外の章', cfi: 'epubcfi(/6/998!/4/2)', raw: 'blank' },
-  { name: '章はあるが、道筋が壊れた位置', cfi: 'epubcfi(/6/4!/4/9998)', raw: 'throws' },
+  { name: '章はあるが、道筋が壊れた位置', cfi: THROWING_POSITION, raw: 'throws' },
   { name: '範囲の道筋が壊れた位置', cfi: 'epubcfi(/6/4!/4,/2,/9999)', raw: 'throws' },
   { name: '`!` がない位置', cfi: 'epubcfi(/6/4)', raw: 'throws' },
 ];
@@ -221,6 +224,9 @@ const USER_POSITION_SCENARIOS: UserPositionScenario[] = [
 
 /** 割合を「0」と見るときの桁数（浮動小数点の誤差と、-0 を、同じに見る）。 */
 const FRACTION_DIGITS = 5;
+
+/** 復元した位置が、章の先頭（割合 0）から離れていると見なす、最小の割合。 */
+const MIN_RESTORED_FRACTION = 0.1;
 
 // ---------------------------------------------------------------------------------------------
 // 保存する側の規則（下書き）。記録した通知に当てて、保存される位置を求める
@@ -459,11 +465,21 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
               0,
               FRACTION_DIGITS,
             );
+            expect(provisional.index, `${label}：最初の通知は、復元する章の先頭`).toBe(
+              scenario.marker.section,
+            );
             expect(provisional.start).not.toBeNull();
             expect(
               await compare(page, provisional.start ?? '', saved),
               `${label}：章の先頭の仮の位置は、保存した位置より前`,
             ).toBeLessThan(0);
+            const relocates = events.flatMap((event) =>
+              event.source === 'relocate' ? [event] : [],
+            );
+            expect(
+              relocates.at(-1)?.fraction,
+              `${label}：最後の通知は、章の先頭から離れた、復元した位置`,
+            ).toBeGreaterThan(MIN_RESTORED_FRACTION);
           }
         }
       }
@@ -630,6 +646,10 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
           countOf(reasonsOf(await sinceSettled(page)), null),
           '理由の無い通知が届く',
         ).toBeGreaterThan(0);
+        expect(
+          replaySaver(saved, await eventsOf(page), 'by-reason'),
+          '理由の無い通知だけでも、保存される位置は、いま見えている範囲の始点',
+        ).toBe(await visibleStartOf(page));
         // 続いて `scroll` も届く。次の試験に持ち越さないよう、届くまで待つ
         await expect
           .poll(async () => reasonsOf(await sinceSettled(page)), { message: 'scroll の通知が届く' })
@@ -646,6 +666,19 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
   });
 
   test.describe('⑤ 位置の復元に失敗するとき', () => {
+    test('道具の `open` は、`view.init` の例外を投げる（`tryOpen` は、投げずに返す）', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      await expect(
+        openBook(page, bookUrl(testInfo, 'F-03'), {
+          layout: BASE,
+          flow: 'paginated',
+          lastLocation: THROWING_POSITION,
+        }),
+      ).rejects.toThrow();
+    });
+
     for (const invalid of INVALID_POSITIONS) {
       test(`素の foliate-js：${invalid.name}は、${RAW_BEHAVIOR[invalid.raw]}`, async ({
         page,
@@ -767,6 +800,8 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
         error: null,
       });
       expect(await shownOf(page), '先頭の章が、表示される').toEqual([FIRST_PARAGRAPH.section]);
+      await tryOpenF03(page, testInfo, {});
+      expect(await outcomeOf(page), '素のままで開くと、復元の結果は無い').toBeNull();
     });
 
     test('復元に失敗した本：理由で絞る規則は、無効な位置を保ち、利用者が動かすと、有効な位置に変わる。素直な規則は、無効な位置を、すぐ上書きする', async ({

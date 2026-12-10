@@ -71,28 +71,26 @@ export interface RestoreOutcome {
 }
 
 /**
- * 記録した通知（`record: true` で開いたとき）。`frame` は、記録を始めてからの、描画のフレームの番号
- * （通知が、何フレーム目に届いたか。順番と、間隔を見る）。
+ * 記録した通知（`record: true` で開いたとき）。届いた順に並ぶ。
  * - `relocate`：foliate-js の paginator が出す `relocate`。アダプタが、保存の対象を決めるために聞く通知
  *   （`foliate-view` が出す `relocate` には `reason` がないので、paginator の方を聞く。詳細設計§5.4）。
  *   `reason` は、`navigation`・`anchor`・`scroll`・`page`・`snap`・`selection`。スクロール表示の
- *   `next`・`prev` だけは、理由が無い（`null`）。`fraction` は、章の中の割合（章の読み込み前は、数でない
- *   値になる）。`start` は、同じ通知で `foliate-view` が更新した見えている範囲の、始点のCFI（折りたたんだ
- *   位置）。更新されなかった通知（章の読み込み前など）は `null`。
+ *   `next`・`prev` だけは、理由が無い（`null`）。`index` は、章の番号（spine）。`fraction` は、章の中の
+ *   割合（章の読み込み前は、数でない値になる）。`start` は、同じ通知で `foliate-view` が更新した、見えている
+ *   範囲の始点のCFI（折りたたんだ位置）。まだ無ければ `null`。
  * - `load`：章の文書が読み込まれた。
  * - `mark`：試験が入れた印（`init-start`・`init-resolved`・`settled`、試験が付ける名前）。
  */
 export type RecordedEvent =
   | {
       source: 'relocate';
-      frame: number;
       reason: string | null;
       index: number;
       fraction: number | null;
       start: string | null;
     }
-  | { source: 'load'; frame: number; index: number }
-  | { source: 'mark'; frame: number; name: string };
+  | { source: 'load'; index: number }
+  | { source: 'mark'; name: string };
 
 /** 実際に当たった条件。条件が当たっていない試験は、何も確かめないので、試験が先に確かめる。 */
 export interface AppliedLayout {
@@ -200,8 +198,6 @@ export interface Sp02Harness {
   quiet(ms: number): Promise<void>;
   /** 記録に印を入れる（利用者の操作の前後を、記録の中で見分けるため）。 */
   mark(name: string): void;
-  /** 描画のフレームの番号（記録の `frame` と同じ数え方。ページを作ってからの通し番号）。 */
-  frame(): number;
 }
 
 declare global {
@@ -232,13 +228,6 @@ export async function installSp02Harness(root: string): Promise<void> {
     bottom: number;
   }
 
-  // 描画のフレームに番号を振る。通知が、何フレーム目に届いたか（順番と、間隔）を、記録に残すため。
-  let frameNo = 0;
-  const countFrame = (): void => {
-    frameNo += 1;
-    requestAnimationFrame(countFrame);
-  };
-  requestAnimationFrame(countFrame);
   let recorded: RecordedEvent[] = [];
   /** 記録に最後に加えた時刻（`performance.now()`）。`quiet` が、静かな時間を測る。 */
   let lastRecordedAt = performance.now();
@@ -258,27 +247,23 @@ export async function installSp02Harness(root: string): Promise<void> {
    * 位置は、同じ通知で `foliate-view` が更新した `lastLocation` から取る。
    */
   const attachRecorder = (view: Sp02View): void => {
-    let seen = view.lastLocation;
     view.renderer.addEventListener('relocate', (event) => {
       const detail = (event as CustomEvent<{ reason?: string; index: number; fraction?: number }>)
         .detail;
       // `foliate-view` の `relocate`（`lastLocation` を更新する）は、`view.open` が先に登録しているので、
-      // この記録より先に動く。更新が無ければ（章の読み込み前の通知など）、この通知の位置は無い。
+      // この記録より先に動く
       const location = view.lastLocation;
-      const updated = location !== seen && location ? location : null;
-      seen = location;
       pushRecord({
         source: 'relocate',
-        frame: frameNo,
         reason: detail.reason ?? null,
         index: detail.index,
         fraction: detail.fraction ?? null,
-        start: updated ? CFI.collapse(updated.cfi) : null,
+        start: location ? CFI.collapse(location.cfi) : null,
       });
     });
     view.addEventListener('load', (event) => {
       const detail = (event as CustomEvent<{ index: number }>).detail;
-      pushRecord({ source: 'load', frame: frameNo, index: detail.index });
+      pushRecord({ source: 'load', index: detail.index });
     });
   };
 
@@ -659,10 +644,7 @@ export async function installSp02Harness(root: string): Promise<void> {
       return [...recorded];
     },
     mark(name) {
-      pushRecord({ source: 'mark', frame: frameNo, name });
-    },
-    frame() {
-      return frameNo;
+      pushRecord({ source: 'mark', name });
     },
   };
   window.sp02 = harness;
