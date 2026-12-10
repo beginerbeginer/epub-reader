@@ -554,6 +554,84 @@ test.describe('FoliateEngine.applySettings：渡す順序・本・章', () => {
   });
 });
 
+test.describe('FoliateEngine.applySettings：画面全体のテーマ・呼ぶ順序', () => {
+  registerPageErrorGuard();
+
+  test('画面全体のテーマ（html の data-theme）と、本文に渡したテーマが違っても、本文は、渡したテーマの色になる @AC-20', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await openAndSettle(page, testInfo, 'F-03');
+    const combinations: { screen: Theme; body: Theme }[] = [
+      { screen: 'dark', body: 'light' },
+      { screen: 'light', body: 'dark' },
+      { screen: 'sepia', body: 'dark' },
+      { screen: 'dark', body: 'sepia' },
+    ];
+
+    for (const { screen, body } of combinations) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, screen);
+
+      await applySettings(page, withSettings({ theme: body }));
+
+      const colors = THEME_COLORS[body];
+      await expect
+        .poll(() => bodyComputed(page, 'body', COLOR_PROPERTIES), {
+          message: `画面 ${screen}・本文 ${body}`,
+        })
+        .toEqual({ 'background-color': toCssRgb(colors.bg), color: toCssRgb(colors.text) });
+    }
+  });
+
+  test('色の変数を読むための要素は、読んだあとに、入れ物に残らない @AC-20', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await openAndSettle(page, testInfo, 'F-03');
+
+    await applySettings(page, withSettings({ theme: 'dark' }));
+    await applySettings(page, withSettings({ theme: 'sepia' }));
+
+    expect(
+      await page.evaluate(() =>
+        Array.from(window.engineHarness.engine.element().children).map((child) => child.tagName),
+      ),
+      '入れ物の中は、本の表示だけ',
+    ).toEqual(['FOLIATE-VIEW']);
+  });
+
+  test('open の最中に呼んだ applySettings は、open が終わってから当たり、終わる @AC-20', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+
+    const finished = await page.evaluate(
+      async ({ target, settings }) => {
+        const { engine } = window.engineHarness;
+        const order: string[] = [];
+        const opening = engine.open(target).then(() => {
+          order.push('open');
+        });
+        const applying = engine.applySettings(settings).then(() => {
+          order.push('applySettings');
+        });
+        await Promise.all([opening, applying]);
+        return order;
+      },
+      { target: engineBookUrl(testInfo, 'F-03'), settings: withSettings({ theme: 'dark' }) },
+    );
+
+    expect(finished, '呼んだ順に終わる').toEqual(['open', 'applySettings']);
+    const colors = THEME_COLORS.dark;
+    expect(await bodyComputed(page, 'body', COLOR_PROPERTIES), '開いた本に、当たっている').toEqual({
+      'background-color': toCssRgb(colors.bg),
+      color: toCssRgb(colors.text),
+    });
+  });
+});
+
 test.describe('FoliateEngine.applySettings：変数が読めないとき', () => {
   registerPageErrorGuard();
 
@@ -583,5 +661,26 @@ test.describe('FoliateEngine.applySettings：変数が読めないとき', () =>
       toCssRgb(THEME_COLORS.dark.text),
     );
     await expectInViewport(page, 'p-1-1', '本は読める');
+  });
+
+  test('変数が1つでも読めない（ゴシックの変数だけ無い）ときも、色は足さず、ENGINE の error が届く @AC-20', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    // テーマを指定した要素の中だけ、ゴシックの変数を「無い」にする（ほかの変数は、tokens.css のまま）
+    await page.addStyleTag({ content: '[data-theme] { --font-body-gothic: initial; }' });
+    await openAndSettle(page, testInfo, 'F-03');
+
+    await applySettings(page, withSettings({ theme: 'dark', fontScale: 1.5 }));
+
+    await expect
+      .poll(() => bodyComputed(page, '#p-1-1', ['font-size']), { message: '大きさは効く' })
+      .toEqual({ 'font-size': fontSizeOf(1.5) });
+    expect(await recordedEvents(page), 'ENGINE の error を知らせる').toContainEqual({
+      type: 'error',
+      error: { code: 'ENGINE', detail: 'テーマの変数が読めなかった' },
+    });
+    const shown = await bodyComputed(page, 'body', COLOR_PROPERTIES);
+    expect(shown.color, '色は足さない').not.toBe(toCssRgb(THEME_COLORS.dark.text));
   });
 });
