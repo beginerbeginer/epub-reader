@@ -37,10 +37,13 @@ export function convertToc(items: readonly FoliateTocItem[] | null | undefined):
  * あえてやらなかったこと：復元かどうかを、時間で区切ること（`view.init` が終わったら復元済みと見なすこと）。そのあとに届く
  * `anchor` が、元の位置を上書きする。`reason` と、呼び出し側が持つ「本を開いている最中か」だけで決める。
  */
+export type RelocateContext = 'opening' | 'turning' | 'idle';
+
 export function causeOfReason(
   reason: string | null | undefined,
-  opening: boolean,
+  context: RelocateContext,
 ): RelocationCause {
+  const opening = context === 'opening';
   switch (reason) {
     case undefined:
     case null:

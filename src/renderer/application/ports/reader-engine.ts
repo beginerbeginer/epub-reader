@@ -85,13 +85,31 @@ export type EngineEvent =
   | { type: 'external-link'; url: string }
   | { type: 'error'; error: AppError };
 
+/** 前回の位置を渡すときの指定（`open` の2つ目の引数）。省略すると、本文の先頭から開く。 */
+export interface OpenOptions {
+  /** 保存した位置。検査と復元は、アダプタが受け持つ（詳細設計§5.4「位置の復元」）。 */
+  lastLocation?: Cfi;
+}
+
+/**
+ * `'start'`：位置を渡さず、本文の先頭で開いた。`'restored'`：渡した位置で開いた。
+ * `'failed'`：位置が使えず、本文の先頭で開いた。
+ */
+export type PositionRestore = 'start' | 'restored' | 'failed';
+
+export interface EngineOpened {
+  toc: TocItem[];
+  /** ReaderService（詳細設計§11.2）が、そのまま OpenedBook に渡す。 */
+  positionRestore: PositionRestore;
+}
+
 export interface ReaderEngine {
   /** 本文を表示する要素を返す。UI層がこれを配置する。 */
   element(): HTMLElement;
-  open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>>;
+  open(bookUrl: string, options?: OpenOptions): Promise<Result<EngineOpened, AppError>>;
   close(): Promise<void>;
 
-  /** 解決できなければ NOT_FOUND。 */
+  /** 解決できなければ NOT_FOUND（詳細設計§5.4「移動」）。 */
   goToCfi(cfi: Cfi): Promise<Result<void, AppError>>;
   goToHref(href: string): Promise<Result<void, AppError>>;
   goToStart(): Promise<void>;

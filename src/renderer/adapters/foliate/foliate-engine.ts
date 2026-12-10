@@ -12,9 +12,10 @@ import { parseCfi } from '../../../shared/types/ids.ts';
 import type { AnnotationId, Cfi } from '../../../shared/types/ids.ts';
 import type {
   EngineEvent,
+  EngineOpened,
+  OpenOptions,
   ReaderEngine,
   SectionText,
-  TocItem,
 } from '../../application/ports/reader-engine.ts';
 import {
   axisOfWritingMode,
@@ -79,8 +80,8 @@ export class FoliateEngine implements ReaderEngine {
     return this.#host;
   }
 
-  open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>> {
-    return this.#serialize(() => this.#open(bookUrl));
+  open(bookUrl: string, options?: OpenOptions): Promise<Result<EngineOpened, AppError>> {
+    return this.#serialize(() => this.#open(bookUrl, options?.lastLocation !== undefined));
   }
 
   close(): Promise<void> {
@@ -108,7 +109,7 @@ export class FoliateEngine implements ReaderEngine {
     return result;
   }
 
-  async #open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>> {
+  async #open(bookUrl: string, restoring: boolean): Promise<Result<EngineOpened, AppError>> {
     // 同じ要素に別の本を開いても、前の本の表示は残る（SP-00）。前の本が開いたままなら、先に閉じる
     this.#closeNow();
     const view = document.createElement('foliate-view') as FoliateViewElement;
@@ -133,7 +134,8 @@ export class FoliateEngine implements ReaderEngine {
     } finally {
       if (this.#openingView === view) this.#openingView = null;
     }
-    return ok({ toc: convertToc(view.book?.toc) });
+    // 仮実装：位置を渡されても復元せず、本文の先頭で開いたままにして、失敗として返す
+    return ok({ toc: convertToc(view.book?.toc), positionRestore: restoring ? 'failed' : 'start' });
   }
 
   #closeNow(): void {
@@ -143,12 +145,12 @@ export class FoliateEngine implements ReaderEngine {
     this.#discard(view);
   }
 
-  goToCfi(): Promise<Result<void, AppError>> {
-    return Promise.reject(unimplemented('goToCfi', 'M3-06b'));
+  goToCfi(cfi: Cfi): Promise<Result<void, AppError>> {
+    return Promise.reject(unimplemented(`goToCfi(${cfi})`, 'M3-06b'));
   }
 
-  goToHref(): Promise<Result<void, AppError>> {
-    return Promise.reject(unimplemented('goToHref', 'M3-06b'));
+  goToHref(href: string): Promise<Result<void, AppError>> {
+    return Promise.reject(unimplemented(`goToHref(${href})`, 'M3-06b'));
   }
 
   goToStart(): Promise<void> {
@@ -248,7 +250,7 @@ export class FoliateEngine implements ReaderEngine {
       type: 'relocate',
       relocation: {
         cfi: cfi.value,
-        cause: causeOfReason(detail.reason, this.#openingView === view),
+        cause: causeOfReason(detail.reason, this.#openingView === view ? 'opening' : 'idle'),
         progress: location.fraction,
         chapterTitle: location.tocItem?.label ?? null,
         sectionIndex: location.section?.current ?? detail.index,
