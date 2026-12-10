@@ -156,6 +156,17 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(production, /testDataRoot/), []);
   });
 
+  // M1-05d：止めた・断ったことの記録（observer の受け口）。試験用ビルドにだけ入る。
+  // 本番に残ると、本番のアプリが、通信・遷移・権限の記録を、globalThis に溜め続ける。
+  test('止めた記録の置き場所（__readerSecurityLog）と、記録の関数は、試験用ビルドの main にだけある', () => {
+    // 試験用ビルドは、名前を、後ろまで一致させる（`\b`）。試験の補助が読む名前に、文字が足されたものが入っても、気づく。
+    // 本番は、前方一致のまま（`__readerSecurityLog` で始まる名前は、何であっても、入ってはならない）。
+    assert.deepEqual(filesMatching(e2e, /__readerSecurityLog\b/), ['main/index.js']);
+    assert.deepEqual(filesMatching(e2e, /installSecurityLog/), ['main/index.js']);
+    assert.deepEqual(filesMatching(production, /__readerSecurityLog/), []);
+    assert.deepEqual(filesMatching(production, /installSecurityLog|createSecurityLog/), []);
+  });
+
   test('package.json の build:e2e は、試験用のモードで動かし、本番の build は、試験用のモードにも出力先にも触れない', () => {
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       readonly scripts: Readonly<Record<string, string>>;

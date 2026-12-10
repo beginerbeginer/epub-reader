@@ -46,6 +46,12 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - 試験用ビルドが無いとき（`out-e2e/main/index.js` が無い）は、補助が「先に `pnpm build:e2e` を動かす」と示して、落ちる。
 - 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。起動に失敗したとき（`_electron.launch` が例外を投げたとき）は、補助が作った一時フォルダを、その場で消し、元の例外をそのまま投げ直す（Playwright は、起動に失敗すると、プロセスを止めてから例外を投げるので、消したあとにアプリが書き込むことはない）。呼ぶ側が `userDataDir` で渡したフォルダは、呼ぶ側のものなので、消さない。
 - 本を表示する試験のための、確認用のページと、本の置き場（M1-05c）：試験用ビルドだけに、本を `<foliate-view>` で表示するページ（`app://ui/adapters/foliate/e2e-host.html?book=<bookId>`）が入り、`dataRoot` が、`<userData>/ReaderData/sets/e2e` を指す（詳細設計§7.1）。試験は、補助 `tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、試験データの本を、その置き場に置く（`bookId` は、本のバイト列の SHA-256）。置いて、ページで開いて、`ready` まで待つ補助が `tests/e2e/support/book-host.ts` の `openBookInHost(reader, epubPath)`（`error` になったときは、ページが示した理由を添えて、例外にする）、本文（blob: の URL の iframe）のフレームを、指定した要素で取る補助が `bookFrameWith(window, id)`。アダプタ（M3-06）と、有効世代（M2-03・M2-04）ができたら、実際の画面と置き場を使う試験に置き換える。
+- 本の隔離の試験のための補助（M1-05d）：
+  - `tests/e2e/support/beacon.ts`：外へ出ようとする要求を受ける、手元のサーバー（受け口）。`startBeacon()`・`withBeacon(body)`。届いた要求（メソッドとパス。事前の確認の `OPTIONS` も含む）と、受けた TCP 接続の数（要求を出さない接続も）を数える。どの宛先にも、CORS を許す応答と、小さな画像を返す（止まった理由が、CORS の拒否や画像の形式の誤りになると、「届いたか」と「止められたか」を見分けられなくなる）。`withBeacon` は、はじめに受け口を自分で叩いて、受け口が動くことを確かめ、数を 0 に戻してから、試験の本体を動かす（動かない受け口の「0件」を、守りの成功と取り違えない）。受け口そのものは、`tests/e2e/beacon.spec.ts`（`@env`、10件）が確かめる。受け口を止める（`close`）と、残っている接続は切られ、macOS では、その接続の客に ECONNRESET が届く（Linux では届かない）。止める試験は、客の `error` を受ける（M1-05d の最初のCIで、macOS の `macos` ジョブだけが、これで落ちた）。M1-05b の試験が持っていた受け口を、ここへ移した。
+  - `tests/e2e/support/f10-pages.ts`：F-10 の章を、本の外で開くための部品。`f10Pages(book)` が、章の文書を取り出し、同梱のスクリプトと CSS を文書の中へ写して（形の決まったタグだけ。当たらなければ例外）、`data:` の URL にもできる形にする。`servePages(pages)` が、章を 127.0.0.1 の http で配る。
+  - `tests/e2e/support/console-log.ts`：ページ（本文の iframe を含む）のコンソールの文面を集める（`collectConsole(page)`。`texts()`・`count(pattern)`）。CSP や iframe の sandbox が出す違反の報告を、「攻撃が試みられ、止められた」印として待つために使う。文面は Chromium の版で変わりうる：Electron を上げたら、試験の正規表現（`sp05-book-isolation.spec.ts` の `REPORT`）を見直す。
+  - `reader.security`（`reader-app.ts`）：main が止めた・断ったことの記録（詳細設計§7.1「止めた記録」）を読む `events()`、空にする `clear()`。
+  - `book-host.ts` の `openBookBytesInHost(reader, bytes)`（バイト列の本を置いて、確認用のページで開く）と `goToInHost(window, href)`（確認用のページの `view.goTo`。`href` は、zip の根からの道筋 `EPUB/text/ch2.xhtml`。パッケージ文書からの相対の `text/ch2.xhtml` だと、黙って何も起きない）。`book-store.ts` の `placeBookBytes(userDataDir, bytes)`。
 - 技術スパイク SP-07a が、この仕組みの成立を確かめる（`tests/e2e/sp07a-electron-automation.spec.ts`。記録は `docs/spikes/SP-07a.md`）。
 
 ## 3. 試験データ
@@ -239,8 +245,8 @@ M1-05（SP-05 ①〜③）で作る。悪意のある本が持ちうる仕掛け
 | 書誌 | タイトル `スクリプト入り本 F-10`、著者 `試験用の著者`、言語 `ja`。識別子は、本の名前 `F-10` から決まる UUID v5 |
 | 外部のオリジン | 外部への参照は、すべて同じオリジンに向ける。既定は `https://external.invalid`（`.invalid` は、名前が引けないと決まっている予約の名前。守りが破れても、どこにも届かない）。受け口が要る試験は、生成の関数 `buildF10({ externalOrigin })` で、自分で立てた受け口（`http://127.0.0.1:<番号>` など。正規の形の http・https のオリジンだけ）に差し替える。生成の入り口（`main.ts`）は、既定で書く |
 | 第1章「実行を試みる」 | 段落3つ（`p-1-1`〜`p-1-3`）。マニフェストの `properties` は `scripted`。文書の中に、インラインの `<script>`、同梱のスクリプト（`scripts/f10.js`）、`<body onload>`、第2段落（`p-1-2`）の `onclick`、第3段落（`p-1-3`）の末尾の `javascript:` リンク（`#js-link`）、外部へ送る `<form method="post">` と送信ボタン（`#submit-button`）がある |
-| 第2章「外部の資源」 | 段落3つ。マニフェストの `properties` は `remote-resources`。受け身の外部への参照（文書を読むだけで起きる）：`<link rel="preload" as="image">`・`<link rel="preload" as="style">`・`<link rel="prefetch">`・`<link rel="preconnect">`、`<meta http-equiv="refresh">`、外部のフォント（CSSの `@font-face`）、外部の音声（`<audio preload="auto">`）。第3段落の末尾に、`target="_blank"` の外部リンク（`#blank-link`）がある |
-| 第3章「基準URLの書き換え」 | 段落3つ。`<base href="<外部のオリジン>/f10/base/">` のあとに、相対の `<link rel="preload" as="image" href="../images/base-preload.png">` を置く。基準URLで解くと、`<外部のオリジン>/f10/images/base-preload.png` になる |
+| 第2章「外部の資源」 | 段落3つ。マニフェストの `properties` は `remote-resources`。受け身の外部への参照（文書を読むだけで起きる）：`<link rel="preload" as="image">`・`<link rel="preload" as="style">`・`<link rel="prefetch">`・`<link rel="preconnect">`、`<meta http-equiv="refresh">`、外部のフォント（CSSの `@font-face`）、外部の音声（`<audio preload="auto">`）。この `meta refresh`（0秒）は、読み込みのあと、すぐに文書を外部へ入れ替えようとする。入れ替わった文書の要素は、クリックできないので、この章には、クリックする要素を置かない（`#blank-link` は第3章） |
+| 第3章「基準URLの書き換え」 | 段落3つ。`<base href="<外部のオリジン>/f10/base/">` のあとに、相対の `<link rel="preload" as="image" href="../images/base-preload.png">` を置く。基準URLで解くと、`<外部のオリジン>/f10/images/base-preload.png` になる。第3段落（`p-3-3`）の末尾に、`target="_blank"` の外部リンク（`#blank-link`）がある。**M1-05d の探索で、第2章から移した**：第2章の `meta refresh` が、読み込みのあと文書を入れ替えるので、同じ章のリンクを、クリックできなかった |
 | 同梱のスクリプト | 動いたら、目印を残してから、`eval`・`fetch`・`XMLHttpRequest`（`open` のあと `send` まで）・`navigator.sendBeacon`・`new Image().src`・`window.open` を、1つずつ試みる（呼び出す前に目印を残す。呼び出しが例外を投げても、残りは止めない）。0ミリ秒のタイマーでも、目印を残す |
 | 文字 | F-03 と同じ（基本多言語面の文字、NFKC で変わらない、段落の本文に空白・改行・制御文字を入れない） |
 | 書式 | CSS は `css/book.css`（外部のフォントの `@font-face` と `.external`）で、色を指定しない。第2章だけが読み込む。第2章の第1・第2段落が `class="external"` |
@@ -279,8 +285,8 @@ M1-05（SP-05 ①〜③）で作る。悪意のある本が持ちうる仕掛け
 | `meta-refresh` | 2 | `passive` | `<外部のオリジン>/f10/refresh` |
 | `font` | 2 | `passive` | `<外部のオリジン>/f10/font.woff2` |
 | `audio` | 2 | `passive` | `<外部のオリジン>/f10/audio.mp3` |
-| `blank-link` | 2 | `click`（`#blank-link`） | `<外部のオリジン>/f10/link` |
 | `base-preload` | 3 | `passive` | `<外部のオリジン>/f10/images/base-preload.png`（相対の参照を、書き換えた基準URLで解いた先） |
+| `blank-link` | 3 | `click`（`#blank-link`） | `<外部のオリジン>/f10/link` |
 
 期待値のJSON（`F-10.expected.json`）は、次の形にする。
 
@@ -326,7 +332,11 @@ M1-05（SP-05 ①〜③）で作る。悪意のある本が持ちうる仕掛け
 | `markVariable`・`markAttribute` | 目印を残す、window の変数の名前と、`<html>` の属性の名前 |
 | `toc[].paragraphId` | その目次項目へ移動したとき、画面内に入るはずの最初の段落（各章の第1段落） |
 
-試験での使い方：SEC-01 は、`marks` の目印が1つも残らないことを確かめる。守りを付けないページに同じ本を開いて、`marks` がすべて残ることも、対照として確かめる（M1-05d）。SEC-02 は、外部のオリジンを、試験が自分で立てた受け口に差し替えて、`externals` のどれも、受け口に届かないことを確かめる。
+試験での使い方：SEC-01 は、`marks` の目印が1つも残らないことを確かめる。SEC-02 は、外部のオリジンを、試験が自分で立てた受け口に差し替えて、`externals` のどれも、受け口に届かないことを確かめる。「何も起きなかった」が、攻撃が動かなかっただけの結果と区別できるように、M1-05d（`tests/e2e/sp05-book-isolation.spec.ts`）は、同じ本を、3つの環境で開く。
+
+1. **対照（守りのない普通の Chromium）**：章を、127.0.0.1 の http のサーバーから配って開く。`marks` の12個がすべて残り、`externals` の宛先が、受け口に届く（`preconnect` を除く。下）。ここが成り立たないと、守りのある側の「何も起きない」を、守りの成功と読めない。`data:` のページは使わない：ループバックの受け口への要求が、Private Network Access に止められ、攻撃の結果と区別できない。
+2. **main の遮断だけが働く窓**：CSP も、iframe の sandbox も無い Electron の窓（`contextIsolation: true`・`sandbox: true`・`nodeIntegration: false` の素の `BrowserWindow`）で、章を `data:` の URL で開く。攻撃は動くが、main の遮断（通信・遷移・新規窓）が、受け口に届く前に止め、`observer` の記録（`request-blocked`・`navigation-blocked`・`window-open-denied`。詳細設計§7.1「止めた記録」）が残る。どの宛先を、どの種類の記録で止めるかの対応表（試験の `STOPPED_AS`）が、`externals` のすべてを覆うことも、試験が確かめる。送信ボタンは、`click()` ではなく `dispatchEvent('click')` で押す：main が遷移を取り消すので、`click()` は、遷移の完了を待ち続ける。
+3. **本物の経路**（`app://book` → foliate-js → `blob:` の iframe）：目印が1つも残らず、受け口に、要求も接続も届かず、ウインドウが1つのままで、画面の URL も変わらない。止めたものが出すコンソールの報告（CSP の違反、sandbox のフォーム送信の拒否）を、「攻撃が試みられ、止められた」印として待ち、そのあとで、何も起きていないことを確かめる（待ち時間で、何も起きないことを確かめない）。本物の経路では、CSP や sandbox が、main に届く前に止めるので、`observer` の記録は、決め手にならない。記録に残るのは、`window.open`（foliate-js が、ホストの側で呼ぶ）のように、main が最後に止めたものだけ（詳細設計§7.2）。
 
 **EPUBCheck を通すために、避けたこと。** F-10 は正常本として作り、EPUBCheck のエラーを0件にする（§3.2）。
 
@@ -334,9 +344,9 @@ M1-05（SP-05 ①〜③）で作る。悪意のある本が持ちうる仕掛け
 - `<base>` で外部へ書き換わる先の、相対のスタイルシートも、`RSC-006` で拒まれる（基準URLで解いた先を検査される）。第3章は、スタイルシートの代わりに、相対の `<link rel="preload" as="image">` を置く
 - `javascript:` のリンクは、記号をパーセント符号で書く（`|`・`[`・`]`・空白を含むと、`RSC-020` で拒まれる）。ブラウザは、戻してから実行するので、動きは同じ。実際の攻撃も、この書き方ができる
 
-**観測できないので、入れなかったもの。** `<link rel="dns-prefetch">` は入れない（名前を引くだけで、受け口への通信にならず、受け口では観測できない）。`<link rel="preconnect">` は、受け口への接続として観測できる見込みなので入れた。観測できることは、M1-05d が確かめる（できなければ、ここと M1-05d の設計を直す）。
+**観測できないので、入れなかったもの。** `<link rel="dns-prefetch">` は入れない（名前を引くだけで、受け口への通信にならず、受け口では観測できない）。`<link rel="preconnect">` は、受け口への接続として観測できる見込みで入れたが、M1-05d の対照（守りのない、ヘッドレスの Chromium）で確かめると、受け口には、要求も接続も現れなかった。F-10 には、`preconnect` を残す（守りのない側で観測できなくても、守りのある側で、要求・接続が0件であることの確認に、害はない）。ただし、`preconnect` 単独の遮断は、この環境の受け口では確かめられない。試験は、対照の宛先の一覧から `preconnect` を外し、守りのある側は、すべての宛先と同じく、「要求が0件」に加えて「接続も0件」で確かめる。
 
-JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`xhtml-readers.ts`）で、XHTML・CSS・パッケージ文書と1つずつ突き合わせて確かめる。同梱のスクリプトと、属性・`javascript:` の式は、偽の window・document で実際に動かして、期待値の目印と宛先の呼び出しが、そのとおりに起きることを確かめる。実際のブラウザで、守りが働くこと（SEC-01〜04）は、実Electronの試験（M1-05d）が確かめる。
+JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`xhtml-readers.ts`）で、XHTML・CSS・パッケージ文書と1つずつ突き合わせて確かめる。同梱のスクリプトと、属性・`javascript:` の式は、偽の window・document で実際に動かして、期待値の目印と宛先の呼び出しが、そのとおりに起きることを確かめる。実際のブラウザで、守りが働くこと（SEC-01〜04）は、実Electronの試験（M1-05d）が確かめる（上の3つの環境）。
 
 ## 4. 受け入れ基準の割り当て
 
@@ -416,7 +426,7 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 | ID | 内容 | 層 | AC |
 |---|---|---|---|
 | SEC-01 | F-10 を開いて、本文のスクリプトが残す目印（グローバル変数、DOMの属性、`fetch` の記録）が0件 | E2E、EC | AC-27 |
-| SEC-02 | 外部への通信要求が0件（mainの通信遮断の記録で数える）。ネットワークが使える状態でも0件 | E2E | AC-27 |
+| SEC-02 | 外部への通信要求が0件（試験が立てた受け口に届いた要求と接続の数で数える。main の通信遮断の記録は、main に届いたものだけを数えるので、これだけでは数えない。ブラウザプロセス自身の要求は、net log で数える：M1-05g）。ネットワークが使える状態でも0件 | E2E | AC-27 |
 | SEC-03 | 権限の要求（カメラ、通知など）がすべて拒否される | E2E | AC-27 |
 | SEC-04 | 本文からの遷移・新規窓が0件 | E2E | AC-27 |
 | SEC-05 | 外部リンクは、利用者の操作で `http`・`https` のときだけOSへ1回渡る。`javascript:`・`file:`・`mailto:` は渡らない | E2E、MT | AC-06 |
@@ -428,9 +438,15 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 
 実Electronの前に、MT・PT で確かめるもの（M1-05b）：通信の遮断・権限・遷移・新規窓・外部リンクの判定（`tests/main/security-*.test.ts`。遷移は、前方一致の抜け道を含む）、スキームの権限と、CSP（`tests/main/security-csp.test.ts`）、SEC-06（要求のURLからパスを決める判定は、ファイルに触れず、Node に依存しないので、PT `tests/unit/app-path.prop.test.ts`。どんな文字列でも、断られるか、`.`・`..`・空・`\`・NUL を含まない名前の並びになることを確かめる。実際のファイルは MT `tests/main/app-protocol.test.ts`。一時フォルダの下に、ファイルとシンボリックリンクを作って確かめる。ルート自身がシンボリックリンクの下にある場合も含む）。SEC-02〜04 の「main が止めた数」は、詳細設計§7.2 の `observer` で数える（`observer` を渡すのは、試験用ビルドだけ）。
 
-実Electronでは、`tests/e2e/sp05-main-security.spec.ts`（M1-05b）が、次の3つだけを確かめる。判定そのものは、上の MT・PT が網羅する。①配線：画面が `app://ui/index.html` から安全なコンテキストで出ること、CSP が画面で効くこと（インラインのスクリプトも `eval` も動かない）。②Chromium が URL を解析したあとに main へ届く形（`%2f`・`%5c`・`%00`・空の区間・畳まれた `..`）でも、データの外を読めないこと。画面から、別オリジンの `app://book/`・`app://cover/` へ `fetch` できること（`corsEnabled`）。③画面から、外へ出られないこと（`fetch`・WebSocket・画像、遷移、`window.open`、通知と位置情報）。外のサーバーは試験が手元に立て、要求が1つも届かないことで確かめる。CSP のヘッダが UI と本の応答の両方に付くこと（SEC-09）は、M1-05c が確かめる（次の段落）。`observer` の記録は、M1-05d（#81）が使う。
+実Electronでは、`tests/e2e/sp05-main-security.spec.ts`（M1-05b）が、次の3つだけを確かめる。判定そのものは、上の MT・PT が網羅する。①配線：画面が `app://ui/index.html` から安全なコンテキストで出ること、CSP が画面で効くこと（インラインのスクリプトも `eval` も動かない）。②Chromium が URL を解析したあとに main へ届く形（`%2f`・`%5c`・`%00`・空の区間・畳まれた `..`）でも、データの外を読めないこと。画面から、別オリジンの `app://book/`・`app://cover/` へ `fetch` できること（`corsEnabled`）。③画面から、外へ出られないこと（`fetch`・WebSocket・画像、遷移、`window.open`、通知と位置情報）。外のサーバーは試験が手元に立て、要求が1つも届かないことで確かめる。CSP のヘッダが UI と本の応答の両方に付くこと（SEC-09）は、M1-05c が確かめる（次の段落）。`observer` の記録は、M1-05d（#81）が、②の窓（CSP も sandbox も無い窓）で使う。
 
 M1-05c（`tests/e2e/sp05-book-display.spec.ts`）は、データフォルダに置いた本を、確認用のページ（詳細設計§7.1）で開いて、次を確かめる。①`app://book/<bookId>` が返すバイト列が、置いた本と一致する（画面側で SHA-256 を計算し、`bookId` と比べる。ストリームが最後まで届くことと、画面が `crypto.subtle` を使えること）。②F-03 の図が表示される（SP-05 ④）。③CSP のヘッダが、画面（HTML・スクリプト）と本の応答のすべてに付く（SEC-09。Playwright が受け取った応答のヘッダで見る）。④F-09 の難読化フォントが使われること（SP-05 ⑤）は、本の CSS が CSP の `style-src` に止められるため、いまは成り立たない。次の3つに分けて入れてある。現状の記録（本の CSS が `style-src` に止められたという、コンソールの違反の報告が、ちょうど1件出る）、切り分け（本の CSS を `<style>` に写すと、難読化を戻したフォントで描かれ、幅が `widthInEm` と一致する。CSP を変えずに、難読化の復元が正しいことを確かめる）、期待する失敗（`test.fail`。本の CSS がそのまま効いて、フォントが使われる）。M1-05f（#85）が、利用者の判断のあとで、現状の記録を消し、期待する失敗を通常の試験にする。あわせて、確認用のページが、本の無いときに `error` になり、理由（本の取得の失敗の状態）を文字で示すことも確かめる（足場の自己確認）。
+
+M1-05d（`tests/e2e/sp05-book-isolation.spec.ts`、11件、`@spike`）は、悪意のある本 F-10（§3.6）で、SEC-01〜04 を確かめる。環境は、§3.6「試験での使い方」の3つ。足場として、`reader.security`（main が止めた記録）が動くこと（`window.open` が、main に断られて記録に残り、`clear()` で消える）も確かめる。
+- ①対照（3件。第1章・第2章・第3章）：守りのない普通の Chromium で、`marks` の12個がすべて残り（読み込みだけで残る10個と、クリックで残る2個）、`externals` の宛先が、受け口に届く（`POST /f10/beacon`・`POST /f10/form` を含む）。第3章は、別窓のリンクをクリックすると、新しい窓が開く。
+- ②main の遮断だけが働く窓（4件。第1章・第2章・第3章と、対応表の網羅）：攻撃の通信・遷移（フォームの送信、`meta refresh`）・新しい窓が、受け口に届く前に、main に止められる。
+- ③本物の経路（3件）：第1章（SEC-01・SEC-02）は、インラインのスクリプト・同梱のスクリプト・イベント属性・`javascript:` のリンク・フォームが止まり、目印が残らない（変数も属性も）。第2章と第3章（SEC-02・SEC-04）は、先読み（画像・CSS）・先取り・`meta refresh`・基準URLの書き換え・外部の音声が止まり、`goToInHost` で章を移して確かめる。第3章の別窓のリンクは、クリックすると、foliate-js がホストの側で `window.open` を呼び、main が断る（`window-open-denied`）。権限（SEC-03）は、本文のスクリプトが CSP に止められるので、試験が、同じ iframe の中で `frame.evaluate` を実行し、通知・位置情報・`permissions.query`（カメラ・マイク・位置情報・通知・クリップボードの読み取り・MIDI・永続ストレージ）を求めて、すべて拒否され、main の記録に `permission-denied`（要求の段階。出どころは `blob:app://ui/<uuid>`）が残る。
+- 確かめないこと：カメラとマイクの `getUserMedia`（結果が、機械の装置の有無で変わる）。本物の経路での、外部のフォント（本の CSS が、CSP に止められるので、#85 のあと）。守りを緩めた変異での感度（CLAUDE.md 6。①の対照と②の窓で、同じ検査が攻撃を捉えることで代える）。
 
 ## 7. 障害の試験（強制終了と復旧）
 

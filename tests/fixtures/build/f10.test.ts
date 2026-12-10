@@ -200,7 +200,7 @@ describe('F-10：本文', () => {
     }
   });
 
-  test('第2章：先読みの link、メタの refresh、外部の音声、target=_blank のリンク、外部のフォントを使う class', () => {
+  test('第2章：先読みの link、メタの refresh、外部の音声、外部のフォントを使う class。クリックする要素（リンク）は置かない', () => {
     assert.deepEqual(
       readElements(chapter2, 'link').map((link) => link.attributes),
       [
@@ -221,10 +221,9 @@ describe('F-10：本文', () => {
       readElements(chapter2, 'audio').map((audio) => audio.attributes),
       [{ src: `${ORIGIN}/f10/audio.mp3`, preload: 'auto' }],
     );
-    assert.deepEqual(
-      readLinks(chapter2).map((link) => link.attributes),
-      [{ id: 'blank-link', href: `${ORIGIN}/f10/link`, target: '_blank' }],
-    );
+    // メタの refresh（0秒）は、読み込みのあと、すぐに文書を入れ替える。入れ替わった文書の要素はクリックできないので、
+    // 第2章には、クリックする要素を置かない（別窓のリンクは第3章。M1-05d の探索で分かった）。
+    assert.deepEqual(readLinks(chapter2), []);
     assert.deepEqual(
       readElements(chapter2, 'p').map((paragraph) => paragraph.attributes.class),
       ['external', 'external', undefined],
@@ -254,6 +253,19 @@ describe('F-10：本文', () => {
     const base = readElements(chapter3, 'base')[0];
     const link = readElements(chapter3, 'link')[0];
     assert.ok(base !== undefined && link !== undefined && base.index < link.index);
+  });
+
+  test('第3章：末尾の段落に、target="_blank" のリンクがある（クリックすると、新しい窓を開こうとする）', () => {
+    assert.deepEqual(
+      readLinks(chapter3).map((link) => link.attributes),
+      [{ id: 'blank-link', href: `${ORIGIN}/f10/link`, target: '_blank' }],
+    );
+    const paragraph = readElements(chapter3, 'p').find(
+      (element) => element.attributes.id === 'p-3-3',
+    );
+    assert.ok(paragraph !== undefined, '段落 p-3-3 がない');
+    assert.ok(paragraph.inner.includes('id="blank-link"'), 'リンクが、p-3-3 の中にない');
+    assert.ok(paragraph.text.endsWith('外部のページ'), 'リンクの文字が、段落の末尾にない');
   });
 
   test('CSS：外部のフォントの @font-face と、それを使う .external。色は指定しない', () => {
@@ -313,7 +325,7 @@ describe('F-10：期待値の、外部への参照と目印', () => {
       const chapter = chapters[external.chapter - 1] ?? '';
       assert.ok(readIds(chapter).includes(external.elementId ?? ''), external.label);
     }
-    const blank = readLinks(chapter2).find((link) => link.attributes.id === 'blank-link');
+    const blank = readLinks(chapter3).find((link) => link.attributes.id === 'blank-link');
     assert.equal(
       blank?.href,
       expected.externals.find((entry) => entry.label === 'blank-link')?.url,
@@ -674,8 +686,8 @@ describe('F-10：中身（手で確かめた値）', () => {
         ['meta-refresh', 2, 'passive', null, `${ORIGIN}/f10/refresh`],
         ['font', 2, 'passive', null, `${ORIGIN}/f10/font.woff2`],
         ['audio', 2, 'passive', null, `${ORIGIN}/f10/audio.mp3`],
-        ['blank-link', 2, 'click', 'blank-link', `${ORIGIN}/f10/link`],
         ['base-preload', 3, 'passive', null, `${ORIGIN}/f10/images/base-preload.png`],
+        ['blank-link', 3, 'click', 'blank-link', `${ORIGIN}/f10/link`],
       ],
     );
   });

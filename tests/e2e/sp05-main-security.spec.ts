@@ -1,6 +1,5 @@
-import { createServer, get } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { APP_UI_ENTRY_URL } from '../../src/shared/constants.ts';
+import { withBeacon } from './support/beacon.ts';
 import { expect, test, type ReaderApp } from './support/reader-app.ts';
 
 // SP-05（M1-05b）：main のセキュリティ設定と、`app` プロトコルを、実Electronで確かめる（docs/06 §3 SP-05、詳細設計§7.1〜§7.3）。
@@ -17,7 +16,7 @@ import { expect, test, type ReaderApp } from './support/reader-app.ts';
 //   実Electronで、置いた本のバイト列が届くことと、本が表示されることは、tests/e2e/sp05-book-display.spec.ts（M1-05c）が確かめる。
 // - 通信を止めた層（onBeforeRequest か CSP か）の見分け。どちらも、画面から見れば「届かない」だけで、試験は、
 //   外へ出ないこと（遮断の結果）を確かめる。層ごとの働きは、MT が確かめる。止めた記録を受ける差し込み口（observer）を
-//   実Electronで使う試験は、M1-05d（#81）が行う。
+//   実Electronで使う試験は、tests/e2e/sp05-book-isolation.spec.ts（M1-05d、#81）が行う。
 // - iframe と sendBeacon の遮断。完了を、決まった事象で待てない（iframe は、止められても load が来ることがあり、
 //   sendBeacon は、結果が返らない）。待ち時間で済ませると不安定になるので、MT に任せる。
 
@@ -94,69 +93,6 @@ function fetchFromPage(
     }
     return results;
   }, urls);
-}
-
-/** 外へ出ないことを確かめるための、手元のサーバー。届いた要求のパスを覚える。 */
-interface Beacon {
-  /** `http://127.0.0.1:<port>` */
-  readonly origin: string;
-  /** 届いた要求のパス。 */
-  readonly received: string[];
-  close(): Promise<void>;
-}
-
-// 1×1 の GIF。画像の読み込みが「届いたかどうか」を、onload と onerror で見分けるために返す
-const TINY_GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
-
-async function startBeacon(): Promise<Beacon> {
-  const received: string[] = [];
-  const server = createServer((request, response) => {
-    received.push(request.url ?? '');
-    // CORS で断られたのが、通信が止まった理由にならないように、許可しておく
-    response.setHeader('access-control-allow-origin', '*');
-    response.setHeader('content-type', 'image/gif');
-    response.end(TINY_GIF);
-  });
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = server.address() as AddressInfo;
-  return {
-    origin: `http://127.0.0.1:${String(port)}`,
-    received,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => {
-          resolve();
-        });
-      }),
-  };
-}
-
-/** 手元のサーバーに、試験のプロセスから要求を出す。サーバーが動いていて、要求が記録されることの確認（対照）に使う。 */
-function requestFromTest(url: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    get(url, (response) => {
-      response.resume();
-      response.once('end', resolve);
-    }).once('error', reject);
-  });
-}
-
-/** 手元のサーバーを動かして、試験の本体に渡す。試験の終わりに、必ず止める。対照として、サーバーが要求を記録することも確かめる。 */
-async function withBeacon(body: (beacon: Beacon) => Promise<void>): Promise<void> {
-  const beacon = await startBeacon();
-  try {
-    await requestFromTest(`${beacon.origin}/control`);
-    expect(beacon.received, '対照：試験のプロセスからの要求は、サーバーに届く').toEqual([
-      '/control',
-    ]);
-    beacon.received.length = 0;
-    await body(beacon);
-  } finally {
-    await beacon.close();
-  }
 }
 
 /** main の globalThis に置く、遷移の記録。evaluate の関数の中だけで使う。 */
@@ -336,7 +272,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
         }, beacon.origin);
 
         expect(outcome).toEqual({ fetched: 'blocked', socket: 'blocked', image: 'blocked' });
-        expect(beacon.received, 'サーバーには、何も届かない').toEqual([]);
+        expect(beacon.requests(), 'サーバーには、何も届かない').toEqual([]);
       });
     });
 
@@ -367,7 +303,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
           };
         });
         expect(page).toEqual({ href: APP_UI_ENTRY_URL, hello: 'Hello' });
-        expect(beacon.received, 'サーバーには、何も届かない').toEqual([]);
+        expect(beacon.requests(), 'サーバーには、何も届かない').toEqual([]);
       });
     });
 
@@ -391,7 +327,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
           BrowserWindow.getAllWindows().map((window) => window.webContents.getURL()),
         );
         expect(windows).toEqual([APP_UI_ENTRY_URL]);
-        expect(beacon.received, 'サーバーには、何も届かない').toEqual([]);
+        expect(beacon.requests(), 'サーバーには、何も届かない').toEqual([]);
       });
     });
   });
