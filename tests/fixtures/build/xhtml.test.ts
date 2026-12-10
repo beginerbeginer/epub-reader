@@ -159,6 +159,72 @@ describe('xhtmlDocument（本文の文書）', () => {
     assert.ok(xhtml.endsWith('</html>\n'));
     assert.ok(!xhtml.endsWith('\n\n'));
   });
+
+  // <base> は、URL を持つほかの要素より前になければ、効かない（HTML の決まり）。スタイルシートの link より前に置く。
+  test('head：<title> のあと、スタイルシートの前に、与えた順に、そのまま書く', () => {
+    const xhtml = xhtmlDocument({
+      title: 't',
+      language: 'ja',
+      stylesheets: ['../css/book.css'],
+      head: ['<base href="https://x.invalid/a/"/>', '<meta name="a" content="&amp;"/>'],
+      body: '',
+    });
+    assert.ok(
+      xhtml.includes(
+        lines(
+          '<title>t</title>',
+          '<base href="https://x.invalid/a/"/>',
+          '<meta name="a" content="&amp;"/>',
+          '<link rel="stylesheet" type="text/css" href="../css/book.css"/>',
+          '</head>',
+        ),
+      ),
+    );
+  });
+
+  test('head を省く、または空の配列なら、何も足さない', () => {
+    const plain = xhtmlDocument({ title: 't', language: 'ja', body: '<p>x</p>' });
+    assert.equal(xhtmlDocument({ title: 't', language: 'ja', head: [], body: '<p>x</p>' }), plain);
+    assert.ok(plain.includes(lines('<title>t</title>', '</head>')));
+  });
+
+  test('bodyAttributes：<body> に、与えた順に書く。値は、エスケープする', () => {
+    const xhtml = xhtmlDocument({
+      title: 't',
+      language: 'ja',
+      bodyAttributes: { onload: 'f("a")', class: 'x&y' },
+      body: '',
+    });
+    assert.ok(xhtml.includes('<body onload="f(&quot;a&quot;)" class="x&amp;y">\n'));
+  });
+
+  test('bodyAttributes を省く、または空なら、属性のない <body>', () => {
+    const plain = xhtmlDocument({ title: 't', language: 'ja', body: '' });
+    assert.equal(
+      xhtmlDocument({ title: 't', language: 'ja', bodyAttributes: {}, body: '' }),
+      plain,
+    );
+    assert.ok(plain.includes('<body>\n'));
+  });
+
+  test('bodyAttributes の名前は、属性名として使える文字だけ。ほかは、例外にする（名前はエスケープしないため）', () => {
+    for (const name of ['', 'a b', 'a"b', 'a=b', '1a', 'a>', 'a/']) {
+      assert.throws(
+        () =>
+          xhtmlDocument({ title: 't', language: 'ja', bodyAttributes: { [name]: 'x' }, body: '' }),
+        RangeError,
+        JSON.stringify(name),
+      );
+    }
+    assert.doesNotThrow(() =>
+      xhtmlDocument({
+        title: 't',
+        language: 'ja',
+        bodyAttributes: { 'epub:type': 'bodymatter', 'data-a.b_c': '1' },
+        body: '',
+      }),
+    );
+  });
 });
 
 describe('navDocument（目次の文書）', () => {

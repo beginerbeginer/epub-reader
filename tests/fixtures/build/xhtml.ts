@@ -55,8 +55,29 @@ export interface XhtmlDocument {
   readonly language: string;
   /** パッケージの中の、この文書からの相対の場所（`../css/book.css` など）。 */
   readonly stylesheets?: readonly string[];
+  /**
+   * <head> に足す要素（`<base/>`、`<link rel="preload" …/>`、`<meta/>` など）。XML として正しい文字列を渡す
+   * （エスケープは、渡す側の責任）。<title> のあと、スタイルシートの前に、与えた順に書く。
+   * <base> は、URL を持つほかの要素より前になければ効かないため、スタイルシートの前にした。
+   */
+  readonly head?: readonly string[];
+  /** <body> の属性（`onload` など）。値はエスケープして、与えた順に書く。名前は、属性名として使える文字だけ。 */
+  readonly bodyAttributes?: Readonly<Record<string, string>>;
   /** <body> の中身。XML として正しい文字列を渡す（エスケープは、渡す側の責任）。 */
   readonly body: string;
+}
+
+/** XML の属性名として使う文字（名前空間の接頭辞つきの `epub:type` も含む）。名前はエスケープしないので、ここで絞る。 */
+const ATTRIBUTE_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]*$/;
+
+function bodyStartTag(attributes: Readonly<Record<string, string>> = {}): string {
+  const written = Object.entries(attributes).map(([name, value]) => {
+    if (!ATTRIBUTE_NAME.test(name)) {
+      throw new RangeError(`属性名として使えない：${JSON.stringify(name)}`);
+    }
+    return ` ${name}="${escapeXml(value)}"`;
+  });
+  return `<body${written.join('')}>`;
 }
 
 /** EPUB 3 の XHTML 文書（XML 宣言、DOCTYPE、名前空間、言語、文字コード、タイトル、スタイルシート、本文）。 */
@@ -72,9 +93,10 @@ export function xhtmlDocument(document: XhtmlDocument): string {
     '<head>',
     '<meta charset="utf-8"/>',
     `<title>${escapeXml(document.title)}</title>`,
+    ...(document.head ?? []),
     ...stylesheets,
     '</head>',
-    '<body>',
+    bodyStartTag(document.bodyAttributes),
     document.body,
     '</body>',
     '</html>',

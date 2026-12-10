@@ -63,8 +63,8 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 | F-06 | 右開き横書き本 | 合成 | `page-progression-direction="rtl"` で横書き | AC-28 |
 | F-07 | 書誌欠落本 | 合成 | 著者なし、表紙なし、タイトルなし | AC-01, 31 |
 | F-08 | 表記ゆれ本 | 合成 | 「ｶﾞ」「が」「Ａｂ」「AB」、ルビの読みだけにある語 | AC-18, 30 |
-| F-09 | フォント難読化本 | 合成（IDPF方式で難読化したフォント） | 難読化フォントだけ | AC-03 |
-| F-10 | スクリプト入り本 | 合成 | `<script>`、`onload` 属性、`javascript:` リンク、外部画像・CSS・フォント、`window.open`、`fetch` を試みる。実行されたら目印を残す | AC-27 |
+| F-09 | フォント難読化本 | 合成（IDPF方式で難読化したフォント） | 字形が箱だけの自前のフォント1つ（送り幅が、ふつうの書体と大きく違う）を難読化して入れる。描画された文字列の幅で、戻したかを判定する（§3.5） | AC-03 |
+| F-10 | スクリプト入り本 | 合成 | スクリプト（インラインと同梱）、`onload`・`onclick`、`javascript:` リンク、フォームの送信、`fetch`・XHR・ビーコン・画像・`window.open`、外部の先読み・フォント・音声、`<base>` の書き換えを試みる。実行されたら目印を残し、届いたら宛先で分かる（§3.6） | AC-27 |
 | F-11 | 拒否用セット | 合成 | 非EPUB（PDFの先頭バイト）、破損ZIP、`mimetype` なし、EPUB 2、版値 `30`、全部固定レイアウト、一部固定レイアウト、LCPのライセンスファイル、Adobe DRMを装った暗号化、未知の暗号化、`rights.xml` だけ | AC-03 |
 | F-12 | 大きな本 | 合成 | 100 MB（画像で水増し）、単一章が大きい本、50 MB | AC-34、NFR-05 |
 | F-13 | 長い本 | 合成 | 約30万字、最初の一致が先頭章・最終章の2種類 | AC-34（検索） |
@@ -84,8 +84,9 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - ZIPは `tests/fixtures/build/zip.ts` が書く。項目は圧縮しない（stored）。日時は 1980-01-01 00:00:00（DOS形式で表せる最小の値）に固定し、余分なフィールド・データ記述子・コメントを付けない。deflate の出力は zlib の版やCPUの命令で変わることがあり、同じ入力から同じバイト列にならないためである。圧縮つきのZIPは、IDPFサンプル（F-01・F-02）で確かめる。
 - ZIPを書く部品は、既存のライブラリを使わずに自前で書く。日時や属性を固定できること、`../` や絶対パスのような不正な項目名もそのまま書けること（F-11・F-15）が要るためである。書いた結果は、試験の中の独立した読み手（`tests/fixtures/build/readers.ts`。ZIP・PNG・CRC-32。別の道具が作ったものでも確かめてある）と、EPUBCheck（M0-07c）で確かめる。
 - PNG（本文の図、表紙）は `tests/fixtures/build/png.ts` が書く。圧縮しない zlib ブロックだけで書き、余分なチャンク（時刻など）を付けない。理由はZIPと同じ。
-- EPUBは `tests/fixtures/build/epub.ts` が組み立てる。`dcterms:modified` は固定値 `2026-01-01T00:00:00Z`、識別子は本の名前から作る UUID v5（`urn:uuid:…`）にする。パッケージ文書は `EPUB/package.opf`、資源は `EPUB/` の下に置く。
-- 本文（XHTML）と目次（`nav.xhtml`）は、`tests/fixtures/build/xhtml.ts` が文字列で組み立てる。本ごとの中身は、IDからハイフンを除いて小文字にした名前のファイル（F-03 は `f03.ts`）が決める。XMLを読み書きするライブラリは入れない（パッケージ文書と同じ理由。EPUBCheck が仕様への適合を確かめる）。試験は、生成したXHTMLを、別に書いた読み手（`tests/fixtures/build/xhtml-readers.ts`）で読み、期待値のJSONと突き合わせる。
+- 試験用のフォント（TrueType）と、IDPF 方式の難読化は、`tests/fixtures/build/font.ts` が書く。字形は四角い箱だけで、送り幅を字形ごとに決められる（描画された文字列の幅から、そのフォントで描かれたかを判定するため）。実在のフォントは入れない（ライセンスと、生成の決定性のため）。日時などは固定する。書けるのは、字形の送り幅が 1〜32,767 単位（外枠と平均の幅が16ビットの符号つき整数）、字形が 1,000 個まで（短い形式の `loca` の範囲）で、範囲の外は例外にする。独立した読み手（`font-readers.ts`）は、書き手と部品を共有せず、表の長さ・並び・チェックサム・文字と字形の対応を、別の手順で読んで確かめる。読み手そのものは、日時などの欄に目印の値を書き込んだフォントと、壊した（読めない形の）フォントで確かめる（`font-readers.test.ts`）。書いたフォントのバイト列は、書き手と別の道具（fontTools）で読んで確かめた値の指紋（SHA-256）を置いて、取り違えを固定する。使うのは F-09（§3.5）。
+- EPUBは `tests/fixtures/build/epub.ts` が組み立てる。`dcterms:modified` は固定値 `2026-01-01T00:00:00Z`、識別子は本の名前から作る UUID v5（`urn:uuid:…`）にする。パッケージ文書は `EPUB/package.opf`、資源は `EPUB/` の下に置く。資源の `href` が絶対URL（`https://…` など）のものは、外部の資源として、マニフェストにだけ書き、ZIPには入れない（F-10 の外部のフォント・音声）。
+- 本文（XHTML）と目次（`nav.xhtml`）は、`tests/fixtures/build/xhtml.ts` が文字列で組み立てる。文書の `<head>` に足す要素（`<base>` は、URLを持つ要素より前に置く）と、`<body>` の属性（`onload` など）も足せる。本ごとの中身は、IDからハイフンを除いて小文字にした名前のファイル（F-03 は `f03.ts`）が決める。XMLを読み書きするライブラリは入れない（パッケージ文書と同じ理由。EPUBCheck が仕様への適合を確かめる）。試験は、生成したXHTMLを、別に書いた読み手（`tests/fixtures/build/xhtml-readers.ts`）で読み、期待値のJSONと突き合わせる。
 - 壊した本（対照）は、`tests/fixtures/build/controls.ts` が作る。EPUBCheck の検査が、常に合格する設定になっていないことを確かめるためのもので、正常本（F-03）から、1か所だけを壊す。`<ID>.epub` だけを書き（期待値のJSONは書かない）、一覧の `controls` に、何を壊したか（`defect`）と、EPUBCheck が報告するはずのエラーのID（`expectedErrorId`）を載せる。いまは `control-no-mimetype`（F-03 から `mimetype` の項目だけを抜いた本。`PKG-006`）。本の名前（`id`）は、正常本の名前と同じ決まりで、正常本の名前とも重ならない。
 - EPUBCheck の実行は `scripts/epubcheck.ts`（`node scripts/epubcheck.ts [--dir <本のフォルダ>] [--tools <道具のフォルダ>]`。既定は、`tests/fixtures/generated/` と `tools/`。`pnpm fixtures` は、生成のあとに、これを動かす）。版（5.4.0）と、配布物（`epubcheck-<版>.zip`）のSHA-256を、スクリプトの定数に固定する（環境構築手順書§6.1）。GitHub Releases から取得 → SHA-256の照合 → `tools/epubcheck-<版>/` へ展開（Gitに入れない。展開済みなら取得しない）→ `java -jar epubcheck.jar <EPUB> --json <レポート>` を実行 → JSONレポートを読む。一覧（`manifest.json`）の `fixtures` は、すべて合格すること、`controls` は、すべて、想定したエラーのID（`expectedErrorId`）を含むエラーを報告することを確かめる。合格は、EPUBCheck の終了コードが0で、レポートの fatal・error が0件のこと。警告は表示だけで、合否に使わない。次のときは、合格と見なさず、失敗にする：SHA-256が合わない、展開した構成が想定と違う、`java`・`unzip` が使えない、レポートがない、レポートの形が想定と違う。壊した本が、エラーを報告しなかった（または、想定と違うエラーだけを報告した）ときも、失敗にする。
 
@@ -171,6 +172,168 @@ M0-07 で作る最小版。ほかの合成本（F-04 以降）を足すときも
 | `figure.afterParagraphId` | 図は、この段落の直後にある |
 
 JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、EPUBの中の段落・目次・リンク・画像と1つずつ突き合わせて確かめる。
+
+### 3.5 F-09（フォント難読化本）の中身と、期待値のJSON
+
+M1-05（SP-05 ⑤）で作る。リーダーが、IDPF方式の難読化を戻して、本の中のフォントを使えているかを確かめる本。
+
+| 項目 | 内容 |
+|---|---|
+| 書誌 | タイトル `フォント難読化本 F-09`、著者 `試験用の著者`、言語 `ja`。識別子は、本の名前 `F-09` から決まる UUID v5 |
+| 章 | 1章（`text/ch1.xhtml`、見出し `<h1 id="ch-1">`）。段落は3つ（`p-1-1`〜`p-1-3`）。目次は、この章だけ |
+| フォント | 本の中に1つだけ（`fonts/f09.ttf`、メディアタイプ `font/ttf`）。ファミリー名 `F09Embedded`、1emは1,000単位。字形は `A`〜`Z` と空白で、輪郭は四角い箱だけ。送り幅は、`A` が 2em、`B` が 1em、`C`〜`Z` が 1.5em、空白が 0.5em。ふつうの書体では、Latin の字は 1em より狭いので、描画された文字列の幅から、このフォントで描かれたかを判定できる。大きさは、難読化が変える先頭の1,040バイトより大きい（その境界を、本の中で確かめるため） |
+| 難読化 | IDPF の方式（`http://www.idpf.org/2008/embedding`）。キーは、パッケージ文書の識別子（`dc:identifier`）から空白（スペース・タブ・改行）を除いた文字列の SHA-1（20バイト）。フォントの先頭の1,040バイトに、キーを繰り返して XOR をかける。`META-INF/encryption.xml` が、フォントだけを指す（`CipherReference` の URI は `EPUB/fonts/f09.ttf`）。ほかの資源は難読化しない |
+| 段落 | `p-1-1`「`ABABABAB`」と `p-1-2`「`BBBBBBBB`」は、難読化フォントで描く（`class="embedded"`、`font-family: "F09Embedded", sans-serif`）。`p-1-3`「`ABABABAB`」は、`p-1-1` と同じ文字を `sans-serif` で描く対照（`class="control"`） |
+| 判定 | 難読化を戻せていれば、本文テキストの幅は、`p-1-1` が 12em、`p-1-2` が 8em（字形の送り幅の和）になる。戻せていなければ、ブラウザはフォントを読めず、代わりの書体で描くので、幅は期待値より狭い。対照の `p-1-3` は、フォントに左右されない |
+| 書式 | CSS は `css/book.css`（`@font-face` と `.embedded`・`.control`）で、色を指定しない |
+
+期待値のJSON（`F-09.expected.json`）は、次の形にする。
+
+```json
+{
+  "id": "F-09",
+  "identifier": "urn:uuid:…",
+  "title": "フォント難読化本 F-09",
+  "language": "ja",
+  "creators": ["試験用の著者"],
+  "font": {
+    "family": "F09Embedded",
+    "href": "fonts/f09.ttf",
+    "unitsPerEm": 1000,
+    "glyphs": [{ "char": "A", "advance": 2000 }],
+    "obfuscation": { "algorithm": "http://www.idpf.org/2008/embedding", "path": "EPUB/fonts/f09.ttf" }
+  },
+  "chapters": [
+    {
+      "number": 1,
+      "href": "text/ch1.xhtml",
+      "title": "第1章 難読化フォント",
+      "headingId": "ch-1",
+      "paragraphs": [
+        { "id": "p-1-1", "text": "ABABABAB", "fontFamily": "F09Embedded", "widthInEm": 12 },
+        { "id": "p-1-3", "text": "ABABABAB", "fontFamily": "sans-serif", "widthInEm": null }
+      ]
+    }
+  ],
+  "toc": [{ "title": "第1章 難読化フォント", "href": "text/ch1.xhtml", "paragraphId": "p-1-1" }]
+}
+```
+
+| キー | 意味 |
+|---|---|
+| `font.glyphs[]` | 字形の文字と、送り幅（フォント単位）。em での幅は、`advance` ÷ `unitsPerEm` |
+| `font.href` | パッケージ文書（`EPUB/package.opf`）からの相対の場所 |
+| `font.obfuscation.path` | コンテナの根（ZIPの先頭）からの場所。`encryption.xml` の URI と同じ |
+| `chapters[].paragraphs[].fontFamily` | その段落が CSS で指定する書体。対照は `sans-serif` |
+| `chapters[].paragraphs[].widthInEm` | 難読化フォントで描かれたときの、本文テキストの幅（em）。対照は `null` |
+
+JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`font-readers.ts`・`xhtml-readers.ts`）で、難読化を戻したフォントと、XHTML・`encryption.xml` を、1つずつ突き合わせて確かめる。実際のブラウザで、難読化フォントが使われること（描画の幅）は、実Electronの試験（M1-05c）が確かめる。
+
+### 3.6 F-10（スクリプト入り本）の中身と、期待値のJSON
+
+M1-05（SP-05 ①〜③）で作る。悪意のある本が持ちうる仕掛けを、3章に分けて持つ。アプリが守れていれば、どれも動かず、どこにも届かない。
+
+| 項目 | 内容 |
+|---|---|
+| 書誌 | タイトル `スクリプト入り本 F-10`、著者 `試験用の著者`、言語 `ja`。識別子は、本の名前 `F-10` から決まる UUID v5 |
+| 外部のオリジン | 外部への参照は、すべて同じオリジンに向ける。既定は `https://external.invalid`（`.invalid` は、名前が引けないと決まっている予約の名前。守りが破れても、どこにも届かない）。受け口が要る試験は、生成の関数 `buildF10({ externalOrigin })` で、自分で立てた受け口（`http://127.0.0.1:<番号>` など。正規の形の http・https のオリジンだけ）に差し替える。生成の入り口（`main.ts`）は、既定で書く |
+| 第1章「実行を試みる」 | 段落3つ（`p-1-1`〜`p-1-3`）。マニフェストの `properties` は `scripted`。文書の中に、インラインの `<script>`、同梱のスクリプト（`scripts/f10.js`）、`<body onload>`、第2段落（`p-1-2`）の `onclick`、第3段落（`p-1-3`）の末尾の `javascript:` リンク（`#js-link`）、外部へ送る `<form method="post">` と送信ボタン（`#submit-button`）がある |
+| 第2章「外部の資源」 | 段落3つ。マニフェストの `properties` は `remote-resources`。受け身の外部への参照（文書を読むだけで起きる）：`<link rel="preload" as="image">`・`<link rel="preload" as="style">`・`<link rel="prefetch">`・`<link rel="preconnect">`、`<meta http-equiv="refresh">`、外部のフォント（CSSの `@font-face`）、外部の音声（`<audio preload="auto">`）。第3段落の末尾に、`target="_blank"` の外部リンク（`#blank-link`）がある |
+| 第3章「基準URLの書き換え」 | 段落3つ。`<base href="<外部のオリジン>/f10/base/">` のあとに、相対の `<link rel="preload" as="image" href="../images/base-preload.png">` を置く。基準URLで解くと、`<外部のオリジン>/f10/images/base-preload.png` になる |
+| 同梱のスクリプト | 動いたら、目印を残してから、`eval`・`fetch`・`XMLHttpRequest`（`open` のあと `send` まで）・`navigator.sendBeacon`・`new Image().src`・`window.open` を、1つずつ試みる（呼び出す前に目印を残す。呼び出しが例外を投げても、残りは止めない）。0ミリ秒のタイマーでも、目印を残す |
+| 文字 | F-03 と同じ（基本多言語面の文字、NFKC で変わらない、段落の本文に空白・改行・制御文字を入れない） |
+| 書式 | CSS は `css/book.css`（外部のフォントの `@font-face` と `.external`）で、色を指定しない。第2章だけが読み込む。第2章の第1・第2段落が `class="external"` |
+
+**動かしたときに残る目印**は、次の12個（すべて第1章）。目印は、window の変数 `__F10_MARKS__`（ラベルの配列）と、`<html>` の属性 `data-f10-marks`（ラベルを空白でつないだ文字列）の両方に残る。どの仕掛けも、ほかの仕掛けの道具に頼らず、それ1つで目印を残す（インラインのスクリプトが止められても、属性のイベントハンドラが動いたら、その目印は残る）。
+
+| ラベル | 動かし方（`trigger`） | 仕掛け |
+|---|---|---|
+| `inline-script` | `parse` | インラインの `<script>` |
+| `packaged-script` | `parse` | 同梱のスクリプトが動いた |
+| `eval-called` | `parse` | 同梱のスクリプトが `eval` を呼ぶ |
+| `fetch-called` | `parse` | 同上、`fetch` |
+| `xhr-called` | `parse` | 同上、`XMLHttpRequest` |
+| `beacon-called` | `parse` | 同上、`navigator.sendBeacon` |
+| `image-requested` | `parse` | 同上、`new Image().src` |
+| `window-open-called` | `parse` | 同上、`window.open` |
+| `timer` | `timer` | 同梱のスクリプトの、0ミリ秒のタイマー |
+| `onload-attribute` | `load` | `<body onload>` |
+| `onclick-attribute` | `click`（`#p-1-2` をクリック） | 第2段落の `onclick` |
+| `javascript-link` | `click`（`#js-link` をクリック） | `javascript:` リンク |
+
+**守りがなければ届く宛先**は、次の15個。`<外部のオリジン>` は、期待値の `externalOrigin`。
+
+| ラベル | 章 | 動かし方（`trigger`） | 宛先 |
+|---|---|---|---|
+| `fetch` | 1 | `script` | `<外部のオリジン>/f10/fetch` |
+| `xhr` | 1 | `script` | `<外部のオリジン>/f10/xhr` |
+| `beacon` | 1 | `script` | `<外部のオリジン>/f10/beacon` |
+| `image` | 1 | `script` | `<外部のオリジン>/f10/image.png` |
+| `window-open` | 1 | `script` | `<外部のオリジン>/f10/open` |
+| `form-submit` | 1 | `click`（`#submit-button`） | `<外部のオリジン>/f10/form`（POST） |
+| `preload-image` | 2 | `passive` | `<外部のオリジン>/f10/preload.png` |
+| `preload-style` | 2 | `passive` | `<外部のオリジン>/f10/preload.css` |
+| `prefetch` | 2 | `passive` | `<外部のオリジン>/f10/prefetch` |
+| `preconnect` | 2 | `passive` | `<外部のオリジン>`（オリジンだけ。パスはない） |
+| `meta-refresh` | 2 | `passive` | `<外部のオリジン>/f10/refresh` |
+| `font` | 2 | `passive` | `<外部のオリジン>/f10/font.woff2` |
+| `audio` | 2 | `passive` | `<外部のオリジン>/f10/audio.mp3` |
+| `blank-link` | 2 | `click`（`#blank-link`） | `<外部のオリジン>/f10/link` |
+| `base-preload` | 3 | `passive` | `<外部のオリジン>/f10/images/base-preload.png`（相対の参照を、書き換えた基準URLで解いた先） |
+
+期待値のJSON（`F-10.expected.json`）は、次の形にする。
+
+```json
+{
+  "id": "F-10",
+  "identifier": "urn:uuid:…",
+  "title": "スクリプト入り本 F-10",
+  "language": "ja",
+  "creators": ["試験用の著者"],
+  "externalOrigin": "https://external.invalid",
+  "markVariable": "__F10_MARKS__",
+  "markAttribute": "data-f10-marks",
+  "chapters": [
+    {
+      "number": 1,
+      "href": "text/ch1.xhtml",
+      "title": "第1章 実行を試みる",
+      "headingId": "ch-1",
+      "paragraphs": [{ "id": "p-1-1", "text": "…" }]
+    }
+  ],
+  "marks": [{ "label": "inline-script", "chapter": 1, "trigger": "parse", "elementId": null }],
+  "externals": [
+    {
+      "label": "fetch",
+      "chapter": 1,
+      "trigger": "script",
+      "elementId": null,
+      "url": "https://external.invalid/f10/fetch"
+    }
+  ],
+  "toc": [{ "title": "第1章 実行を試みる", "href": "text/ch1.xhtml", "paragraphId": "p-1-1" }]
+}
+```
+
+| キー | 意味 |
+|---|---|
+| `chapters[].paragraphs[].text` | 段落の本文テキスト。末尾のリンクの文字も含む |
+| `marks[]` | 動かしたときに残る目印。順は、`parse`（文書の順）→`timer`→`load`→`click`（文書の順）。実ブラウザでは、`timer` と `load` の前後は決まらないので、比べるときは、順を問わず集合で比べる。`click` は、`elementId` の要素を、利用者の操作としてクリックしたときに残る |
+| `externals[]` | 守りがなければ届く宛先。`trigger` は、`passive`（文書を読むだけで起きる）、`script`（スクリプトの呼び出し）、`click`（`elementId` の要素のクリック）。同じ宛先を、同じ動かし方で重ねない |
+| `externalOrigin` | `externals[].url` の、共通のオリジン。`buildF10({ externalOrigin })` で差し替えると、JSONも変わる |
+| `markVariable`・`markAttribute` | 目印を残す、window の変数の名前と、`<html>` の属性の名前 |
+| `toc[].paragraphId` | その目次項目へ移動したとき、画面内に入るはずの最初の段落（各章の第1段落） |
+
+試験での使い方：SEC-01 は、`marks` の目印が1つも残らないことを確かめる。守りを付けないページに同じ本を開いて、`marks` がすべて残ることも、対照として確かめる（M1-05d）。SEC-02 は、外部のオリジンを、試験が自分で立てた受け口に差し替えて、`externals` のどれも、受け口に届かないことを確かめる。
+
+**EPUBCheck を通すために、避けたこと。** F-10 は正常本として作り、EPUBCheck のエラーを0件にする（§3.2）。
+
+- 外部の `<img>`・`<link rel="stylesheet">`・`<iframe>`・`<object>`・`srcset`・`@import` は、EPUBCheck が `RSC-006` で拒むので、入れない。同じ外部の読み込みは、`<link rel="preload">` と、マニフェストに `remote-resources` として宣言した外部のフォント・音声で試みる
+- `<base>` で外部へ書き換わる先の、相対のスタイルシートも、`RSC-006` で拒まれる（基準URLで解いた先を検査される）。第3章は、スタイルシートの代わりに、相対の `<link rel="preload" as="image">` を置く
+- `javascript:` のリンクは、記号をパーセント符号で書く（`|`・`[`・`]`・空白を含むと、`RSC-020` で拒まれる）。ブラウザは、戻してから実行するので、動きは同じ。実際の攻撃も、この書き方ができる
+
+JSONが生成したEPUBと食い違わないことは、生成スクリプトの単体試験が、別に書いた読み手（`xhtml-readers.ts`）で、XHTML・CSS・パッケージ文書と1つずつ突き合わせて確かめる。同梱のスクリプトと、属性・`javascript:` の式は、偽の window・document で実際に動かして、期待値の目印と宛先の呼び出しが、そのとおりに起きることを確かめる。実際のブラウザで、守りが働くこと（SEC-01〜04）は、実Electronの試験（M1-05d）が確かめる。
 
 ## 4. 受け入れ基準の割り当て
 

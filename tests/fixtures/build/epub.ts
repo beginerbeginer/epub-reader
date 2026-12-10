@@ -30,9 +30,13 @@ const FIXTURE_NAMESPACE = '4d3f0a3e-8a7b-5c11-9e2d-6f1b7a0c5e42';
 export interface EpubResource {
   /** マニフェストの id。spine が指す。 */
   readonly id: string;
-  /** パッケージ文書からの相対の場所（例：`text/ch1.xhtml`）。ZIP の中では `EPUB/` の下に置く。 */
+  /**
+   * パッケージ文書からの相対の場所（例：`text/ch1.xhtml`）。ZIP の中では `EPUB/` の下に置く。
+   * 絶対URL（`https://…`）なら、EPUB の外にある資源（リモート資源）。マニフェストにだけ書き、ZIP には入れない。
+   */
   readonly href: string;
   readonly mediaType: string;
+  /** 中身。リモート資源（絶対URL）では使われない（空でよい）。 */
   readonly data: string | Uint8Array;
   /** マニフェストの properties（`nav`、`cover-image`、`svg` など）。 */
   readonly properties?: readonly string[];
@@ -140,20 +144,28 @@ export function packageOpf(spec: EpubSpec): string {
   );
 }
 
+/** スキーム（`https:` など）で始まる、絶対URLか。`text/a:b.xhtml` のように、コロンの前に `/` があれば、相対。 */
+function isAbsoluteUrl(href: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(href);
+}
+
 /**
  * ZIP の項目の並びにする。先頭は mimetype（EPUB の決まり）、次が container.xml、パッケージ文書、
  * 資源（与えた順）。F-11 のように、ほかの項目（暗号化の記述など）を足したいときは、
  * この並びのあとに足して、writeZip に渡す。
+ * 絶対URLの資源（リモート資源）は、パッケージ文書のマニフェストにだけ書き、項目にしない。
  */
 export function epubEntries(spec: EpubSpec): ZipEntry[] {
   return [
     { name: 'mimetype', data: MIMETYPE },
     { name: 'META-INF/container.xml', data: containerXml() },
     { name: PACKAGE_PATH, data: packageOpf(spec) },
-    ...spec.resources.map((resource) => ({
-      name: `${PACKAGE_DIRECTORY}/${resource.href}`,
-      data: resource.data,
-    })),
+    ...spec.resources
+      .filter((resource) => !isAbsoluteUrl(resource.href))
+      .map((resource) => ({
+        name: `${PACKAGE_DIRECTORY}/${resource.href}`,
+        data: resource.data,
+      })),
   ];
 }
 
