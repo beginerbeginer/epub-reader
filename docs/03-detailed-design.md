@@ -623,7 +623,8 @@ declare function resolveDevServerOrigin(input: {
 - **外部リンク（`target="_blank"`）**：foliate-js は、本文の中のリンクのクリックを、本文の中で自分で受けて（`preventDefault()`）、外部のリンクなら、`external-link` を出す。この知らせが取り消されなければ、ホスト（画面。iframe の sandbox の外）で `window.open(href, '_blank')` を呼ぶ。この呼び出しを、上の「新規窓」の `setWindowOpenHandler` が断る（`observer` に `window-open-denied` が残る）。アダプタ（M3-06）は、`external-link` を必ず取り消し、`EngineEvent` の `external-link` に変えて、利用者の操作として `shell:openExternal` へ渡す（SEC-05）。取り消さないと、foliate-js の `window.open` と、main の遮断に頼る形になる。
 - **`<meta http-equiv="refresh">`**：読み込みのあと、章の文書を外部のURLへ入れ替えようとする。入れ替えは、CSP の `frame-src 'self' blob:` が止める。ただし、止まった文書は、エラーのページ（`chrome-error://chromewebdata/`）になり、その章は読めなくなる。攻撃は止まるが、章が壊れる。本文の無害化（基本設計§8.1 層2）が、`meta http-equiv="refresh"` を取り除くかは、M3-06 で決める（§16）。
 - **`observer` が数えるのは、main に届いたものだけ**：CSP や、iframe の sandbox が、main に届く前に止めた攻撃は、記録に入らない。本物の経路で記録に残るのは、`window.open` のように、main が最後に止めたものだけ。だから、本物の経路の「止めた」の確認は、受け口に要求も接続も届かないこと、目印が残らないこと、CSP などが出す違反の報告で行う。main の遮断が、それだけで働くことは、CSP も sandbox も無い窓（`data:` のページ）で確かめた。
-- **ブラウザプロセスが自分で出す要求は、遮断の外にある**：`webRequest` の `onBeforeRequest` は、画面・本文・遷移の要求を見る。ブラウザプロセスが自分で出す要求は、見えない。Linux の試験用ビルドは、起動すると、スペルチェックの辞書（`https://redirector.gvt1.com/edgedl/chrome/dict/en-us-10-2.bdic`）を取りにいく。`observer` の記録は空のままで、要求は、取り消されずに、ネットワークへ出た（net log で確かめた。この環境では、プロキシが拒否した）。macOS は、OS のスペルチェックを使うので、辞書を取りにいかない見込みだが、確かめていない。SEC-02 の「0件」を、`observer` の記録だけで数えないのは、このため。確かめるのは、M1-05g（#87）。
+- **ブラウザプロセスが自分で出す要求は、遮断の外にある**：`webRequest` の `onBeforeRequest` は、画面・本文・遷移の要求を見る。ブラウザプロセスが自分で出す要求は、見えない。Linux の試験用ビルドは、起動すると、スペルチェックの辞書（`https://redirector.gvt1.com/edgedl/chrome/dict/en-us-10-2.bdic`）を取りにいく。`observer` の記録は空のままで、要求は、取り消されずに、ネットワークへ出た（net log で確かめた。この環境では、プロキシが拒否した）。macOS は、OS のスペルチェックを使うので、辞書を取りにいかない。SEC-02 の「0件」を、`observer` の記録だけで数えないのは、このため。M1-05g（#87）が、Chromium の通信の記録（net log。起動引数 `--log-net-log=<ファイル>`）で、アプリ全体の外向きの要求を数える。net log は、ネットワークの層で記録するので、遮断をすり抜けた要求も、ブラウザプロセスが自分で出した要求も、見える。逆に、遮断が取り消した要求は、ネットワークの層に届く前に止まるので、net log に出ない（既定のセッションの `net.fetch`・`session.fetch`・`net.request` が `ERR_BLOCKED_BY_CLIENT` になり、受け口にも net log にも残らないことを、対照の試験で確かめた）。確かめた結果：起動から本（F-03）の表示まで、net log の外向きの URL は、Linux では辞書の取得の1件だけで、ほかは0件。macOS は、既知の差を持たない（1件でも出れば、試験が失敗する）。CI の `macos` ジョブが、毎回確かめる。
+- **遮断は、既定のセッションにだけ掛かる**：別のパーティションのセッション（`session.fromPartition`）から出した要求は、遮断されずに、ネットワークへ出る（対照の試験で確かめた）。製品は、別のセッションを作らない。作って要求を出せば、net log の試験が、外向きの URL として見つける。
 - **本の CSS は、いまは読み込まれない**：`style-src` に止められるので、外部のフォントの宣言まで届かない（M1-05c。#85）。本の中の外部のフォント（`font.woff2`）が、本物の経路で止まることは、#85 の判断のあとで確かめる。
 
 あえてやらなかったこと。
@@ -1075,7 +1076,6 @@ interface ExportService {
 | 本文の無害化が、差し込み口（book の `transformTarget` の `data` イベント。SP-00 ⑦で確認）で、実際に効くか（基本設計§8.1 層2） | SP-05 |
 | `style-src 'unsafe-inline'` を外せるか（§7.2） | SP-05 |
 | `style-src` に `blob:` を足すか、本の CSS を `<style>` に埋め込むか（本の CSS が `blob:` の URL で、止まる。§7.2） | M1-05f（#85。利用者の判断） |
-| ブラウザプロセス自身の外向きの要求（スペルチェックの辞書の取得など）が、macOS で0件か。通信の遮断（§7.2）は、これを見ない | M1-05g（#87。net log を使った試験） |
 | 本文の無害化（基本設計§8.1 層2）が、`<meta http-equiv="refresh">` を取り除くか（取り除かないと、CSP が入れ替えを止めても、その章が、エラーのページになる。§7.2） | M3-06 |
 | 章の読み込み中に画面の大きさの通知が重なると出る foliate-js の例外（SP-00 ⑤）を、許すか、`patches/foliate-js/` で直すか（直すなら、`View.render` が、本文のない文書では何もしない） | M3-06 |
 | 半角カナと濁点の書記素の扱い（§10.2） | 単体試験 |

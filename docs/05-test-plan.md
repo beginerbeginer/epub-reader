@@ -42,7 +42,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 
 実Electronの試験（E2E。性能の PERF も同じ）は、本番とは別の試験用ビルド（`pnpm build:e2e`。出力は `out-e2e/`）を起動する。本番のビルド（`pnpm build`、`out/`）には、試験用の仕掛けが入らない。仕組みは詳細設計§7.1、置き換えの決まりは詳細設計§15。
 
-- 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。⑤呼ぶ側が `environment` で渡した環境変数を、アプリの環境に足す（補助が決めた値より、あとに足すので、上書きできる。試験用ビルドに起動を断らせる試験や、のちの、試験用の仕掛けを動かす環境変数に使う）。
+- 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。⑤呼ぶ側が `environment` で渡した環境変数を、アプリの環境に足す（補助が決めた値より、あとに足すので、上書きできる。試験用ビルドに起動を断らせる試験や、のちの、試験用の仕掛けを動かす環境変数に使う）。⑥呼ぶ側が `args` で渡した起動引数（Chromium のスイッチなど）を、補助が決めた引数のあとに足す（試験用ビルドの入口は、必ず最後。通信の記録を取る `--log-net-log=<ファイル>` に使う）。
 - 試験用ビルドが無いとき（`out-e2e/main/index.js` が無い）は、補助が「先に `pnpm build:e2e` を動かす」と示して、落ちる。
 - 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。起動に失敗したとき（`_electron.launch` が例外を投げたとき）は、補助が作った一時フォルダを、その場で消し、元の例外をそのまま投げ直す（Playwright は、起動に失敗すると、プロセスを止めてから例外を投げるので、消したあとにアプリが書き込むことはない）。呼ぶ側が `userDataDir` で渡したフォルダは、呼ぶ側のものなので、消さない。
 - 本を表示する試験のための、確認用のページと、本の置き場（M1-05c）：試験用ビルドだけに、本を `<foliate-view>` で表示するページ（`app://ui/adapters/foliate/e2e-host.html?book=<bookId>`）が入り、`dataRoot` が、`<userData>/ReaderData/sets/e2e` を指す（詳細設計§7.1）。試験は、補助 `tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、試験データの本を、その置き場に置く（`bookId` は、本のバイト列の SHA-256）。置いて、ページで開いて、`ready` まで待つ補助が `tests/e2e/support/book-host.ts` の `openBookInHost(reader, epubPath)`（`error` になったときは、ページが示した理由を添えて、例外にする）、本文（blob: の URL の iframe）のフレームを、指定した要素で取る補助が `bookFrameWith(window, id)`。アダプタ（M3-06）と、有効世代（M2-03・M2-04）ができたら、実際の画面と置き場を使う試験に置き換える。
@@ -52,6 +52,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
   - `tests/e2e/support/console-log.ts`：ページ（本文の iframe を含む）のコンソールの文面を集める（`collectConsole(page)`。`texts()`・`count(pattern)`）。CSP や iframe の sandbox が出す違反の報告を、「攻撃が試みられ、止められた」印として待つために使う。文面は Chromium の版で変わりうる：Electron を上げたら、試験の正規表現（`sp05-book-isolation.spec.ts` の `REPORT`）を見直す。
   - `reader.security`（`reader-app.ts`）：main が止めた・断ったことの記録（詳細設計§7.1「止めた記録」）を読む `events()`、空にする `clear()`。
   - `book-host.ts` の `openBookBytesInHost(reader, bytes)`（バイト列の本を置いて、確認用のページで開く）と `goToInHost(window, href)`（確認用のページの `view.goTo`。`href` は、zip の根からの道筋 `EPUB/text/ch2.xhtml`。パッケージ文書からの相対の `text/ch2.xhtml` だと、黙って何も起きない）。`book-store.ts` の `placeBookBytes(userDataDir, bytes)`。
+- ブラウザプロセスの通信の試験のための補助（M1-05g）：`tests/e2e/support/net-log.ts`。Chromium の通信の記録（net log）を読む。`withNetLogFile(body)`（記録の置き場の一時フォルダと、起動の引数 `--log-net-log=<パス>` を渡し、終わると消す）、`readFinishedNetLog(path)`（アプリを閉じたあと、記録が JSON として読めるまで待って、要求の URL を、重複なしで、初めて出た順に返す。記録は、アプリの終了のときに書き終わる）、`externalUrls(urls)`（`app:`・`blob:`・`data:`・`devtools:` 以外の URL。読めない URL も含める）、`splitKnownDifferences(urls, platform)`（Linux のスペルチェックの辞書の取得だけを、既知の差として分ける。宛先・種類・パスの形まで、完全に合うものだけで、macOS は、何も分けない）。読み方そのものは、`tests/e2e/net-log.spec.ts`（`@env`、23件）が確かめる。
 - 技術スパイク SP-07a が、この仕組みの成立を確かめる（`tests/e2e/sp07a-electron-automation.spec.ts`。記録は `docs/spikes/SP-07a.md`）。
 
 ## 3. 試験データ
@@ -426,7 +427,7 @@ JSONが生成したEPUBと食い違わないことは、生成スクリプトの
 | ID | 内容 | 層 | AC |
 |---|---|---|---|
 | SEC-01 | F-10 を開いて、本文のスクリプトが残す目印（グローバル変数、DOMの属性、`fetch` の記録）が0件 | E2E、EC | AC-27 |
-| SEC-02 | 外部への通信要求が0件（試験が立てた受け口に届いた要求と接続の数で数える。main の通信遮断の記録は、main に届いたものだけを数えるので、これだけでは数えない。ブラウザプロセス自身の要求は、net log で数える：M1-05g）。ネットワークが使える状態でも0件 | E2E | AC-27 |
+| SEC-02 | 外部への通信要求が0件（試験が立てた受け口に届いた要求と接続の数で数える。main の通信遮断の記録は、main に届いたものだけを数えるので、これだけでは数えない。ブラウザプロセス自身の要求は、net log で、起動から本を開くまでを数える：M1-05g。`sp05-network-egress.spec.ts`）。ネットワークが使える状態でも0件 | E2E | AC-27 |
 | SEC-03 | 権限の要求（カメラ、通知など）がすべて拒否される | E2E | AC-27 |
 | SEC-04 | 本文からの遷移・新規窓が0件 | E2E | AC-27 |
 | SEC-05 | 外部リンクは、利用者の操作で `http`・`https` のときだけOSへ1回渡る。`javascript:`・`file:`・`mailto:` は渡らない | E2E、MT | AC-06 |
@@ -447,6 +448,12 @@ M1-05d（`tests/e2e/sp05-book-isolation.spec.ts`、11件、`@spike`）は、悪�
 - ②main の遮断だけが働く窓（4件。第1章・第2章・第3章と、対応表の網羅）：攻撃の通信・遷移（フォームの送信、`meta refresh`）・新しい窓が、受け口に届く前に、main に止められる。
 - ③本物の経路（3件）：第1章（SEC-01・SEC-02）は、インラインのスクリプト・同梱のスクリプト・イベント属性・`javascript:` のリンク・フォームが止まり、目印が残らない（変数も属性も）。第2章と第3章（SEC-02・SEC-04）は、先読み（画像・CSS）・先取り・`meta refresh`・基準URLの書き換え・外部の音声が止まり、`goToInHost` で章を移して確かめる。第3章の別窓のリンクは、クリックすると、foliate-js がホストの側で `window.open` を呼び、main が断る（`window-open-denied`）。権限（SEC-03）は、本文のスクリプトが CSP に止められるので、試験が、同じ iframe の中で `frame.evaluate` を実行し、通知・位置情報・`permissions.query`（カメラ・マイク・位置情報・通知・クリップボードの読み取り・MIDI・永続ストレージ）を求めて、すべて拒否され、main の記録に `permission-denied`（要求の段階。出どころは `blob:app://ui/<uuid>`）が残る。
 - 確かめないこと：カメラとマイクの `getUserMedia`（結果が、機械の装置の有無で変わる）。本物の経路での、外部のフォント（本の CSS が、CSP に止められるので、#85 のあと）。守りを緩めた変異での感度（CLAUDE.md 6。①の対照と②の窓で、同じ検査が攻撃を捉えることで代える）。
+
+M1-05g（`tests/e2e/sp05-network-egress.spec.ts`、3件、`@spike`）は、アプリ全体（ブラウザプロセスを含む）の外向きの要求を、Chromium の通信の記録（net log）で数える（SEC-02。基本設計§8.1 層3）。main の遮断（`webRequest`）と、M1-05d の記録・受け口は、遮断に届いた要求だけを見る。ブラウザプロセスが自分で出す要求（Linux のスペルチェックの辞書の取得）は、そこに届かない。アプリは、`--log-net-log=<ファイル>` を付けて起動し、閉じたあとで、記録を読む。
+- ①対照（すり抜けた要求）：遮断が掛からない別のセッション（`session.fromPartition`）から出した要求は、受け口に届き、net log に URL として残り、外向きとして数えられる。
+- ②対照（止められた要求）：既定のセッションの要求は、遮断に止められ（`ERR_BLOCKED_BY_CLIENT`）、受け口に届かず（要求も接続も0）、net log にも出ない。ネットワークの層に届く前に取り消されるため。
+- ③起動から、本（F-03）を確認用のページで開いて表示するまで、外向きの URL が0件。Linux だけ、スペルチェックの辞書の取得（`https://redirector.gvt1.com/edgedl/chrome/dict/<名前>.bdic`）を、既知の差として分け、試験の記録に注釈で残す。macOS は、既知の差を持たない。1件でもあれば、失敗にして、理由を調べる。
+- 確かめないこと：F-10 を開いた間の要求の、net log での計数（M1-05d が、受け口の数で確かめた）。DNS の名前の問い合わせ。遮断を外した変異での感度（CLAUDE.md 6。①の対照が、同じ検査で、すり抜けた要求を捉えることで代える）。Linux の辞書の取得を止める製品の変更（製品は macOS 専用。必要になったときに、利用者に確かめる）。
 
 ## 7. 障害の試験（強制終了と復旧）
 

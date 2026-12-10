@@ -11,7 +11,7 @@
 | Playwright | 1.65.2 |
 | foliate-js | 使わない（この時点の画面は、Hello を出すだけ。foliate-js の確認は SP-00 と、M3-06 の試験） |
 | 試験データ | F-03（`tests/fixtures/build/f03.ts` が作る `F-03.epub`）。③で、置き換えたダイアログが返すファイルに使う。F-03.epub の SHA-256 は `0e6682f701147aedf4ffa88c33c895c8b517afc9170a919bc59c7585599240f6`（同じ入力から、毎回同じ内容が作られる） |
-| 試験 | `tests/e2e/sp07a-electron-automation.spec.ts`（18件。①〜④の15件と、補助の確認3件。タイトルに `@spike`。`pnpm build:e2e` のあと `pnpm test:e2e` で動く）。ほかに、`tests/main/test-hooks.test.ts`（試験用ビルドの起動の前処理、12件。`pnpm test:main`）と、`scripts/build-modes.test.ts`（本番と試験用の2つを実際にビルドして比べる、10件。`pnpm test:scripts`）。起動の補助は `tests/e2e/support/reader-app.ts` |
+| 試験 | `tests/e2e/sp07a-electron-automation.spec.ts`（21件。①〜④の15件と、補助の確認6件。タイトルに `@spike`。`pnpm build:e2e` のあと `pnpm test:e2e` で動く）。ほかに、`tests/main/test-hooks.test.ts`（試験用ビルドの起動の前処理、12件。`pnpm test:main`）と、`scripts/build-modes.test.ts`（本番と試験用の2つを実際にビルドして比べる、10件。`pnpm test:scripts`）。起動の補助は `tests/e2e/support/reader-app.ts` |
 
 ## 結果
 
