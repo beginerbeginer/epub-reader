@@ -1,10 +1,25 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, protocol, session } from 'electron';
 import { join } from 'node:path';
-import { EXIT_CODE_TEST_BUILD_MISUSE } from '../shared/constants.ts';
+import { APP_UI_ENTRY_URL, EXIT_CODE_TEST_BUILD_MISUSE } from '../shared/constants.ts';
+import { installAppProtocol } from './protocol/handler.ts';
+import { registerAppScheme } from './protocol/scheme.ts';
+import { guardWebContents } from './security/guard-web-contents.ts';
+import { installSecurity } from './security/install-security.ts';
+import { resolveDevServerOrigin } from './security/policy.ts';
+import type { SecurityOptions } from './security/types.ts';
 import { prepareTestBuild } from './test-hooks/index.ts';
 
-// セキュリティの設定（CSP、通信遮断、権限の拒否など）は M1-05 で本番どおりに入れる。
-// ここでは、緩めてはいけない webPreferences（CLAUDE.md 6）だけを最初から正しい値にしておく。
+// 開発サーバーのオリジン（pnpm dev のときだけ。詳細設計§7.1「開発サーバーの扱い」）。配布した .app と試験用ビルドでは null。
+// 試験用ビルドが見ないのは、実Electronの試験が、本番と同じ経路（app://ui）を確かめるため。
+const securityOptions: SecurityOptions = {
+  devServerOrigin: resolveDevServerOrigin({
+    env: process.env,
+    packaged: app.isPackaged,
+    testBuild: __READER_TEST_HOOKS__,
+  }),
+};
+
+// 緩めてはいけない webPreferences（CLAUDE.md 6）。画面は、app://ui/index.html（開発時だけ、開発サーバー）から読む。
 function createWindow(): void {
   const window = new BrowserWindow({
     width: 1000,
@@ -14,15 +29,11 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      webSecurity: true,
     },
   });
 
-  const devServerUrl = process.env.ELECTRON_RENDERER_URL;
-  if (devServerUrl !== undefined) {
-    void window.loadURL(devServerUrl);
-  } else {
-    void window.loadFile(join(import.meta.dirname, '../renderer/index.html'));
-  }
+  void window.loadURL(securityOptions.devServerOrigin ?? APP_UI_ENTRY_URL);
 }
 
 // 起動の順序（詳細設計§7.1）の 1：試験用ビルドだけが、データフォルダを、環境変数が指す一時フォルダへ切り替える。
@@ -41,7 +52,25 @@ if (__READER_TEST_HOOKS__) {
   }
 }
 
+// 起動の順序（詳細設計§7.1）の 3：準備完了の前に、カスタムスキーム app を、権限つきで登録する。
+registerAppScheme(protocol);
+
+// 同じく 4：webContents ごとの守り（遷移・新規窓）は、準備完了の前に登録して、作られた直後の最初の読み込みから守る。
+app.on('web-contents-created', (_event, contents) => {
+  guardWebContents(contents, securityOptions);
+});
+
 void app.whenReady().then(() => {
+  // セキュリティ設定（CSP、通信の遮断、権限）→ プロトコルのハンドラ → ウインドウ。
+  // IPC の登録（M2-05）と、データフォルダの検証（M2-03）は、このあとの作業で、この間に入る。
+  installSecurity(session.defaultSession, securityOptions);
+  installAppProtocol(protocol, {
+    // データフォルダの検証と有効世代（M2-03）ができるまでは、使えない（本・表紙の要求は 503 になる）
+    dataRoot: () => {
+      throw new Error('データフォルダは、まだ使えない（M2-03）');
+    },
+    appRoot: join(import.meta.dirname, '../renderer'),
+  });
   createWindow();
   app.on('window-all-closed', () => {
     app.quit();
