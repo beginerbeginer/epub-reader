@@ -1,4 +1,23 @@
 import {
+  buildChapterBody,
+  buildToc,
+  type ChapterDefinition,
+  chapterHref,
+  chapterResourceId,
+  CREATOR,
+  type ExpectedChapter,
+  type ExpectedOccurrence,
+  type ExpectedTocEntry,
+  fillerSentences,
+  findOccurrences,
+  LANGUAGE,
+  navResource,
+  paragraphId,
+  paragraphLabel,
+  WORD,
+  XHTML_TYPE,
+} from './book-parts.ts';
+import {
   buildEpub,
   escapeXml,
   type EpubResource,
@@ -6,7 +25,7 @@ import {
   fixtureIdentifier,
 } from './epub.ts';
 import { type Rgb, writePng } from './png.ts';
-import { type Inline, inlineText, inlineXhtml, navDocument, xhtmlDocument } from './xhtml.ts';
+import { type Inline, xhtmlDocument } from './xhtml.ts';
 
 // F-03 横書き合成本（docs/05 §3.1、§3.4）の生成。M0-07 で作る最小版。
 //
@@ -14,8 +33,8 @@ import { type Inline, inlineText, inlineXhtml, navDocument, xhtmlDocument } from
 // 試験が正解として使う期待値（F03Expected。JSON にして書き出す）を、同じ元のデータから作る。
 //
 // あえてやらなかったこと：
-// - 実在の作品の文章を使わない。著作物をリポジトリに入れない（CLAUDE.md の決まり）。本文は、この下の
-//   決まった文を、決まった順に並べて作る。
+// - 実在の作品の文章を使わない。著作物をリポジトリに入れない（CLAUDE.md の決まり）。本文は、
+//   book-parts.ts の決まった文を、決まった順に並べて作る。
 // - 乱数で本文や数を決めない。生成は、同じ入力から同じバイト列にする（docs/05 §3.2）。
 // - 期待値を、生成したXHTMLを読み直して作らない。書き出しの誤りまで、正解になってしまうため。期待値は、
 //   XHTMLを作る元のデータから作る。XHTMLと食い違っていないことは、試験が、別に書いた読み手で突き合わせる。
@@ -25,26 +44,8 @@ import { type Inline, inlineText, inlineXhtml, navDocument, xhtmlDocument } from
 
 const ID = 'F-03';
 const TITLE = '横書き合成本 F-03';
-const CREATOR = '試験用の著者';
-const LANGUAGE = 'ja';
-const XHTML_TYPE = 'application/xhtml+xml';
-
-/** 本全体で、何度も出てくる語。見出し・目次・脚注・図の説明には、入れない。 */
-const WORD = '灯台';
 
 const STYLESHEET = 'css/book.css';
-
-interface SectionDefinition {
-  readonly title: string;
-  /** この番号の段落の直前に、節の見出しを置く。 */
-  readonly beforeParagraph: number;
-}
-
-interface ChapterDefinition {
-  readonly title: string;
-  readonly paragraphCount: number;
-  readonly sections: readonly SectionDefinition[];
-}
 
 /** 段落の数は、画面1つ（ページ送りの1ページ）に収まらない長さにするための数。 */
 const CHAPTERS: readonly ChapterDefinition[] = [
@@ -90,73 +91,9 @@ const FIGURE = {
 
 const COVER = { href: 'images/cover.png', width: 90, height: 120 } as const;
 
-/**
- * 段落を埋める文。どれも、基本多言語面の文字だけで、NFKC で変わらない（全角英数・半角カナ・「…」などを使わない）。
- * 同語（灯台）は含めない。
- */
-const FILLER_SENTENCES = [
-  '朝の港には、潮の香りと魚を運ぶ車の音が満ちていた。',
-  '石畳の坂道を、ゆっくりと荷車が上っていく。',
-  '窓の外では、白い鳥が風に乗って円を描いている。',
-  '市場の人たちは、昨日の天気の話を笑いながら交わしていた。',
-  '古い時計は、いつも少しだけ遅れて時を告げる。',
-  '帽子をかぶった老人が、ベンチで静かに新聞を広げている。',
-  '遠くの山には、まだ雪が残っているようだった。',
-  '小さな店の軒先に、色とりどりの傘が並んでいる。',
-  '川沿いの道には、木の葉が音もなく積もっていた。',
-  '子どもたちは、空き地で夕方まで走り回っていた。',
-  '冷たい風が吹き抜けて、帆の布がかすかに鳴った。',
-  '机の上には、読みかけの本と冷めたお茶が置かれていた。',
-  '郵便配達の自転車が、角を曲がって見えなくなった。',
-  '夜になると、通りの窓に一つずつ明かりがともった。',
-  '彼女は手帳を開き、今日あったことを短く書き留めた。',
-  '雨上がりの空に、うっすらと虹がかかっていた。',
-] as const;
-
 // ---------------------------------------------------------------------------------------------
 // 期待値（JSON にして書き出す）
 // ---------------------------------------------------------------------------------------------
-
-export interface ExpectedParagraph {
-  readonly id: string;
-  /** 段落の本文テキスト（脚注の参照 `[1]` やリンクの文字を含み、タグと整形の空白を含まない）。 */
-  readonly text: string;
-}
-
-export interface ExpectedSection {
-  readonly id: string;
-  readonly title: string;
-  /** その節の見出しのすぐ後ろの段落。 */
-  readonly firstParagraphId: string;
-}
-
-export interface ExpectedChapter {
-  readonly number: number;
-  /** パッケージ文書（EPUB/package.opf）からの相対の場所。 */
-  readonly href: string;
-  readonly title: string;
-  readonly headingId: string;
-  readonly paragraphs: readonly ExpectedParagraph[];
-  readonly sections: readonly ExpectedSection[];
-}
-
-export interface ExpectedTocEntry {
-  readonly title: string;
-  readonly href: string;
-  /** その項目へ移動したとき、画面内に入るはずの最初の段落。 */
-  readonly paragraphId: string;
-  readonly children: readonly ExpectedTocEntry[];
-}
-
-export interface ExpectedOccurrence {
-  /** 本全体を読む順の通し番号（1から）。 */
-  readonly ordinal: number;
-  readonly paragraphId: string;
-  /** 段落の本文テキストの中の位置（UTF-16 の符号単位。end は含まない）。 */
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
 
 export interface ExpectedImage {
   readonly href: string;
@@ -206,27 +143,6 @@ export interface F03Book {
 // ---------------------------------------------------------------------------------------------
 // 本文
 // ---------------------------------------------------------------------------------------------
-
-const paragraphId = (chapter: number, paragraph: number): string =>
-  `p-${String(chapter)}-${String(paragraph)}`;
-
-/** 段落の冒頭の文。画面を見て、どの段落かがわかる。 */
-const paragraphLabel = (chapter: number, paragraph: number): string =>
-  `第${String(chapter)}章・第${String(paragraph)}段落。`;
-
-function pick<T>(items: readonly T[], index: number): T {
-  const item = items[index % items.length];
-  if (item === undefined) {
-    throw new RangeError('空の一覧からは、選べない');
-  }
-  return item;
-}
-
-/** 4つの文を、章と段落ごとに、ずらして選ぶ。4つは重ならない（16個の中で、5つずつ離れている）。 */
-function fillerSentences(chapter: number, paragraph: number): string {
-  const base = chapter * 5 + paragraph * 3;
-  return [0, 1, 2, 3].map((step) => pick(FILLER_SENTENCES, base + step * 5)).join('');
-}
 
 /** 段落の中身。同語・脚注・外部リンクを持つ段落は、決まった文にする。ほかは、決まった文を並べる。 */
 function paragraphInlines(chapter: number, paragraph: number): readonly Inline[] {
@@ -291,86 +207,31 @@ interface BuiltChapter {
 
 function buildChapter(index: number, definition: ChapterDefinition): BuiltChapter {
   const number = index + 1;
-  const headingId = `ch-${String(number)}`;
-  const body = [`<h1 id="${headingId}">${escapeXml(definition.title)}</h1>`];
-  const paragraphs: ExpectedParagraph[] = [];
-  const sections: ExpectedSection[] = [];
-
-  for (let paragraph = 1; paragraph <= definition.paragraphCount; paragraph++) {
-    const id = paragraphId(number, paragraph);
-    const section = definition.sections.find(
-      (candidate) => candidate.beforeParagraph === paragraph,
-    );
-    if (section !== undefined) {
-      const sectionId = `sec-${String(number)}-${String(sections.length + 1)}`;
-      body.push(`<h2 id="${sectionId}">${escapeXml(section.title)}</h2>`);
-      sections.push({ id: sectionId, title: section.title, firstParagraphId: id });
-    }
-    const inlines = paragraphInlines(number, paragraph);
-    body.push(`<p id="${id}">${inlineXhtml(inlines)}</p>`);
-    paragraphs.push({ id, text: inlineText(inlines) });
-    if (number === FIGURE.chapter && paragraph === FIGURE.afterParagraph) {
-      body.push(...figureXhtml());
-    }
-  }
-  if (number === FOOTNOTE.chapter) {
-    body.push(...footnoteXhtml());
-  }
+  const { body, headingId, paragraphs, sections } = buildChapterBody({
+    number,
+    definition,
+    inlines: paragraphInlines,
+    after: (paragraph) =>
+      number === FIGURE.chapter && paragraph === FIGURE.afterParagraph ? figureXhtml() : [],
+    tail: number === FOOTNOTE.chapter ? footnoteXhtml() : [],
+  });
 
   return {
     xhtml: xhtmlDocument({
       title: definition.title,
       language: LANGUAGE,
       stylesheets: [`../${STYLESHEET}`],
-      body: body.join('\n'),
+      body,
     }),
     expected: {
       number,
-      href: `text/ch${String(number)}.xhtml`,
+      href: chapterHref(number),
       title: definition.title,
       headingId,
       paragraphs,
       sections,
     },
   };
-}
-
-function buildToc(chapters: readonly ExpectedChapter[]): ExpectedTocEntry[] {
-  return chapters.map((chapter) => ({
-    title: chapter.title,
-    href: chapter.href,
-    paragraphId: paragraphId(chapter.number, 1),
-    children: chapter.sections.map((section) => ({
-      title: section.title,
-      href: `${chapter.href}#${section.id}`,
-      paragraphId: section.firstParagraphId,
-      children: [],
-    })),
-  }));
-}
-
-/** 語の出現を、読む順に、重ならないように数える。位置は、段落の本文テキストの中の UTF-16 の位置。 */
-function findOccurrences(
-  word: string,
-  paragraphs: readonly ExpectedParagraph[],
-): ExpectedOccurrence[] {
-  const occurrences: ExpectedOccurrence[] = [];
-  for (const paragraph of paragraphs) {
-    for (
-      let start = paragraph.text.indexOf(word);
-      start >= 0;
-      start = paragraph.text.indexOf(word, start + word.length)
-    ) {
-      occurrences.push({
-        ordinal: occurrences.length + 1,
-        paragraphId: paragraph.id,
-        start,
-        end: start + word.length,
-        text: word,
-      });
-    }
-  }
-  return occurrences;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -433,16 +294,10 @@ export function f03Parts(): F03Parts {
   const built = CHAPTERS.map((definition, index) => buildChapter(index, definition));
   const chapters = built.map((chapter) => chapter.expected);
   const toc = buildToc(chapters);
-  const chapterId = (chapter: ExpectedChapter): string => `ch${String(chapter.number)}`;
+  const chapterId = (chapter: ExpectedChapter): string => chapterResourceId(chapter.number);
 
   const resources: EpubResource[] = [
-    {
-      id: 'nav',
-      href: 'nav.xhtml',
-      mediaType: XHTML_TYPE,
-      properties: ['nav'],
-      data: navDocument({ title: '目次', language: LANGUAGE, toc }),
-    },
+    navResource(toc),
     ...built.map(({ expected, xhtml }) => ({
       id: chapterId(expected),
       href: expected.href,

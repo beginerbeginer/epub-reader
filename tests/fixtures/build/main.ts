@@ -3,6 +3,9 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildControls, type ControlBook } from './controls.ts';
 import { buildF03 } from './f03.ts';
+import { buildF04 } from './f04.ts';
+import { buildF05 } from './f05.ts';
+import { buildF06 } from './f06.ts';
 import { buildF09 } from './f09.ts';
 import { buildF10 } from './f10.ts';
 
@@ -68,7 +71,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 
 /** 作る本の一覧。本を足すときは、ここに足す。 */
 export function buildAll(): FixtureBook[] {
-  return [buildF03(), buildF09(), buildF10()];
+  return [buildF03(), buildF04(), buildF05(), buildF06(), buildF09(), buildF10()];
 }
 
 /** 正常本と壊した本の名前を、合わせて検査する。ファイルは、同じ出力先に並ぶ。 */

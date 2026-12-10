@@ -11,6 +11,10 @@ import { escapeXml } from './epub.ts';
 //   ずれる。要素ごとに改行するだけにして、段落の中身には、空白も改行も足さない。
 // - <p> や <h1> などの要素ごとの組み立て関数を、ここには置かない。F-04 以降が何を要るかが、まだ分からない。
 //   先に抽象を作ると、あとで合わなくなる。段落の中身（Inline）と、文書の枠、目次だけを共通にする。
+//   段落の中身は、F-04（縦書き）で、ルビとクラスつきの <span>（縦中横）が要ったので足した。ほかの要素
+//   （<em>、<br/>、画像など）は、要る本ができるまで足さない。
+// - ルビの親文字や読みが空でないか、読みがひらがなかを、ここでは確かめない。どんな読みを入れるかは、本ごとの
+//   決まり（f04.ts）で、形が仕様に合っているかは EPUBCheck が確かめる。
 
 /** 段落の中のリンク（脚注の参照、外部へのリンクなど）。 */
 export interface InlineLink {
@@ -23,16 +27,41 @@ export interface InlineLink {
   readonly epubType?: string;
 }
 
+/**
+ * 段落の中のルビ。`<ruby>親文字<rp>(</rp><rt>読み</rt><rp>)</rp></ruby>` と書く。
+ * `rp` は、ルビに対応しない環境で、読みを括弧で囲んで見せるための要素。
+ * 本文テキストには、親文字だけが入る（読みと括弧は入らない。検索の対象にしないため。基本設計§7、Q12）。
+ */
+export interface InlineRuby {
+  readonly base: string;
+  readonly reading: string;
+  /** ruby 要素の id。 */
+  readonly id?: string;
+}
+
+/** 段落の中の、クラスを付けた `<span>`（縦中横で組む数字など）。 */
+export interface InlineSpan {
+  /** 本文テキストに含まれる文字。 */
+  readonly text: string;
+  readonly className: string;
+  readonly id?: string;
+}
+
 /** 段落の中身の一部。文字列は、そのまま本文の文字になる（書き出すときにエスケープする）。 */
-export type Inline = string | InlineLink;
+export type Inline = string | InlineLink | InlineRuby | InlineSpan;
 
 function lines(...text: readonly string[]): string {
   return text.join('\n') + '\n';
 }
 
-/** 段落の本文テキスト（人が読む文字。実体参照にする前のもの）。 */
+function textOfInline(inline: Inline): string {
+  if (typeof inline === 'string') return inline;
+  return 'base' in inline ? inline.base : inline.text;
+}
+
+/** 段落の本文テキスト（人が読む文字。実体参照にする前のもの。ルビは、親文字だけ）。 */
 export function inlineText(inlines: readonly Inline[]): string {
-  return inlines.map((inline) => (typeof inline === 'string' ? inline : inline.text)).join('');
+  return inlines.map(textOfInline).join('');
 }
 
 function linkXhtml(link: InlineLink): string {
@@ -41,11 +70,26 @@ function linkXhtml(link: InlineLink): string {
   return `<a href="${escapeXml(link.href)}"${id}${epubType}>${escapeXml(link.text)}</a>`;
 }
 
+function rubyXhtml(ruby: InlineRuby): string {
+  const id = ruby.id === undefined ? '' : ` id="${escapeXml(ruby.id)}"`;
+  return `<ruby${id}>${escapeXml(ruby.base)}<rp>(</rp><rt>${escapeXml(ruby.reading)}</rt><rp>)</rp></ruby>`;
+}
+
+function spanXhtml(span: InlineSpan): string {
+  const id = span.id === undefined ? '' : ` id="${escapeXml(span.id)}"`;
+  return `<span class="${escapeXml(span.className)}"${id}>${escapeXml(span.text)}</span>`;
+}
+
+function xhtmlOfInline(inline: Inline): string {
+  if (typeof inline === 'string') return escapeXml(inline);
+  if ('href' in inline) return linkXhtml(inline);
+  if ('base' in inline) return rubyXhtml(inline);
+  return spanXhtml(inline);
+}
+
 /** 段落の中身（<p> の中に入れる文字列）。要素の間に、空白も改行も足さない。 */
 export function inlineXhtml(inlines: readonly Inline[]): string {
-  return inlines
-    .map((inline) => (typeof inline === 'string' ? escapeXml(inline) : linkXhtml(inline)))
-    .join('');
+  return inlines.map(xhtmlOfInline).join('');
 }
 
 export interface XhtmlDocument {
