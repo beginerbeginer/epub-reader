@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { posix } from 'node:path';
 import { describe, test } from 'node:test';
+import type { ExpectedTocEntry } from './book-parts.ts';
 import { buildEpub, fixtureIdentifier } from './epub.ts';
-import { buildF03, f03Parts, type ExpectedTocEntry, type F03Expected } from './f03.ts';
+import { buildF03, f03Parts, type F03Expected } from './f03.ts';
 import { readPngChunks, readPngHeader, readZip } from './readers.ts';
 import {
   readAttributeValues,

@@ -50,6 +50,15 @@ export function textOf(markup: string): string {
   return decodeEntities(markup.replace(/<[^>]*>/g, ''));
 }
 
+/**
+ * 本文テキストのうち、ルビの読み（`<rt>…</rt>`）と括弧（`<rp>…</rp>`）を除いたもの。親文字は残る。
+ * rt・rp の中に、ほかのタグは入らないものとして読む（xhtml.ts は、文字だけを入れる）。
+ * 名前が rt・rp で始まるだけの別の要素（`<rtc>` など）は、除かない。
+ */
+export function textWithoutReadings(markup: string): string {
+  return textOf(markup.replace(/<(rt|rp)(?:\s[^<>]*)?>[^<]*<\/\1>/g, ''));
+}
+
 interface Tag {
   readonly name: string;
   readonly closing: boolean;

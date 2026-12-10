@@ -91,7 +91,7 @@ epub-reader/
 │  ├─ e2e/                      Playwright _electron（パッケージ前の試験用ビルド。support/ に、起動とダイアログ・外部ブラウザの置き換えの補助。§15）
 │  ├─ package/                  配布物の検査（署名、ヒューズ）
 │  ├─ fixtures/
-│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts、試験用フォントと難読化の font.ts）、本ごとの生成（f03.ts、f09.ts、f10.ts など）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、Playwright の試験の前に生成する global-setup.ts、それらの試験（*.test.ts。global-setup.ts は scripts/playwright-config.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts、font-readers.ts）
+│  │  ├─ build/                 合成EPUBを作る部品（zip.ts、png.ts、epub.ts、xhtml.ts、試験用フォントと難読化の font.ts）、本ごとの生成（f03.ts、f04.ts〜f06.ts、f09.ts、f10.ts など）、本の間で共通の部品（book-parts.ts）、検査の対照にする壊した本（controls.ts）、生成の入り口（main.ts）と、Playwright の試験の前に生成する global-setup.ts、それらの試験（*.test.ts。global-setup.ts は scripts/playwright-config.test.ts）、試験の中でだけ使う独立した読み手（readers.ts、xhtml-readers.ts、font-readers.ts）
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成。Playwright の試験は、前に global-setup.ts が書き直す）
 │  │  └─ samples/               IDPFサンプル（配布物のまま。README.md に、出典・権利・SHA-256 を記録。docs/05 §3.7）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
