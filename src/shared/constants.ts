@@ -97,6 +97,12 @@ export const LINE_HEIGHT_RANGE = { min: 1.2, max: 2.4, step: 0.1 } as const;
 /** 余白（段階値）。 */
 export const MARGIN_RANGE = { min: 0, max: 5, step: 1 } as const;
 
+/** 本文の文字の基準の大きさ（px）。文字サイズの倍率を掛けて、本文の `font-size` にする（UI設計書§5）。 */
+export const BODY_BASE_FONT_SIZE_PX = 18;
+
+/** 余白の1段階の大きさ（px）。段階を掛けて、本文の左右（縦書きでは上下）に足す（UI設計書§5）。 */
+export const MARGIN_STEP_PX = 16;
+
 /**
  * 設定ファイルがないときの、設定の初期値（詳細設計§4.4、§13）。
  * 読み取り専用にする。共有している値を、どこかが書き換えて、別の場所の初期値まで変わることを防ぐ（複製して使う）。
