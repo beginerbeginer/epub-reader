@@ -120,6 +120,9 @@ export interface MarkerState {
   overlapsScreen: boolean;
 }
 
+/** 位置（CFI）の点の状態。 */
+export type PointState = Pick<MarkerState, 'displayed' | 'startOnScreen'>;
+
 export interface ParagraphState extends MarkerState {
   /** 章の中の `p` の順番（0始まり）。 */
   ordinal: number;
@@ -170,6 +173,12 @@ export interface Sp02Harness {
   /** 2つの位置（CFI）の前後。a が先なら負、同じなら 0、後なら正。 */
   comparePositions(a: string, b: string): number;
   markerState(marker: Sp02Marker): MarkerState;
+  /**
+   * 位置（CFI）の点が、表示中の章にあるか、その点（以降の最初の空白でない文字）の矩形の中心が、画面の中に
+   * あるか。章が表示されていなければ、`displayed` も `startOnScreen` も偽。保存した位置を、条件を変えて
+   * 復元したあとで、その点が見えているかを見るために使う。
+   */
+  pointState(cfi: string): PointState;
   /** 表示している文書の、すべての `p` の判定（文書の順）。 */
   paragraphStates(): ParagraphState[];
   /** 頁をめくる（`view.next()`）。めくったあと、組みが落ち着くまで待つ。 */
@@ -348,6 +357,29 @@ export async function installSp02Harness(root: string): Promise<void> {
       const range = doc.createRange();
       range.setStart(text, at);
       range.setEnd(text, at + 1);
+      return range;
+    }
+    return null;
+  };
+
+  /** 位置の点（範囲の始まり。要素なら、その要素の始まり）以降の、最初の空白でない文字の範囲。 */
+  const firstCharFrom = (doc: Document, found: Range | Element): Range | null => {
+    // 本文は iframe の中の世界の `Range` なので、`instanceof` が合わない。形で見分ける
+    const container = 'startContainer' in found ? found.startContainer : found;
+    const offset = 'startContainer' in found ? found.startOffset : 0;
+    const from = doc.createRange();
+    from.setStart(container, offset);
+    from.setEnd(doc.body, doc.body.childNodes.length);
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!from.intersectsNode(node)) continue;
+      const text = node as Text;
+      const begin = text === container ? offset : 0;
+      const at = text.data.slice(begin).search(/\S/);
+      if (at < 0) continue;
+      const range = doc.createRange();
+      range.setStart(text, begin + at);
+      range.setEnd(text, begin + at + 1);
       return range;
     }
     return null;
@@ -573,6 +605,25 @@ export async function installSp02Harness(root: string): Promise<void> {
       const content = contentAt(view, marker.section);
       if (!content) return { displayed: false, startOnScreen: false, overlapsScreen: false };
       return stateOf(view, content.doc, elementOf(content.doc, marker));
+    },
+    pointState(cfi) {
+      const view = viewOf();
+      const resolved = view.resolveCFI(cfi);
+      const content = contentAt(view, resolved.index);
+      if (!content) return { displayed: false, startOnScreen: false };
+      if (typeof resolved.anchor !== 'function') throw new Error('位置が、章の中で解けない');
+      const first = firstCharFrom(content.doc, resolved.anchor(content.doc));
+      const rect = first
+        ? [...first.getClientRects()].find(
+            (candidate) => candidate.width > 0 || candidate.height > 0,
+          )
+        : undefined;
+      return {
+        displayed: true,
+        startOnScreen:
+          rect !== undefined &&
+          centerInside(hostBox(content.doc, rect), toBox(view.getBoundingClientRect())),
+      };
     },
     paragraphStates() {
       const view = viewOf();

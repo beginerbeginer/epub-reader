@@ -9,10 +9,16 @@ import type {
 import {
   BASE,
   FONT150,
+  FONT80,
   HEIGHT400,
+  HEIGHT400_FONT150,
   KUSAMAKURA_SECTIONS,
+  WIDTH1000,
+  WIDTH500,
+  WIDTH500_FONT150,
   boot,
   bookUrl,
+  expectLayoutApplied,
   openBook,
   registerPageErrorGuard,
   type BookId,
@@ -140,6 +146,78 @@ const FIRST_PARAGRAPH: Sp02Marker = { section: 0, id: 'p-1-1' };
 const SECOND_CHAPTER_START: Sp02Marker = { section: 1, id: 'p-2-1' };
 /** 有効な位置（対照）が指す段落。 */
 const VALID_MARKER: Sp02Marker = { section: 1, id: 'p-2-16' };
+
+/** 別の章の位置（F-03 の第3章の `p-3-13` の始まり）。第2章を表示しているとき、表示されていない章の位置。 */
+const OTHER_CHAPTER_POSITION = 'epubcfi(/6/6!/4/28[p-3-13])';
+
+/** 利用者の操作で動いたあとの位置を、保存する数（目印から `next()` を重ねる）。 */
+const USER_POSITION_COUNT = 3;
+
+/** 利用者の操作で保存した位置を、条件を変えて復元する組み合わせ。 */
+interface UserPositionScenario {
+  name: string;
+  book: BookId;
+  flow: Flow;
+  /** この目印から、`next()` を重ねて、保存する位置を作る。本の終わりに届かない場所（章の途中）。 */
+  marker: Sp02Marker;
+  layouts: Record<string, Sp02Layout>;
+}
+
+const HORIZONTAL_LAYOUTS: Record<string, Sp02Layout> = {
+  same: BASE,
+  font150: FONT150,
+  font80: FONT80,
+  width500: WIDTH500,
+  width1000: WIDTH1000,
+  'width500-font150': WIDTH500_FONT150,
+};
+
+const F04_LAYOUTS: Record<string, Sp02Layout> = {
+  same: BASE,
+  font150: FONT150,
+  font80: FONT80,
+  width500: WIDTH500,
+  height400: HEIGHT400,
+  'height400-font150': HEIGHT400_FONT150,
+};
+
+const KUSAMAKURA_LAYOUTS: Record<string, Sp02Layout> = {
+  same: BASE,
+  font150: FONT150,
+  height400: HEIGHT400,
+  'height400-font150': HEIGHT400_FONT150,
+};
+
+const USER_POSITION_SCENARIOS: UserPositionScenario[] = [
+  {
+    name: 'F-03（頁をめくる）',
+    book: 'F-03',
+    flow: 'paginated',
+    marker: VALID_MARKER,
+    layouts: HORIZONTAL_LAYOUTS,
+  },
+  {
+    name: 'F-03（スクロール）',
+    book: 'F-03',
+    flow: 'scrolled',
+    marker: VALID_MARKER,
+    layouts: HORIZONTAL_LAYOUTS,
+  },
+  {
+    name: 'F-04（縦書き）',
+    book: 'F-04',
+    flow: 'scrolled',
+    marker: { section: 1, id: 'p-2-16' },
+    layouts: F04_LAYOUTS,
+  },
+  {
+    name: 'F-01 草枕（縦書き）',
+    book: 'F-01',
+    flow: 'scrolled',
+    marker: { section: KUSAMAKURA_SECTIONS.three, ordinal: 20 },
+    layouts: KUSAMAKURA_LAYOUTS,
+  },
+];
 
 /** 割合を「0」と見るときの桁数（浮動小数点の誤差と、-0 を、同じに見る）。 */
 const FRACTION_DIGITS = 5;
@@ -294,6 +372,44 @@ const markerStateOf = (
   marker: Sp02Marker,
 ): Promise<{ displayed: boolean; startOnScreen: boolean }> =>
   page.evaluate((target) => window.sp02.markerState(target), marker);
+
+/**
+ * 保存の条件で本を開き、目印から `next()` を重ねて、利用者の操作で保存される位置（見えている範囲の始点）を
+ * 作る。あわせて、保存の条件での本文の文字の大きさ（px）を返す（条件が当たったかの確認に使う）。
+ */
+function userPositions(
+  page: Page,
+  testInfo: TestInfo,
+  scenario: Pick<UserPositionScenario, 'book' | 'flow' | 'marker'>,
+): Promise<{ positions: string[]; baseFontPx: number }> {
+  return page.evaluate(
+    async ({ url, layout, flow, marker, count }) => {
+      await window.sp02.open(url, { layout, flow });
+      const baseFontPx = window.sp02.appliedLayout().bodyFontPx;
+      await window.sp02.goToMarker(marker);
+      const positions: string[] = [];
+      for (let step = 0; step < count; step += 1) {
+        await window.sp02.next();
+        positions.push(window.sp02.visibleStart());
+      }
+      return { positions, baseFontPx };
+    },
+    {
+      url: bookUrl(testInfo, scenario.book),
+      layout: BASE,
+      flow: scenario.flow,
+      marker: scenario.marker,
+      count: USER_POSITION_COUNT,
+    },
+  );
+}
+
+/** 位置（CFI）の点が、表示されているか、その点の最初の行が、画面の中にあるか。 */
+const pointStateOf = (
+  page: Page,
+  cfi: string,
+): Promise<{ displayed: boolean; startOnScreen: boolean }> =>
+  page.evaluate((position) => window.sp02.pointState(position), cfi);
 
 /** 通知が、`QUIET_MS` の間、届かなくなるまで待つ。 */
 const quiet = (page: Page): Promise<void> => page.evaluate((ms) => window.sp02.quiet(ms), QUIET_MS);
@@ -678,6 +794,86 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
         expect((await outcomeOf(page))?.status, `${label}：保存した位置で、次は開ける`).toBe(
           'restored',
         );
+      }
+    });
+  });
+
+  test.describe('⑦ 利用者の操作で保存した位置の復元', () => {
+    test('保存した位置（見えている範囲の始点）は、保存と違う条件で復元しても、その点の最初の行が、画面に出る', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      let restores = 0;
+      for (const scenario of USER_POSITION_SCENARIOS) {
+        const { positions, baseFontPx } = await userPositions(page, testInfo, scenario);
+        expect(
+          new Set(positions).size,
+          `${scenario.name}：続けて動かすと、位置が、そのたびに変わる`,
+        ).toBe(USER_POSITION_COUNT);
+        for (const [layoutName, layout] of Object.entries(scenario.layouts)) {
+          for (const [index, position] of positions.entries()) {
+            const label = `${scenario.name} / ${layoutName} / ${String(index + 1)}つ目の位置`;
+            await openBook(page, bookUrl(testInfo, scenario.book), {
+              layout,
+              flow: scenario.flow,
+              lastLocation: position,
+            });
+            expectLayoutApplied(
+              label,
+              await page.evaluate(() => window.sp02.appliedLayout()),
+              layout,
+              baseFontPx,
+            );
+            expect(
+              await pointStateOf(page, position),
+              `${label}：点の最初の行が、画面に出る`,
+            ).toEqual({
+              displayed: true,
+              startOnScreen: true,
+            });
+            restores += 1;
+          }
+        }
+      }
+      expect(restores, '測った復元の数').toBe(
+        USER_POSITION_SCENARIOS.reduce(
+          (sum, { layouts }) => sum + Object.keys(layouts).length * USER_POSITION_COUNT,
+          0,
+        ),
+      );
+    });
+
+    test('判定の確認：復元した点は、画面に出ていると判定され、同じ章の遠い点と、別の章の点は、画面に出ていないと判定される', async ({
+      page,
+    }, testInfo) => {
+      await boot(page, testInfo);
+      for (const flow of ['paginated', 'scrolled'] as const) {
+        const scenario = { book: 'F-03', flow, marker: VALID_MARKER } as const;
+        const {
+          positions: [position],
+        } = await userPositions(page, testInfo, scenario);
+        if (position === undefined) throw new Error('位置が作れなかった');
+        await openBook(page, bookUrl(testInfo, 'F-03'), {
+          layout: BASE,
+          flow,
+          lastLocation: position,
+        });
+        expect(await pointStateOf(page, position), `${flow}：復元した点`).toEqual({
+          displayed: true,
+          startOnScreen: true,
+        });
+        const chapterStart = await page.evaluate(
+          (marker) => window.sp02.savedPositions(marker).target,
+          SECOND_CHAPTER_START,
+        );
+        expect(await pointStateOf(page, chapterStart), `${flow}：同じ章の、遠い点`).toEqual({
+          displayed: true,
+          startOnScreen: false,
+        });
+        expect(await pointStateOf(page, OTHER_CHAPTER_POSITION), `${flow}：別の章の点`).toEqual({
+          displayed: false,
+          startOnScreen: false,
+        });
       }
     });
   });
