@@ -125,7 +125,8 @@ const INVALID_POSITIONS: InvalidPosition[] = [
   { name: '空', cfi: '', raw: 'first-section' },
   { name: '中身が空の epubcfi()', cfi: 'epubcfi()', raw: 'first-section' },
   { name: '奇数の段階', cfi: 'epubcfi(/6/5!/4/2)', raw: 'first-section' },
-  { name: '範囲外の章', cfi: 'epubcfi(/6/998!/4/2)', raw: 'blank' },
+  { name: '存在しない章', cfi: 'epubcfi(/6/998!/4/2)', raw: 'blank' },
+  { name: '章の数の次の章', cfi: 'epubcfi(/6/8!/4/2)', raw: 'blank' },
   { name: '章はあるが、道筋が壊れた位置', cfi: THROWING_POSITION, raw: 'throws' },
   { name: '範囲の道筋が壊れた位置', cfi: 'epubcfi(/6/4!/4,/2,/9999)', raw: 'throws' },
   { name: '`!` がない位置', cfi: 'epubcfi(/6/4)', raw: 'throws' },
@@ -140,6 +141,8 @@ const RAW_BEHAVIOR: Record<InvalidPosition['raw'], string> = {
 
 /** 有効な位置（対照）。F-03 の第2章の `p-2-16` の始まり。 */
 const VALID_POSITION = 'epubcfi(/6/4!/4/40[p-2-16])';
+/** 有効な位置（対照）。F-03 の第1章（先頭の章）の、先頭の要素。章の番号が 0 の位置が、使えること。 */
+const VALID_FIRST_SECTION_POSITION = 'epubcfi(/6/2!/4/2)';
 /** ID の注記だけが違う有効な位置。foliate-js は、道筋で解く。 */
 const VALID_POSITION_WITH_OTHER_ID = 'epubcfi(/6/4!/4/40[nonexistent])';
 
@@ -772,7 +775,7 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
       ).toBe(true);
     });
 
-    test('対照：有効な位置は、守った開き方でも、その位置で開く。ID の注記だけが違う位置も、道筋で解いて開く。位置が無ければ、本文の開始位置で開く', async ({
+    test('対照：有効な位置（先頭の章の位置を含む）は、守った開き方でも、その位置で開く。ID の注記だけが違う位置も、道筋で解いて開く。位置が無ければ、本文の開始位置で開く', async ({
       page,
     }, testInfo) => {
       await boot(page, testInfo);
@@ -794,6 +797,15 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
           `${cfi}：位置の段落が、画面に出ている`,
         ).toBe(true);
       }
+      await tryOpenF03(page, testInfo, {
+        lastLocation: VALID_FIRST_SECTION_POSITION,
+        restore: 'guarded',
+      });
+      expect(await outcomeOf(page), '先頭の章の位置で開く').toEqual({
+        status: 'restored',
+        error: null,
+      });
+      expect(await shownOf(page), '先頭の章が、表示される').toEqual([FIRST_PARAGRAPH.section]);
       await tryOpenF03(page, testInfo, { restore: 'guarded' });
       expect(await outcomeOf(page), '位置が無ければ、本文の開始位置で開く').toEqual({
         status: 'start',

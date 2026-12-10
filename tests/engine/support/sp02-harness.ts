@@ -51,7 +51,7 @@ export interface Sp02OpenOptions {
   /**
    * 位置の渡し方（M1-02b。無効な位置の試験）。
    * - `raw`（既定）：`view.init` に、そのまま渡す。素の foliate-js の振る舞いを見る。
-   * - `guarded`：解決できて、章が範囲内で、`view.init` が例外を出さないときだけ、その位置で開く。
+   * - `guarded`：解決できて、章が見つかり、`view.init` が例外を出さないときだけ、その位置で開く。
    *   どれかに当たったら、本文の開始位置（`goToTextStart`）で開き、`restoreOutcome()` に失敗と残す。
    *   アダプタ（M3-06）が、あとで本番のコードとして書くことの下書き。
    */
@@ -407,9 +407,10 @@ export async function installSp02Harness(root: string): Promise<void> {
   let outcome: RestoreOutcome | null = null;
 
   /**
-   * 守った開き方。位置が解決できない、章が範囲外、`view.init` が例外で終わる、のどれかなら、本文の開始位置で
-   * 開き直し、失敗として返す。何も表示されない状態にも、例外のあとの中途半端な状態にも、しない。
-   * 範囲外の章は、`view.init` を呼ぶ前に止める（呼ぶと、表示されないまま、見ていない位置が履歴に入る）。
+   * 守った開き方。位置が解決できない、章が見つからない、`view.init` が例外で終わる、のどれかなら、本文の
+   * 開始位置で開き直し、失敗として返す。何も表示されない状態にも、例外のあとの中途半端な状態にも、しない。
+   * 章が見つからない位置は、`view.init` を呼ぶ前に止める（呼ぶと、表示されないまま、見ていない位置が履歴に
+   * 入る）。EPUB の章は、見つからないと、`index` が -1 になる（章の数を超える番号にはならない）。
    */
   const guardedInit = async (
     view: Sp02View,
@@ -425,8 +426,7 @@ export async function installSp02Harness(root: string): Promise<void> {
     };
     const resolved = view.resolveNavigation(lastLocation);
     if (!resolved) return fallBack('位置が解決できない');
-    if (!(resolved.index >= 0 && resolved.index < view.book.sections.length))
-      return fallBack('章が範囲外');
+    if (resolved.index < 0) return fallBack('章が見つからない');
     try {
       await view.init({ lastLocation });
     } catch (cause) {
