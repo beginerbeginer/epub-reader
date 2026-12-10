@@ -94,6 +94,19 @@ const KUSAMAKURA_MARKERS: Sp02Marker[] = [
   { section: KUSAMAKURA_SECTIONS.four, ordinal: 82 },
 ];
 
+/**
+ * F-03 の目印の数。3つの章 ×（先頭・中ほど・末尾近く）。⑥ で、測った組み合わせの数を固定するのに使う。
+ * 数を固定しないと、条件を変えた組み合わせの見分け（`isChangedLayout`）が壊れて、測る対象が変わっても、
+ * 「画面の外に出た組み合わせがある」という結論は変わらずに通ってしまう。
+ */
+const F03_MARKER_COUNT = 9;
+
+/**
+ * 横書きの復元の条件のうち、保存と同じ条件（`same`）以外の数。`HORIZONTAL_LAYOUTS` から数えると、
+ * 条件の見分け（`isChangedLayout`）が壊れたときに、期待する数も一緒に壊れて、気づけない。
+ */
+const HORIZONTAL_CHANGED_LAYOUT_COUNT = 5;
+
 /** 条件の当たり方の誤差。画面の大きさ（px）。 */
 const SIZE_TOLERANCE = 1;
 /** 条件の当たり方の誤差。文字の大きさの比。 */
@@ -302,6 +315,30 @@ const failuresOf = (
 const isSameLayout = (name: string): boolean => name === 'same';
 const isChangedLayout = (name: string): boolean => name !== 'same';
 
+/**
+ * 画面に当たっている条件が、指定どおりか。画面の大きさ（px）と、文字の大きさの比で見る。
+ * 文字の大きさは、本の CSS が pt で決めていても、100% の条件で取った大きさ（baseFontPx）との比にすれば、
+ * 本の CSS の影響が消える。復元したあとで条件を続けて変える試験も、この確認を通す。条件が当たらないまま
+ * 「目印が画面に出たまま」と判定すると、何も変えていない試験が、通ってしまう。
+ */
+function expectLayoutApplied(
+  label: string,
+  actual: AppliedLayout,
+  layout: Sp02Layout,
+  baseFontPx: number,
+): void {
+  expect(Math.abs(actual.viewWidth - layout.width), `${label}：画面の幅`).toBeLessThanOrEqual(
+    SIZE_TOLERANCE,
+  );
+  expect(Math.abs(actual.viewHeight - layout.height), `${label}：画面の高さ`).toBeLessThanOrEqual(
+    SIZE_TOLERANCE,
+  );
+  expect(
+    Math.abs(actual.bodyFontPx / baseFontPx - layout.fontPercent / 100),
+    `${label}：文字の大きさの比（100% の条件に対して）`,
+  ).toBeLessThanOrEqual(FONT_RATIO_TOLERANCE);
+}
+
 /** ①：保存と同じ条件で復元して、どちらの位置でも、目印の最初の行が画面に出る（F-03）。 */
 async function expectSameLayoutRestores(page: Page, testInfo: TestInfo, flow: Flow): Promise<void> {
   await boot(page, testInfo);
@@ -351,14 +388,21 @@ async function expectLiveChangesKeepMarker(
   for (const marker of markers.filter((_, index) => index % 3 === 1)) {
     const moved = await moveTo(page, url, flow, marker);
     await openBook(page, url, { layout: BASE, flow, lastLocation: moved.positions.target });
+    const base = await page.evaluate(() => window.sp02.appliedLayout());
+    expect(base.bodyFontPx, '本文の文字の大きさが、取れている').toBeGreaterThan(0);
     for (const [name, layout] of LIVE_CHANGES) {
-      const state = await page.evaluate(
+      const { applied, state } = await page.evaluate(
         async ({ layoutRef, markerRef }) => {
           await window.sp02.applyLayout(layoutRef);
-          return window.sp02.markerState(markerRef);
+          return {
+            applied: window.sp02.appliedLayout(),
+            state: window.sp02.markerState(markerRef),
+          };
         },
         { layoutRef: layout, markerRef: marker },
       );
+      // 条件が、実際に当たったことを、先に確かめる
+      expectLayoutApplied(`${name}（続けて変えた）`, applied, layout, base.bodyFontPx);
       if (!(state.displayed && state.startOnScreen)) failures.push(`${name} / ${labelOf(marker)}`);
     }
   }
@@ -462,17 +506,7 @@ test.describe('SP-02 位置の保存と復元（固定したコミットの foli
       for (const [name, layout] of Object.entries(layouts)) {
         const actual = await appliedFor(layout);
         expect(actual.flow, `${name}：表示方式`).toBe(flow);
-        expect(Math.abs(actual.viewWidth - layout.width), `${name}：画面の幅`).toBeLessThanOrEqual(
-          SIZE_TOLERANCE,
-        );
-        expect(
-          Math.abs(actual.viewHeight - layout.height),
-          `${name}：画面の高さ`,
-        ).toBeLessThanOrEqual(SIZE_TOLERANCE);
-        expect(
-          Math.abs(actual.bodyFontPx / base.bodyFontPx - layout.fontPercent / 100),
-          `${name}：文字の大きさの比（100% の条件に対して）`,
-        ).toBeLessThanOrEqual(FONT_RATIO_TOLERANCE);
+        expectLayoutApplied(name, actual, layout, base.bodyFontPx);
       }
     }
 
@@ -556,6 +590,7 @@ test.describe('SP-02 位置の保存と復元（固定したコミットの foli
     }, testInfo) => {
       await boot(page, testInfo);
       const markers = await generatedMarkers(page, testInfo, 'F-03');
+      expect(markers, '目印の数').toHaveLength(F03_MARKER_COUNT);
       const cells = await restoreMatrix(page, {
         url: bookUrl(testInfo, 'F-03'),
         flow: 'paginated',
@@ -563,12 +598,26 @@ test.describe('SP-02 位置の保存と復元（固定したコミットの foli
         markers,
         strategies: ['visibleStart'],
       });
+      // 測った組み合わせの数を固定する。条件を変えた組み合わせの見分けが壊れて、数が変わっても、
+      // 「ある」という結論は変わらないので、数を見ないと気づけない。
+      const sameTotal = cells.filter((cell) => isSameLayout(cell.layout)).length;
+      const changedTotal = cells.filter((cell) => isChangedLayout(cell.layout)).length;
+      expect(sameTotal, '保存と同じ条件で測った組み合わせ（目印の数）').toBe(F03_MARKER_COUNT);
+      expect(changedTotal, '条件を変えて測った組み合わせ（目印の数 × 変えた条件の数）').toBe(
+        F03_MARKER_COUNT * HORIZONTAL_CHANGED_LAYOUT_COUNT,
+      );
       const sameFailures = failuresOf(cells, 'visibleStart', isSameLayout);
       const changedFailures = failuresOf(cells, 'visibleStart', isChangedLayout);
-      const changedTotal = cells.filter((cell) => isChangedLayout(cell.layout)).length;
+      const byLayout = Object.keys(HORIZONTAL_LAYOUTS)
+        .filter(isChangedLayout)
+        .map(
+          (name) =>
+            `${name} ${String(failuresOf(cells, 'visibleStart', (layout) => layout === name).length)}`,
+        )
+        .join('、');
       test.info().annotations.push({
         type: '測定',
-        description: `見えている範囲の始点：条件を変えた ${String(changedTotal)} 通りのうち、${String(changedFailures.length)} 通りで、目印の最初の行が画面の外に出た（保存と同じ条件では ${String(sameFailures.length)} 通り）`,
+        description: `見えている範囲の始点：条件を変えた ${String(changedTotal)} 通りのうち、${String(changedFailures.length)} 通りで、目印の最初の行が画面の外に出た（保存と同じ条件では ${String(sameFailures.length)} 通り）。条件ごとの内訳：${byLayout}`,
       });
       // 同じ条件では成り立つ（方法が、そもそも壊れているのではない）。変えると、成り立たない組み合わせがある
       expect(sameFailures, '保存と同じ条件').toEqual([]);
