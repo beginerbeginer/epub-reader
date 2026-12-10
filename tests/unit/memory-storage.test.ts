@@ -377,6 +377,20 @@ describe('メモリ用の StoragePort：取り込み・本の URL・そのほか
     expect(table['token-new']).toStrictEqual(imported(newcomer, '三四郎'));
   });
 
+  it('importBooks は、ポートを作ったあとに、シードの結果を書き換えても、変わらない（token を使う前に書き換える）', async () => {
+    const newcomer = bookIdOf('c');
+    const seeded = imported(newcomer, '三四郎');
+    const storage = storageOf({ imports: { 'token-new': seeded } });
+    if (seeded.status !== 'imported') throw new Error('imported のはず');
+
+    seeded.book.title = '書き換えた題名';
+    const [outcome] = unwrap(await storage.importBooks([{ kind: 'token', token: 'token-new' }]));
+
+    if (outcome?.status !== 'imported') throw new Error('imported のはず');
+    expect(outcome.book.title).toBe('三四郎');
+    expect(unwrap(await storage.loadLibrary()).map((book) => book.title)).toStrictEqual(['三四郎']);
+  });
+
   it('bookUrl は、blob: の URL。同じ本には同じ URL で、取得すると、シードの中身が返る', async () => {
     const epub = new Uint8Array([80, 75, 3, 4, 1, 2, 3]);
     const storage = storageOf({
