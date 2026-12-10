@@ -132,13 +132,6 @@ const INVALID_POSITIONS: InvalidPosition[] = [
   { name: '`!` がない位置', cfi: 'epubcfi(/6/4)', raw: 'throws' },
 ];
 
-/** 素の foliate-js の振る舞いの、試験の題に入れる説明。 */
-const RAW_BEHAVIOR: Record<InvalidPosition['raw'], string> = {
-  'first-section': '例外を出さずに、先頭の章を表示する',
-  blank: '例外を出さずに、何も表示しない',
-  throws: '例外で終わり、その章の先頭を表示する',
-};
-
 /** 有効な位置（対照）。F-03 の第2章の `p-2-16` の始まり。 */
 const VALID_POSITION = 'epubcfi(/6/4!/4/40[p-2-16])';
 /** 有効な位置（対照）。F-03 の第1章（先頭の章）の、先頭の要素。章の番号が 0 の位置が、使えること。 */
@@ -435,6 +428,83 @@ const sinceSettled = async (page: Page): Promise<RecordedEvent[]> =>
 
 // ---------------------------------------------------------------------------------------------
 
+/** スクロール表示の `next()` の通知を見る（3つの本で、同じ確認をする）。 */
+async function checkScrolledNext(
+  page: Page,
+  testInfo: TestInfo,
+  scenario: RestoreScenario,
+): Promise<void> {
+  await boot(page, testInfo);
+  const saved = (await savePoints(page, testInfo, scenario)).target;
+  await restoreRecorded(page, testInfo, scenario, BASE, saved);
+  await quiet(page);
+  await page.evaluate(() => window.sp02.next());
+  expect(
+    countOf(reasonsOf(await sinceSettled(page)), null),
+    '理由の無い通知が届く',
+  ).toBeGreaterThan(0);
+  expect(
+    replaySaver(saved, await eventsOf(page), 'by-reason'),
+    '理由の無い通知だけでも、保存される位置は、いま見えている範囲の始点',
+  ).toBe(await visibleStartOf(page));
+  // 続いて `scroll` も届く。次の試験に持ち越さないよう、届くまで待つ
+  await expect
+    .poll(async () => reasonsOf(await sinceSettled(page)), { message: 'scroll の通知が届く' })
+    .toContain('scroll');
+  const result = replaySaver(saved, await eventsOf(page), 'by-reason');
+  expect(await compare(page, result, saved), '進むと、元の位置より先へ進む').toBeGreaterThan(0);
+  expect(result, '保存される位置は、いま見えている範囲の始点').toBe(await visibleStartOf(page));
+}
+
+/** 無効な位置を、名前で取る。試験の題と、位置を、結びつける。 */
+function invalidPosition(name: string): InvalidPosition {
+  const found = INVALID_POSITIONS.find((invalid) => invalid.name === name);
+  if (found === undefined) throw new Error(`無効な位置の一覧に、${name} が無い`);
+  return found;
+}
+
+/** 素の foliate-js に、無効な位置を、そのまま渡したときの振る舞いを見る。 */
+async function checkRawBehavior(
+  page: Page,
+  testInfo: TestInfo,
+  invalid: InvalidPosition,
+): Promise<void> {
+  // 例外と、何も表示されない状態は、そのあとの試験を壊す。1件ごとに、ページを作り直す
+  await boot(page, testInfo);
+  const { error } = await tryOpenF03(page, testInfo, {
+    lastLocation: invalid.cfi,
+    settle: false,
+  });
+  if (invalid.raw === 'throws') {
+    expect(error, 'view.init が、例外で終わる').not.toBeNull();
+    await expect
+      .poll(() => shownOf(page), { message: '位置の章が、表示される' })
+      .toEqual([SECOND_CHAPTER_START.section]);
+    expect(
+      (await markerStateOf(page, SECOND_CHAPTER_START)).startOnScreen,
+      '章の先頭が、画面に出ている',
+    ).toBe(true);
+    return;
+  }
+  expect(error, 'view.init は、例外を出さずに終わる').toBeNull();
+  if (invalid.raw === 'first-section') {
+    await expect
+      .poll(() => shownOf(page), { message: '先頭の章が、表示される' })
+      .toEqual([FIRST_PARAGRAPH.section]);
+    expect(
+      (await markerStateOf(page, FIRST_PARAGRAPH)).startOnScreen,
+      '先頭の段落が、画面に出ている',
+    ).toBe(true);
+    return;
+  }
+  await waitFrames(page, SILENCE_FRAMES);
+  expect(await shownOf(page), '待っても、何も表示されない').toEqual([]);
+  expect(
+    await closeViewOf(page),
+    '何も表示されていない view は、閉じるときにも例外が出る',
+  ).not.toBeNull();
+}
+
 test.describe('SP-02 復元の途中の通知と、無効な位置（固定したコミットの foliate-js） @spike', () => {
   registerPageErrorGuard();
 
@@ -642,36 +712,23 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
       ).toBe(await visibleStartOf(page));
     });
 
-    for (const scenario of [F03_SCROLLED, F04_SCROLLED, F01_SCROLLED]) {
-      test(`スクロール表示（${scenario.name}）：\`next()\` の通知は、理由が無い。理由で絞る規則は、それを保存する`, async ({
-        page,
-      }, testInfo) => {
-        await boot(page, testInfo);
-        const saved = (await savePoints(page, testInfo, scenario)).target;
-        await restoreRecorded(page, testInfo, scenario, BASE, saved);
-        await quiet(page);
-        await page.evaluate(() => window.sp02.next());
-        expect(
-          countOf(reasonsOf(await sinceSettled(page)), null),
-          '理由の無い通知が届く',
-        ).toBeGreaterThan(0);
-        expect(
-          replaySaver(saved, await eventsOf(page), 'by-reason'),
-          '理由の無い通知だけでも、保存される位置は、いま見えている範囲の始点',
-        ).toBe(await visibleStartOf(page));
-        // 続いて `scroll` も届く。次の試験に持ち越さないよう、届くまで待つ
-        await expect
-          .poll(async () => reasonsOf(await sinceSettled(page)), { message: 'scroll の通知が届く' })
-          .toContain('scroll');
-        const result = replaySaver(saved, await eventsOf(page), 'by-reason');
-        expect(await compare(page, result, saved), '進むと、元の位置より先へ進む').toBeGreaterThan(
-          0,
-        );
-        expect(result, '保存される位置は、いま見えている範囲の始点').toBe(
-          await visibleStartOf(page),
-        );
-      });
-    }
+    test('スクロール表示（F-03（スクロール））：`next()` の通知は、理由が無い。理由で絞る規則は、それを保存する', async ({
+      page,
+    }, testInfo) => {
+      await checkScrolledNext(page, testInfo, F03_SCROLLED);
+    });
+
+    test('スクロール表示（F-04（縦書き））：`next()` の通知は、理由が無い。理由で絞る規則は、それを保存する', async ({
+      page,
+    }, testInfo) => {
+      await checkScrolledNext(page, testInfo, F04_SCROLLED);
+    });
+
+    test('スクロール表示（F-01 草枕（縦書き））：`next()` の通知は、理由が無い。理由で絞る規則は、それを保存する', async ({
+      page,
+    }, testInfo) => {
+      await checkScrolledNext(page, testInfo, F01_SCROLLED);
+    });
   });
 
   test.describe('⑤ 位置の復元に失敗するとき', () => {
@@ -688,46 +745,59 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
       ).rejects.toThrow();
     });
 
-    for (const invalid of INVALID_POSITIONS) {
-      test(`素の foliate-js：${invalid.name}は、${RAW_BEHAVIOR[invalid.raw]}`, async ({
-        page,
-      }, testInfo) => {
-        // 例外と、何も表示されない状態は、そのあとの試験を壊す。1件ごとに、ページを作り直す
-        await boot(page, testInfo);
-        const { error } = await tryOpenF03(page, testInfo, {
-          lastLocation: invalid.cfi,
-          settle: false,
-        });
-        if (invalid.raw === 'throws') {
-          expect(error, 'view.init が、例外で終わる').not.toBeNull();
-          await expect
-            .poll(() => shownOf(page), { message: '位置の章が、表示される' })
-            .toEqual([SECOND_CHAPTER_START.section]);
-          expect(
-            (await markerStateOf(page, SECOND_CHAPTER_START)).startOnScreen,
-            '章の先頭が、画面に出ている',
-          ).toBe(true);
-          return;
-        }
-        expect(error, 'view.init は、例外を出さずに終わる').toBeNull();
-        if (invalid.raw === 'first-section') {
-          await expect
-            .poll(() => shownOf(page), { message: '先頭の章が、表示される' })
-            .toEqual([FIRST_PARAGRAPH.section]);
-          expect(
-            (await markerStateOf(page, FIRST_PARAGRAPH)).startOnScreen,
-            '先頭の段落が、画面に出ている',
-          ).toBe(true);
-          return;
-        }
-        await waitFrames(page, SILENCE_FRAMES);
-        expect(await shownOf(page), '待っても、何も表示されない').toEqual([]);
-        expect(
-          await closeViewOf(page),
-          '何も表示されていない view は、閉じるときにも例外が出る',
-        ).not.toBeNull();
-      });
-    }
+    test('素の foliate-js：解釈できない文字列は、例外を出さずに、先頭の章を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('解釈できない文字列'));
+    });
+
+    test('素の foliate-js：空は、例外を出さずに、先頭の章を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('空'));
+    });
+
+    test('素の foliate-js：中身が空の epubcfi()は、例外を出さずに、先頭の章を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('中身が空の epubcfi()'));
+    });
+
+    test('素の foliate-js：奇数の段階は、例外を出さずに、先頭の章を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('奇数の段階'));
+    });
+
+    test('素の foliate-js：存在しない章は、例外を出さずに、何も表示しない', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('存在しない章'));
+    });
+
+    test('素の foliate-js：章の数の次の章は、例外を出さずに、何も表示しない', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('章の数の次の章'));
+    });
+
+    test('素の foliate-js：章はあるが、道筋が壊れた位置は、例外で終わり、その章の先頭を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('章はあるが、道筋が壊れた位置'));
+    });
+
+    test('素の foliate-js：範囲の道筋が壊れた位置は、例外で終わり、その章の先頭を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('範囲の道筋が壊れた位置'));
+    });
+
+    test('素の foliate-js：`!` がない位置は、例外で終わり、その章の先頭を表示する', async ({
+      page,
+    }, testInfo) => {
+      await checkRawBehavior(page, testInfo, invalidPosition('`!` がない位置'));
+    });
 
     test('守った開き方：無効な位置は、すべて、本文の開始位置で開き、失敗として返す。閉じるときに、例外が出ない', async ({
       page,
