@@ -387,10 +387,17 @@ interface TocItem {
 
 interface Relocation {
   cfi: Cfi;                             // 保存する位置。アダプタが、下の「保存する位置」の規則で決める（見えている範囲の始点とは限らない）
+  cause: RelocationCause;               // 位置が変わった理由。保存の対象かどうかを決める（§5.4「通知の種類と、保存の対象」、§11.2）
   progress: number;                     // 0〜1（本全体）
   chapterTitle: string | null;
   sectionIndex: number;
 }
+
+type RelocationCause =
+  | 'user'                              // 利用者の操作（頁めくり、スクロール、next・prev）。見えている範囲の始点を保存する
+  | 'jump'                              // 移動（goToCfi・goToHref・目次・しおり・検索結果・本の先頭）。移動先の始点を保存する
+  | 'restore'                           // 位置の復元の途中と直後。保存しない（元の位置を保つ）
+  | 'layout';                           // 組み直し（文字の大きさ・画面の大きさ・表示方式の変更、章の読み込み）。保存しない
 
 interface SectionInfo {
   sectionIndex: number;
@@ -482,9 +489,24 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 - **利用者の操作で動いたあと**（頁めくり、スクロール、`next`・`prev`・章の移動）：見えている範囲の始点（`CFI.collapse(relocate の cfi)`）。
 - 復元は、この位置を `view.init({ lastLocation })` に渡す。
 
-利用者の操作で動いたあとの位置（見えている範囲の始点）を、条件を変えて復元したときの様子は、M1-02a の試験では見ていない（目印がない）。M1-02b（#103）で確かめる【要確認：SP-02 ④の試験に含める】。
+**通知の種類と、保存の対象（SP-02 ④⑦。M1-02b〔#103〕の試験で確かめる）**：foliate-js の paginator は、位置が変わるたびに `relocate` を出し、`detail.reason` に理由を入れる。`foliate-view` が出す `relocate` には `reason` がないので、アダプタは、`view.renderer`（paginator）の `relocate` を聞き、`reason` を `RelocationCause` に変える。
 
-あえてやらなかったこと：`relocate` の `cfi` を、そのまま保存して、復元のときに頁の中の位置を補うこと。保存する値だけで決まる規則のほうが、試験でき、設定を変えたあとの再実行でも、同じ位置に戻れる。文字サイズなどを変えて foliate-js が位置を直すときの `relocate` と、復元の途中で届く仮の位置の `relocate`（章の先頭の頁）を、いつまで保存の対象にしないか（`PositionSaver`。§11.2）は、SP-02 ④（M1-02b〔#103〕）で確かめる【要確認：SP-02 ④】。
+| `reason` | 届くとき | `cause` | 保存する位置 |
+|---|---|---|---|
+| `page` | 頁をめくる表示の `next`・`prev` | `user` | 見えている範囲の始点 |
+| なし（`null`）・`scroll` | スクロール表示の `next`・`prev`（なし。続けて `scroll`）と、利用者のスクロール（`scroll`。止まってから約250ms後） | `user` | 見えている範囲の始点 |
+| `snap` | タッチの頁めくりの位置合わせ（macOS のデスクトップでは使わない） | `user` | 見えている範囲の始点 |
+| `navigation` | 移動（`goTo`・位置の復元） | 移動は `jump`、復元は `restore` | `jump` は移動先の始点（アダプタが決める）。`restore` は保存しない |
+| `anchor` | 組み直し：章の読み込み、文字の大きさ・画面の大きさ・表示方式の変更。復元の途中の章の先頭の仮の位置と、復元のあとの同じ位置の繰り返しも、これ | `layout`（復元の最中は `restore`） | 保存しない |
+| `selection` | 選択を見える位置へ動かす | `layout` | 保存しない |
+
+位置の復元（`view.init({ lastLocation })`）の間と、そのあとに届く通知は、`anchor` か `navigation` だけだった。順番は、章の読み込み → 章の先頭の仮の位置（`anchor`。割合は0）→ 移動（`navigation`。割合が仮の値のことがある）→ `view.init` が終わったあとの、同じ位置の `anchor`（数回）。`view.init` が終わったときに復元が済んだと見なすと、そのあとの `anchor` を保存してしまい、見えている範囲の始点（保存した位置より前にある）で、元の位置が上書きされる。だから、復元かどうかを、時間で区切らずに、`reason` で絞る。
+
+**位置の復元に失敗するとき（SP-02 ⑤）**：保存した位置を、`view.init` に、そのまま渡してはいけない。解釈できない文字列・空・奇数の段階は、本の先頭の章が出るが、範囲外の章は、何も表示されないまま成功で終わり（`view.close()` も例外を出す）、章はあるが道筋が壊れた位置や `!` がない位置は、`view.init` が例外で失敗する。アダプタは、`view.resolveNavigation(cfi)` が空、章が範囲外、`view.init` が例外、または何も表示されなければ、`view.goToTextStart()` で本文の先頭を表示し、`positionRestore: 'failed'` を返す。保存済みの位置は、利用者が動くまで書き換えない（§11.2）。
+
+利用者の操作で動いたあとの位置（見えている範囲の始点）を、条件を変えて復元したとき、保存した点の最初の文字が画面に出ることは、M1-02b の試験で確かめる（目印の段落は決めない。§5.3「保存した点の復元」）。
+
+あえてやらなかったこと：`relocate` の `cfi` を、そのまま保存して、復元のときに頁の中の位置を補うこと。保存する値だけで決まる規則のほうが、試験でき、設定を変えたあとの再実行でも、同じ位置に戻れる。文字サイズなどを変えて foliate-js が位置を直すときの `relocate` と、復元の途中で届く仮の位置の `relocate`（章の先頭の頁）を、「いつまで」保存しないかという、時間の区切りで決めること。復元が済んだあとにも `anchor` が届くので、時間でなく、`reason`（`RelocationCause`）で決める（上の表。`PositionSaver` は §11.2）。
 
 ## 6. IPC
 
@@ -994,7 +1016,7 @@ interface ExportService {
 }
 ```
 
-**PositionSaver の規則（Q9）**：保存する値は、エンジンが `Relocation.cfi` に入れた位置（§5.4「保存する位置」。見えている範囲の始点とは限らない）。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）の通知は捨てる。位置の解決に失敗して開いた本では、利用者が移動するまで保存しない（元のCFIを保つ）。
+**PositionSaver の規則（Q9。SP-02 ④⑦）**：保存の対象は、`Relocation.cause` が `user`（見えている範囲の始点）と `jump`（移動先の始点）の通知だけ（§5.4「通知の種類と、保存の対象」）。保存する値は、その `Relocation.cfi`。`restore` と `layout` の通知は、保存せず、保存済みの位置を保つ。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）に届いた通知は、`cause` に関わらず捨てる（復元中は画面の操作を受け付けないので、起きないはずの取りこぼしの保険）。ただし、復元の終わりを `view.init` の完了で区切るだけでは足りない（そのあとにも `anchor` が届く）ので、保存の対象は、`cause` で決める。位置の解決に失敗して開いた本も、復元の通知（`restore`）は保存しないので、利用者が移動する（`user`・`jump`）まで、元のCFIを保つ。
 
 **注釈の保存の規則**：保存が成功してから描画と一覧に反映する（基本設計§7.3）。失敗したら入力を保持し、再試行できる。再試行は同じIDで送る。
 
