@@ -306,6 +306,8 @@ interface Settings {
 
 場所：`src/renderer/application/ports/`。すべて非同期で、失敗は例外ではなく `Result` で返す。
 
+ファイルは、`storage-port.ts`（§5.2）、`file-port.ts`・`shell-port.ts`（§5.3）、`reader-engine.ts`（§5.4。エンジンの型もここ）、`ports.ts`（`Ports`。§11.1）。
+
 ### 5.1 共通の型
 
 ```ts
@@ -318,7 +320,7 @@ declare function err<E>(error: E): Result<never, E>;
 /** 利用者に見せる失敗の種類。表示文言は UI設計書 §「メッセージ一覧」 */
 type AppErrorCode =
   | 'VALIDATION'            // 入力値が不正
-  | 'NOT_FOUND'             // 対象の本・注釈がない
+  | 'NOT_FOUND'             // 対象の本がない、位置を解決できない（§5.2、§5.4）
   | 'DISK_FULL'
   | 'PERMISSION_DENIED'
   | 'IO'                    // その他の読み書き失敗
@@ -372,6 +374,15 @@ interface StoragePort {
   dataFolderPath(): Promise<Result<string, AppError>>;
 }
 ```
+
+**StoragePort の契約**（メモリ用も、main につなぐ実装も、同じ規則を守る。メモリ用は、M3-01a の単体試験で確かめる）：
+
+- 蔵書にない `bookId` への、`loadUserData`・`savePosition`・`upsertBookmark`・`deleteBookmark`・`upsertHighlight`・`deleteHighlight`・`markOpened`・`deleteBook` は、`NOT_FOUND`。
+- `upsertBookmark`・`upsertHighlight` は、同じ ID なら置き換える（冪等）。同じ内容を2回送っても、1件のまま。
+- `deleteBookmark`・`deleteHighlight` は、その ID がなくても成功する。再送しても、結果が変わらない（注釈の保存の再試行と同じ考え方。§11.2）。
+- `savePosition` は、読書位置だけを変える。しおり・注釈・ほかの本は、変えない。`markOpened` は、その本の `lastOpenedAt` だけを変える。
+- `deleteBook` は、その本と、その読書データを消す。ほかの本は、変えない。
+- 返す値は複製で、呼び出し側が変えても、保存している内容は変わらない（IPC を通る実装と同じ）。渡した値を、あとから変えても、同じ。
 
 ### 5.3 FilePort・ShellPort
 
@@ -998,6 +1009,31 @@ declare function createMemoryPorts(seed?: MemorySeed): Ports;   // UI試験用
 
 `main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。
 
+```ts
+interface MemorySeedBook {
+  book: Book;
+  epub?: Uint8Array;                        // 本の中身。`bookUrl` が `blob:` の URL にする。なければ、中身が空
+  userData?: BookUserData;                  // なければ、空（位置なし・しおりなし・注釈なし）
+}
+
+interface MemorySeed {
+  books?: MemorySeedBook[];                 // 蔵書（入れた順）
+  settings?: Settings;                      // なければ `DEFAULT_SETTINGS`（§13）
+  imports?: Record<string, ImportOutcome>;  // token ごとの、`importBooks` の結果
+  now?: IsoDateTime;                        // `clock` が返す日時。なければ、現在の日時
+  createEngine?: () => ReaderEngine;        // なければ、`createEngine` を呼ぶと例外（組み立ての誤りなので、Result にしない）
+}
+```
+
+**メモリ用のポートの振る舞い**（場所：`src/renderer/adapters/memory/`。データはメモリの中だけで、ファイルには書かない。基本設計§8.1）：
+
+- `StoragePort`：§5.2 の契約のとおり。`loadLibrary` は、蔵書を入れた順に返す（並び替えは UI の側。`domain/ordering.ts`）。`bookUrl` は、本ごとに1つの `blob:` の URL（同じ本には同じ URL。媒体の種類は `application/epub+zip`。蔵書にない本は、中身が空）。`deleteBook` は、その本の URL も使えなくする（取得すると失敗する）。`coverUrl` は、常に `null`（表紙の画像は持たない。必要になったタスクで足す）。`exportBackup`・`restoreBackup` は `IO`（バックアップに対応しない）。`dataFolderPath` は、メモリ上であることを示す固定の文字列。
+- `importBooks`：`imports` の表のとおりに、結果を返す。`imported` は、蔵書に加わり、空の読書データができる。`duplicate`・`rejected` は、蔵書を変えない。`imported` の本がすでに蔵書にあるときも、蔵書と読書データを変えない（読書データを、空に戻して失わないため）。表にない token と、使い済みの token（1回で無効。§5.3）は `VALIDATION`。1回の呼び出しに、同じ token が2つあるときと、無効な token が1つでも混ざるときも、全体を `VALIDATION` にして、有効な token も使わない。
+- `FilePort`：`pickEpubs`・`pickBackupZip`・`pickSaveTarget` は、利用者が取り消した（`CANCELLED`）。ダイアログの結果を決める仕組みは、使うタスクで足す（M3-04）。`fromDroppedFiles` は、ファイル名を token にする。`writeText` は成功する。
+- `ShellPort`：どちらも成功する。
+- `clock`・`newId`：`now` があれば固定の日時、なければ現在の日時。`newId` は UUID v4。
+- 値の受け渡し：シード（`MemorySeed`）も、`imports` の表も、読み込むときに複製する。同じシードを複数の試験で使い回しても、片方の操作がもう片方に影響しない。
+
 ### 11.2 サービス
 
 ```ts
@@ -1112,6 +1148,7 @@ interface ExportService {
 | `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
 | `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
 | `MARGIN_RANGE` | 0〜5の段階 | 余白 |
+| `DEFAULT_SETTINGS` | §4.4 の既定値（`schemaVersion` は `SCHEMA_VERSION`、`theme` は `system`、`fontFamily` は `book`、`fontScale` は 1、`lineHeight` は 1.7、`margin` は 2、`horizontalFlow` は `paginated`） | 設定ファイルがないときの、設定の初期値。値は仮ではなく、確定 |
 | `TEST_USER_DATA_ENV` | `'READER_TEST_USER_DATA'` | 試験用ビルドで、データフォルダを指す環境変数の名前（§7.1）。値は仮ではなく、確定 |
 | `EXIT_CODE_TEST_BUILD_MISUSE` | 64 | 試験用ビルドが、データフォルダの指定を受けられずに終了するときの終了コード（§7.1）。値は仮ではなく、確定 |
 | `APP_SCHEME` | `'app'` | アプリ専用のURLのスキーム（§7.3）。値は仮ではなく、確定 |
