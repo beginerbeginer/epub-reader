@@ -5,6 +5,7 @@ import {
   ResponseError,
   UnsupportedTypeError,
 } from '../../../../vendor/foliate-js/view.js';
+import { DEFAULT_SETTINGS } from '../../../shared/constants.ts';
 import { err, ok } from '../../../shared/result.ts';
 import type { Result } from '../../../shared/result.ts';
 import type { AppError } from '../../../shared/types/errors.ts';
@@ -12,6 +13,7 @@ import { parseCfi } from '../../../shared/types/ids.ts';
 import type { AnnotationId, Cfi } from '../../../shared/types/ids.ts';
 import type {
   EngineEvent,
+  EngineFlow,
   EngineOpened,
   OpenOptions,
   PositionRestore,
@@ -19,6 +21,7 @@ import type {
   RelocationCause,
   RenderSettings,
   SectionText,
+  WritingAxis,
 } from '../../application/ports/reader-engine.ts';
 import { buildBookStyles } from './book-styles.ts';
 import {
@@ -33,6 +36,7 @@ import type {
   FoliateContent,
   FoliateLoadDetail,
   FoliateLocation,
+  FoliateRenderer,
   FoliateResolved,
   FoliateViewElement,
   RendererRelocateDetail,
@@ -43,8 +47,9 @@ import { readThemeTokens } from './theme-tokens.ts';
 // foliate-js を import してよいのは、このフォルダだけ（CLAUDE.md 5）。
 //
 // このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）と、移動・位置の復元・操作の順序
-// （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）。表示方式（06c-2）、本文の安全（06d）は、続く子のイシューで
-// 足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。黙って何もしない実装にすると、作り忘れに気づけない。
+// （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）、表示方式（flow）と縦書きのスクロール固定（M3-06c-2）。
+// 本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。黙って何もしない
+// 実装にすると、作り忘れに気づけない。
 
 type Listener = (event: EngineEvent) => void;
 
@@ -77,6 +82,22 @@ function notFound(detail: string): AppError {
 /** いま表示している章。何も表示していない（閉じたあと、読み込みに失敗したあと）ときは、空。 */
 function displayedContents(view: FoliateViewElement): readonly FoliateContent[] {
   return view.renderer?.getContents() ?? [];
+}
+
+/**
+ * 表示した文書の組み方向。文書の窓の、計算済みの `writing-mode`（`<body>` の値。書籍の CSS が効いたあと）で決める。
+ * 文書が窓から外れていて、値が読めないときは、横書き。
+ */
+function axisOfDocument(doc: Document): WritingAxis {
+  return axisOfWritingMode(doc.defaultView?.getComputedStyle(doc.body).writingMode ?? '');
+}
+
+/**
+ * 描画部（paginator）が、いま使っている表示方式。paginator は、`flow` の属性が `scrolled` のときだけスクロール表示で、
+ * それ以外（属性が無いときも）は、頁をめくる表示。
+ */
+function currentFlow(renderer: FoliateRenderer): EngineFlow {
+  return renderer.getAttribute('flow') === 'scrolled' ? 'scrolled' : 'paginated';
 }
 
 /** 解いた移動先の章が、表示されているなら、その章。 */
@@ -229,8 +250,10 @@ export class FoliateEngine implements ReaderEngine {
       // renderer は、`view.open` が作る。`foliate-view` 自身の聞き手（`lastLocation` を更新する）が、すでに付いているので、
       // これから付ける聞き手は、それより後に動く（詳細設計§5.4）
       this.#listen(view);
-      // 最初の表示から、設定どおりに出す。章の文書ができる前に渡しておけば、paginator が、最初の章にも当てる
+      // 最初の表示から、設定どおりに出す。章の文書ができる前に渡しておけば、paginator が、最初の章にも当てる。表示方式も同じ
+      // （まだ文書が無いので、組み直しは起きない）。最初の章が縦書きなら、その章の `load` の次のフレームで、合わせ直す
       this.#applyStyles(view);
+      this.#applyFlow(view);
       const positionRestore = await this.#show(view, lastLocation);
       // 章の読み込みに失敗すると、foliate-js は、例外にせず、何も表示しないまま終わることがある（`view.goTo` は失敗を握る）
       if (displayedContents(view).length > 0) {
@@ -370,15 +393,19 @@ export class FoliateEngine implements ReaderEngine {
   }
 
   /**
-   * 本文の見た目の設定を、覚え、開いている本があれば、すぐ当てる（詳細設計§5.4「applySettings」）。表示方式（`flow`）は、
-   * M3-06c-2 で足す。`open`・`close`・移動と同じ列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。
+   * 本文の見た目の設定を、覚え、開いている本があれば、すぐ当てる（詳細設計§5.4「applySettings」）。本文の色・文字・行間・
+   * 余白（M3-06c-1）は CSS で、表示方式（`flow`。M3-06c-2）は描画部の属性で当てる。`open`・`close`・移動と同じ列に並べるので、
+   * `open` の最中に呼ばれても、`open` が終わってから当たる。
    * あえてやらなかったこと：本が開いていないときに、例外にすること。覚えて、次に開く本に当てる。
    */
   applySettings(settings: RenderSettings): Promise<void> {
     return this.#serialize(() => {
       this.#settings = settings;
       const view = this.#view;
-      if (view !== null) this.#applyStyles(view);
+      if (view !== null) {
+        this.#applyStyles(view);
+        this.#applyFlow(view);
+      }
       return Promise.resolve();
     });
   }
@@ -400,6 +427,34 @@ export class FoliateEngine implements ReaderEngine {
       });
     }
     renderer.setStyles(buildBookStyles(settings, tokens));
+  }
+
+  /**
+   * 組み方向 `axis` の文書に当てる表示方式（詳細設計§5.4「表示方式」）。縦書きは、設定に依らず `scrolled`。横書きは、設定の
+   * `flow`（まだ渡されていないときは、既定値）。
+   * あえてやらなかったこと：縦書きのために、利用者の保存した `flow` を書き換えること。アダプタは、設定を読むだけ。縦書きを、
+   * 頁をめくる表示のまま開くこと（頁が縦に並び、進むと本文が上へ動く。SP-01）。
+   */
+  #flowFor(axis: WritingAxis): EngineFlow {
+    if (axis === 'vertical') return 'scrolled';
+    return this.#settings?.flow ?? DEFAULT_SETTINGS.horizontalFlow;
+  }
+
+  /**
+   * いま表示している文書の組み方向に合わせて、表示方式を当てる。何も表示していないとき（本を開く最中。章の読み込みに失敗した
+   * あと）は、横書きの値を当てる。呼ぶのは、`load` のハンドラの外だけ（`load` の中で当てると、縦書きの章が壊れる。SP-01）。
+   */
+  #applyFlow(view: FoliateViewElement): void {
+    const [content] = displayedContents(view);
+    const axis = content === undefined ? 'horizontal' : axisOfDocument(content.doc);
+    this.#setFlow(view, this.#flowFor(axis));
+  }
+
+  /** 描画部の `flow` 属性を書く。いま使っている値と同じなら、書かない（同じ値でも、属性を書くと、組み直しが走る）。 */
+  #setFlow(view: FoliateViewElement, flow: EngineFlow): void {
+    const renderer = view.renderer;
+    if (renderer === undefined || currentFlow(renderer) === flow) return;
+    renderer.setAttribute('flow', flow);
   }
 
   drawAnnotations(): Promise<AnnotationId[]> {
@@ -510,17 +565,31 @@ export class FoliateEngine implements ReaderEngine {
     });
   }
 
-  /** 章の通知。本文の文書が表示されるたびに、その文書の計算済みの `writing-mode` で、組み方向を決める（詳細設計§5.4）。 */
+  /**
+   * 章の通知と、表示方式の合わせ直し。本文の文書が表示されるたびに、その文書の計算済みの `writing-mode` で、組み方向を決め
+   * （詳細設計§5.4）、通知して、表示方式を、その組み方向に合わせる。
+   *
+   * 表示方式は、ここでは書かず、次のフレームで書く。`load` のハンドラの中で書くと、縦書きの章の、スクロールできる幅が小さく
+   * なり、本文の大半に届かなくなる（SP-01）。次のフレームの時点で、その文書が、表示から外れていたら（章を続けて移したとき）、
+   * 触らない。あとの文書の `load` が、自分で合わせる。本が閉じていたら、何もしない。
+   * あえてやらなかったこと：本文の `window` の `requestAnimationFrame`・`setTimeout` で待つこと（M3-06d のパッチで、本文の
+   * iframe の `sandbox` から `allow-scripts` を外すと、動かなくなる。アプリの `window` のものを使う）。
+   */
   #onLoad(view: FoliateViewElement, detail: FoliateLoadDetail): void {
     if (view !== this.#view) return;
-    const writingMode = detail.doc.defaultView?.getComputedStyle(detail.doc.body).writingMode ?? '';
+    const axis = axisOfDocument(detail.doc);
     this.#emit({
       type: 'section-change',
       section: {
         sectionIndex: detail.index,
-        axis: axisOfWritingMode(writingMode),
+        axis,
         pageProgression: pageProgressionOf(view.book?.dir),
       },
+    });
+    requestAnimationFrame(() => {
+      if (view !== this.#view) return;
+      if (!displayedContents(view).some((content) => content.doc === detail.doc)) return;
+      this.#setFlow(view, this.#flowFor(axis));
     });
   }
 
