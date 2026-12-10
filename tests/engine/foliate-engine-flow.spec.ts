@@ -10,10 +10,13 @@ import {
   engineBookUrl,
   eventCount,
   expectInViewport,
+  flowsAtLoad,
+  flowWritesDuring,
   openBook,
   paragraphBoxes,
   quiet,
   recordedSections,
+  recordFlowAtLoad,
   relocationsSince,
   SCREEN,
   turn,
@@ -417,5 +420,74 @@ test.describe('FoliateEngine：表示方式（flow）と、本文の文書の出
     await waitFrames(page, SETTLE_FRAMES);
 
     // ページの例外は、registerPageErrorGuard が、失敗にする
+  });
+});
+
+test.describe('FoliateEngine：表示方式（flow）— 本を開く瞬間と、書き直し', () => {
+  registerPageErrorGuard();
+
+  /** 描画部は、`flow` の属性が `scrolled` のときだけスクロール表示で、それ以外（属性が無いときも）は、頁をめくる表示。 */
+  function shownAs(attribute: string | null | undefined): EngineFlow {
+    return attribute === 'scrolled' ? 'scrolled' : 'paginated';
+  }
+
+  test('flow が scrolled：最初の章が表示される時点で、すでにスクロール表示になっている（頁をめくる表示から、あとで切り替わらない） @AC-05', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await applySettings(page, withFlow('scrolled'));
+    await recordFlowAtLoad(page);
+
+    await openAndSettle(page, testInfo, 'F-03');
+
+    const [first] = await flowsAtLoad(page);
+    expect(shownAs(first), '最初の load の時点の表示方式').toBe('scrolled');
+  });
+
+  test('flow が paginated：最初の章が表示される時点では、スクロール表示になっていない（横書きの最初の章は、設定の値で出る） @AC-04', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await applySettings(page, withFlow('paginated'));
+    await recordFlowAtLoad(page);
+
+    await openAndSettle(page, testInfo, 'F-03');
+
+    const loads = await flowsAtLoad(page);
+    expect(loads.length, 'load が、1回以上届いた').toBeGreaterThan(0);
+    expect(shownAs(loads[0]), '最初の load の時点の表示方式').toBe('paginated');
+  });
+
+  test('横書き：同じ表示方式を渡し直しても、flow の属性を書き直さない。変えたときだけ、1回書く @AC-05', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await applySettings(page, withFlow('paginated'));
+    await openAndSettle(page, testInfo, 'F-03');
+
+    const same = await flowWritesDuring(page, () => applySettings(page, withFlow('paginated')));
+    const changed = await flowWritesDuring(page, () => applySettings(page, withFlow('scrolled')));
+    const sameAgain = await flowWritesDuring(page, () => applySettings(page, withFlow('scrolled')));
+
+    expect({ same, changed, sameAgain }, '属性を書いた回数').toEqual({
+      same: 0,
+      changed: 1,
+      sameAgain: 0,
+    });
+  });
+
+  test('縦書き：どちらの表示方式を渡し直しても、flow の属性を書き直さない（もう、スクロール表示だから） @AC-10', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await applySettings(page, withFlow('paginated'));
+    await openAndSettle(page, testInfo, 'F-04');
+
+    const paginated = await flowWritesDuring(page, () =>
+      applySettings(page, withFlow('paginated')),
+    );
+    const scrolled = await flowWritesDuring(page, () => applySettings(page, withFlow('scrolled')));
+
+    expect({ paginated, scrolled }, '属性を書いた回数').toEqual({ paginated: 0, scrolled: 0 });
   });
 });
