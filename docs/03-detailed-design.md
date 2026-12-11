@@ -1378,15 +1378,23 @@ declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
 | 部品 | 要素と `data-testid` | 中身 |
 |---|---|---|
 | 全体 | `reader-screen` | 縦に3つ並べる（上部バー・本文の領域・下部の進捗）。画面いっぱいの高さ |
-| 上部バー | `header`、`reader-top-bar` | `back-to-library`（［← 蔵書］。ボタン）と、`book-title`（書名。`h1`）。パネルを開くボタン（`open-toc` など）は、各パネルを作るタスクが、パネルと一緒に足す |
+| 上部バー | `header`、`reader-top-bar` | `back-to-library`（［← 蔵書］。ボタン）と、`book-title`（書名。`h1`）、`open-toc`（［目次］。ボタン。M3-11a。押されている状態を `aria-pressed` で示す）。ほかのパネルを開くボタン（`open-bookmarks` など）は、各パネルを作るタスクが、パネルと一緒に足す |
 | 本文の領域 | `main`、`reader-view` | `readerService.element()` を、1回だけ置く（残りの高さを使う）。置いたまま、画面を離れるまで動かさない（動かすと、本文の iframe が作り直される） |
 | 下部の進捗 | `footer`、`reader-progress-bar` | `chapter-title`（章名）と、`progress`（進捗）。「章名 ─ 42%」の形 |
+| パネル（M3-11a） | `aside`、`reader-panel`（`data-panel`） | `readerStore.panel` が、中身のある種類（いまは `toc`）のときだけ出す。本文の領域に、右端から重ねる（下の「パネル」） |
 
 - **進捗：** `readerStore.position` の `progress`（0〜1）を、百分率に丸めた整数に、`%` を付ける。位置の通知がまだないときは `0%`。
 - **章名：** `readerStore.position` の `chapterTitle`。`null`（目次にない節）や、位置の通知がまだないときは、空。
 - **書名：** `readerStore.book` の `title`。本がまだないときは、空。
 - **色・文字：** 色は `var(--color-*)` だけ（上部バーと下部の進捗は `--color-surface`、本文の領域は `--color-bg`、文字は `--color-text`〔進捗は `--color-text-sub`〕、境界は `--color-border`）。UI の文字は `--font-size-ui`（13px）、進捗は `--font-size-sub`（12px）。フォーカス枠は、`--color-accent` の2pxの線（UI設計書§6.4。マウス操作のときも消さない）。
 - **寸法：** 画面の幅いっぱい。上部バーと下部の進捗は、内容の高さ（上部バー 40px、下部の進捗 28px）で、本文の領域が、残りを使う。
+- **パネル（M3-11a。`ui/reader-panel.tsx`・`ui/toc-panel.tsx`）：**
+  - `ReaderPanelHost`：`readerStore.panel` を見て、中身を作ってある種類（いまは `toc`）のときだけ、`aside`（`reader-panel`、`data-panel` に種類）を出し、その中に、種類ごとの部品を置く。中身が無い種類（`bookmarks` など。作るタスクまで）のときは、何も出さない。`togglePanel` で、ストアの状態は、それらの種類にもなれるが、見た目は変わらない（開く手段だけがあって、中身が空の枠を、先に出さない。ほかのパネルのキーは、パネルを作るタスクがつなぐ）。
+  - 配置：`ReaderScreen` の中の、`main` のあと、`footer` の前。`position: absolute` で、上部バーの下・下部の進捗の上の、右端に、幅 320px で重ねる。上部バー・下部の進捗の高さは、CSS の変数（`--reader-top-bar-height`〔40px〕・`--reader-progress-bar-height`〔28px〕）で1か所に決め、パネルの位置も、それを使う。本文の領域（`reader-view`）は、動かさず、縮めない。背景は `--color-surface`、左の境界は `--color-border` の 1px、文字は `--color-text`。中身が長いときは、パネルの中で縦にスクロールする（`overflow-y: auto`）。
+  - `TocPanel`（props：`toc: TocItem[]`、`currentLabel: string | null`）：見出し「目次」（`h2`）と、入れ子の一覧（`nav` の中の `ul`・`li`）。項目は `toc-item`（`data-depth` に階層。最上位が 1）。一覧の字下げは、階層ごとに 16px。`toc` が空なら、一覧の代わりに `toc-empty`（「目次がありません」）。
+  - 現在の章：`currentLabel`（`readerStore.position.chapterTitle`）と同じ `label` の、読む順（深さ優先）で最初の項目に、`aria-current="true"` を付ける。`null` なら、どれにも付けない。強調は、太字と、左の 3px の線（`--color-accent`）。
+  - ［目次］ボタン：`readerStore.panel === 'toc'` のとき `aria-pressed="true"`。押すと `togglePanel('toc')`。キー `Cmd+1` も、同じ `togglePanel('toc')`（上の「キー操作のつなぎ」）。
+  - あえてやらなかったこと：項目の `href` で、現在の章を決めること（位置の通知に `href` を持たせると、通知の型が変わり、アダプタと全試験に波及する。同名の項目が並ぶ本が実際に出たら足す）。項目を、選べる見た目（ボタン）にすること（選ぶと移動する動作は M3-11b。押しても何も起きないものを、先に置かない）。パネルを、本文の領域の外側に並べて、本文を縮めること（本文の幅が変わると、組み直しの通知が起きる）。開いたときに、フォーカスをパネルへ移すこと（フォーカスの規則は M3-10c）。パネルの閉じるボタン（開くボタンとキーで閉じる。`Esc` は M3-10c）。開閉のアニメーション（§9.2）。
 - **装飾の記号：** 蔵書へ戻るボタンの「←」と、章名と進捗のあいだの「─」は、`reader.css` の疑似要素（`::before`・`::after`）で足す。`content` の代替テキストは空（`'←' / ''`）にして、読み上げに出さない。要素にしない理由は、axe（`color-contrast`）が、記号だけを中身に持つ要素を「確かめられなかった」（`incomplete`）に数えるため。`aria-hidden` を付けても同じだった。
 
 **キー操作のつなぎ（M3-10b。場所：`src/renderer/ui/reader-keys.ts`）：** 読書の画面が出ている間だけ、キーを受けて、規則（§11.6）で決めた操作を、窓口の `move` につなぐ。
@@ -1445,7 +1453,7 @@ declare function installReaderKeys(target: KeyEventTarget, deps: ReaderKeysDeps)
   | `button`、`summary`、`href` を持つ `a`、`input` の `type` が `button`・`submit`・`reset`・`image`・`color`・`file` | `control` |
   | それ以外 | `other` |
 
-- **操作のつなぎ：** 規則の操作のうち、`next`・`prev`・`next-section`・`prev-section` を、`readerService.move('next'｜'prev'｜'nextSection'｜'prevSection')` につなぐ。つないだ操作だけ、`preventDefault()` を呼ぶ（`Space`・`PageDown`・矢印で、ホストの文書が動かないように）。つないでいない操作は、何もせず、`preventDefault()` も呼ばない（キーは、ブラウザに残る）。つないでいない操作：少しずつ動く（M3-10f）、パネルの開閉・検索・設定（M3-11 ほか）、しおり（M4）、文字の大きさ（M3-14）、`Esc`（M3-10c）、蔵書へ戻る（`Cmd+W`。メニューの設計のあと）。つなぐ操作を増やすときは、この表を直す。
+- **操作のつなぎ：** 規則の操作のうち、`next`・`prev`・`next-section`・`prev-section` を、`readerService.move('next'｜'prev'｜'nextSection'｜'prevSection')` につなぐ。`toggle-panel` のうち、目次（`panel` が `toc`）を、`readerStore.togglePanel('toc')` につなぐ（M3-11a）。つないだ操作だけ、`preventDefault()` を呼ぶ（`Space`・`PageDown`・矢印で、ホストの文書が動かないように）。つないでいない操作は、何もせず、`preventDefault()` も呼ばない（キーは、ブラウザに残る）。つないでいない操作：少しずつ動く（M3-10f）、目次以外のパネルの開閉・検索・設定（パネルを作るタスクが、つなぐ）、しおり（M4）、文字の大きさ（M3-14）、`Esc`（M3-10c）、蔵書へ戻る（`Cmd+W`。メニューの設計のあと）。つなぐ操作を増やすときは、この表を直す。
 
 あえてやらなかったこと：
 - `ReaderScreen` の要素（React の `onKeyDown`）で受けること。何も選んでいないとき、フォーカスは `body` にあり、そこで押されたキーの `keydown` は、`ReaderScreen` の中の要素には届かない。

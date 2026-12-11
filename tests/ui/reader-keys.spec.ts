@@ -263,7 +263,7 @@ test.describe('S-02 読書のキー操作：横書き・頁をめくる表示（
     expect(await watch.started()).toStrictEqual(['nextSection', 'prevSection']);
   });
 
-  test('受けたキーは、ブラウザの既定の動作を止める。つないでいないキー（Cmd＋1・Esc）は、止めない @AC-04', async ({
+  test('受けたキーは、ブラウザの既定の動作を止める。つないでいないキー（Cmd＋2・Esc）は、止めない @AC-04', async ({
     page,
   }, testInfo) => {
     await openReader(page, testInfo, 'F-03');
@@ -272,14 +272,14 @@ test.describe('S-02 読書のキー操作：横書き・頁をめくる表示（
 
     await press(page, watch, 'ArrowRight');
     await press(page, watch, 'Space');
-    await page.keyboard.press('Meta+1');
+    await page.keyboard.press('Meta+2');
     await page.keyboard.press('Escape');
 
     expect(await keydowns()).toStrictEqual([
       { key: 'ArrowRight', defaultPrevented: true },
       { key: ' ', defaultPrevented: true },
       { key: 'Meta', defaultPrevented: false },
-      { key: '1', defaultPrevented: false },
+      { key: '2', defaultPrevented: false },
       { key: 'Escape', defaultPrevented: false },
     ]);
     expect(await watch.started(), 'つないでいないキーでは、エンジンを呼ばない').toStrictEqual([

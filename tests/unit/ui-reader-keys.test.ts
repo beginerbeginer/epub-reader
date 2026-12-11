@@ -481,7 +481,9 @@ describe('installReaderKeys：手を出さないキー', () => {
   });
 
   it.each([
-    ['Cmd＋1（目次のパネル）', { key: '1', metaKey: true }],
+    ['Cmd＋2（しおりのパネル）', { key: '2', metaKey: true }],
+    ['Cmd＋3（注釈のパネル）', { key: '3', metaKey: true }],
+    ['Cmd＋4（検索のパネル）', { key: '4', metaKey: true }],
     ['Cmd＋F（検索）', { key: 'f', metaKey: true }],
     ['Cmd＋D（しおり）', { key: 'd', metaKey: true }],
     ['Cmd＋,（設定）', { key: ',', metaKey: true }],
@@ -508,6 +510,81 @@ describe('installReaderKeys：手を出さないキー', () => {
     const fired = harness.press({ key: 'ArrowDown' });
 
     expect(harness.moves).toStrictEqual([]);
+    expect(fired.prevented).toBe(false);
+  });
+});
+
+describe('installReaderKeys：目次のパネルの開閉（Cmd＋1。M3-11a）', () => {
+  it('Cmd＋1 で、目次のパネルが開き、もう一度で閉じる。キーは止め、頁めくりの操作は呼ばない', () => {
+    const harness = install();
+
+    const opened = harness.press({ key: '1', metaKey: true });
+    expect(harness.stores.reader.getState().panel).toBe('toc');
+    const closed = harness.press({ key: '1', metaKey: true });
+    expect(harness.stores.reader.getState().panel).toBeNull();
+
+    expect(opened.prevented).toBe(true);
+    expect(closed.prevented).toBe(true);
+    expect(harness.moves).toStrictEqual([]);
+  });
+
+  it('別のパネルが開いているときの Cmd＋1 は、目次に切り替える（同時に開くパネルは1つ）', () => {
+    const harness = install();
+    harness.stores.reader.getState().openPanel('bookmarks');
+
+    harness.press({ key: '1', metaKey: true });
+
+    expect(harness.stores.reader.getState().panel).toBe('toc');
+  });
+
+  it('文字の入力欄にフォーカスがあっても、Cmd＋1 で開閉する（Cmd のキーは、要素に関わらず使う）', () => {
+    const harness = install();
+
+    const fired = harness.press({
+      key: '1',
+      metaKey: true,
+      target: element({ tag: 'input', type: 'text' }),
+    });
+
+    expect(harness.stores.reader.getState().panel).toBe('toc');
+    expect(fired.prevented).toBe(true);
+  });
+
+  it('本の文書が、まだ表示されていなくても、Cmd＋1 で開閉する（目次は、本が開いたときに入っている）', () => {
+    const harness = install({ withBook: false });
+
+    harness.press({ key: '1', metaKey: true });
+
+    expect(harness.stores.reader.getState().panel).toBe('toc');
+  });
+
+  it.each([
+    ['変換の途中（isComposing）', { key: '1', metaKey: true, isComposing: true }],
+    ['ほかが処理した（defaultPrevented）', { key: '1', metaKey: true, defaultPrevented: true }],
+    ['Shift つき', { key: '1', metaKey: true, shiftKey: true }],
+    ['Alt つき', { key: '1', metaKey: true, altKey: true }],
+    ['Ctrl つき', { key: '1', metaKey: true, ctrlKey: true }],
+    ['Cmd なしの 1', { key: '1' }],
+  ] as const)('%s の Cmd＋1 は、パネルを開閉しない', (_name, init) => {
+    const harness = install();
+
+    const fired = harness.press(init);
+
+    expect(harness.stores.reader.getState().panel).toBeNull();
+    expect(fired.prevented).toBe(false);
+  });
+
+  it.each([
+    ['Cmd＋2（しおり）', '2'],
+    ['Cmd＋3（注釈）', '3'],
+    ['Cmd＋4（検索）', '4'],
+  ] as const)('%s は、まだ、つないでいない。開いているパネルを変えない', (_name, key) => {
+    const harness = install();
+    harness.stores.reader.getState().openPanel('toc');
+
+    const fired = harness.press({ key, metaKey: true });
+
+    expect(harness.stores.reader.getState().panel).toBe('toc');
     expect(fired.prevented).toBe(false);
   });
 });

@@ -4,10 +4,11 @@ import { useStore } from 'zustand';
 import type { ReaderService } from '../application/services/reader-service.ts';
 import type { Stores } from '../state/stores.ts';
 import type { ReaderActions } from './reader-actions.ts';
+import { ReaderPanelHost } from './reader-panel.tsx';
 import { installReaderKeys } from './reader-keys.ts';
 
 // S-02 リーダーの骨組み（UI設計書§3.2、詳細設計§11.5。M3-07b-2）：上部バー（蔵書へ戻る・書名）、本文の領域、
-// 下部の進捗（章名・進捗）。パネルを開くボタンは、各パネルを作るタスクが、パネルと一緒に足す。
+// 下部の進捗（章名・進捗）。パネルを開くボタンは、各パネルを作るタスクが、パネルと一緒に足す（いまは［目次］だけ。M3-11a）。
 //
 // あえてやらなかったこと：
 // - 自分で `open` を呼ぶこと。開く順序は、画面をまたぐ操作（`reader-actions.ts`）に集めてある。
@@ -32,6 +33,8 @@ export interface ReaderScreenProps {
 export function ReaderScreen({ stores, readerService, actions }: ReaderScreenProps): ReactElement {
   const book = useStore(stores.reader, (state) => state.book);
   const position = useStore(stores.reader, (state) => state.position);
+  const panel = useStore(stores.reader, (state) => state.panel);
+  const togglePanel = useStore(stores.reader, (state) => state.togglePanel);
   const viewRef = useRef<HTMLElement>(null);
 
   // 描画のあと、画面に出る前に、置く。`openBook` が、描画が終わってから `open` を呼ぶので、そのときには、置いてある
@@ -66,8 +69,20 @@ export function ReaderScreen({ stores, readerService, actions }: ReaderScreenPro
         <h1 className="reader-title" data-testid="book-title">
           {book?.title ?? ''}
         </h1>
+        <button
+          type="button"
+          className="reader-panel-button"
+          data-testid="open-toc"
+          aria-pressed={panel === 'toc'}
+          onClick={() => {
+            togglePanel('toc');
+          }}
+        >
+          目次
+        </button>
       </header>
       <main className="reader-view" data-testid="reader-view" ref={viewRef} />
+      <ReaderPanelHost stores={stores} />
       <footer className="reader-progress-bar" data-testid="reader-progress-bar">
         <span className="reader-chapter" data-testid="chapter-title">
           {position?.chapterTitle ?? ''}

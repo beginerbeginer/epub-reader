@@ -13,7 +13,7 @@ import type { Stores } from '../state/stores.ts';
 // - `KeyboardEvent` を、そのまま規則に渡すこと。規則（`domain`）が、DOM の型に依存する（D-01）。
 // - 要素の種類を、`closest` で祖先まで調べること。フォーカスは、いつも、その要素自身にあり、キーのイベントの
 //   `target` は、フォーカスのある要素になる。
-// - つないでいない操作（少しずつ動く、パネル、しおり、文字の大きさ、`Esc`、蔵書へ戻る）を、ここで受けて捨てること。
+// - つないでいない操作（少しずつ動く、目次以外のパネル、しおり、文字の大きさ、`Esc`、蔵書へ戻る）を、ここで受けて捨てること。
 //   何もせず、`preventDefault()` も呼ばないので、キーは、ブラウザに残る。つなぐタスクが、`moveOf` に足す。
 // - 受けたキーの、繰り返し（`repeat`）を、ここで間引くこと。間引きは、窓口の `move` が、動いている間に来た移動を
 //   捨てることで、すでにしている（詳細設計§11.2）。
@@ -186,10 +186,17 @@ export function installReaderKeys(
       keyTargetOf(event.target),
     );
     const move = moveOf(action);
-    if (move === null) return;
-    // 受けたキーで、ブラウザが何かをする（頁の送りのスクロールなど）のを止める
-    event.preventDefault();
-    void readerService.move(move);
+    if (move !== null) {
+      // 受けたキーで、ブラウザが何かをする（頁の送りのスクロールなど）のを止める
+      event.preventDefault();
+      void readerService.move(move);
+      return;
+    }
+    // パネルの開閉。つないであるのは、目次だけ（M3-11a）。ほかのパネルは、作るタスクがつなぐ
+    if (action?.type === 'toggle-panel' && action.panel === 'toc') {
+      event.preventDefault();
+      stores.reader.getState().togglePanel('toc');
+    }
   };
   target.addEventListener('keydown', onKeyDown);
   return () => {
