@@ -59,7 +59,7 @@ epub-reader/
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
 │  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
-│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
+│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
 │  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
@@ -1101,6 +1101,38 @@ interface WriteQueue {
 - **空になったキーの記録は、残さない。** 本ごとのキー（`userdata:<bookId>`）が、使い終わっても、記録として残り続けない。
 - **あえてやらなかったこと：** 処理の中から、同じキーに処理を足して、終わりを待つこと。足した処理は、いまの処理が終わってから動くので、いまの処理が終わらず、止まる（検出はしない。呼ぶ側が避ける）。全キーを止めて、`BUSY` を返す仕組み（バックアップの書き出し・復元の間。M5-05・M5-06 が、必要になったときに、足す）。処理の時間切れ（終了時の待ちの時間切れは、`FLUSH_TIMEOUT_MS` で、呼ぶ側がかける。§7.4）。
 
+#### 8.3.1 蔵書の索引（`LibraryStore`。M2-08c）
+
+場所：`src/main/storage/library-store.ts`。蔵書の索引（`library.json`）を、メモリに持ち、`library` のキュー（§8.3）で直列に更新する。取り込み（§9.4.2）も、削除（M2-09）も、この入口で、索引を変える。
+
+```ts
+interface LibraryTransaction {
+  /** 呼んだ時点で確定している索引。`replace` が成功すると、新しい索引になる */
+  readonly books: readonly Book[];
+  /** 索引を `next` に置き換える。`library.json` を原子的に置き換え（§8.2）、成功したときだけ、メモリを替える */
+  replace(next: readonly Book[]): Promise<Result<void, AppError>>;
+}
+interface LibraryStore {
+  /** 確定した索引（`replace` に成功したもの）。読むだけで、待たない */
+  list(): readonly Book[];
+  /** `library` のキューで、1 つずつ実行する。キューの中で、索引を読み、必要なら 1 回、置き換える */
+  transact<T>(task: (transaction: LibraryTransaction) => Promise<T>): Promise<T>;
+}
+declare function createLibraryStore(options: {
+  generationRoot: string;      // 有効世代のフォルダ（`library.json` を置く）
+  books: readonly Book[];      // 検査ずみの索引（`openDataFolder` の結果。§8.1）
+  queue?: WriteQueue;          // 既定は新しいキュー。アプリは、1 つを共有する（終了時の待ち。§7.4）
+  fs?: AtomicFs;               // 試験が、失敗を起こすために差し替える（§8.2）
+}): LibraryStore;
+```
+
+**実装の決まり：**
+
+- **`transact` は、キー `library`（`LIBRARY_QUEUE_KEY`）で、呼んだ順に、1 つずつ動く。** `task` が拒否されても、あとの `transact` を止めない（§8.3）。`task` が `replace` を呼ばなければ、索引は変わらない。
+- **`replace` の手順：** ① `{ schemaVersion: SCHEMA_VERSION, books: next }` を、`parseLibraryFile` で検査する（読むときと同じ検査。同じ `id` が 2 件あっても、断る）。形が違えば、何も書かずに `VALIDATION`。② 検査を通った写しを、`library.json` に、原子的に置き換える（§8.2。インデント 2・末尾に改行）。③ 置き換えに成功したときだけ、メモリの索引を、その写しに替える。失敗（`DISK_FULL`・`PERMISSION_DENIED`・`IO`）のときは、メモリも `library.json` も、変わらない。**確定点は、③の直前の、置き換えの成功。**
+- **メモリの索引は、置き換えるたびに、新しい配列にし、本も、`authors` の配列も、複製して、凍結する（`Object.freeze`）。** `list()` が返した配列と、`transaction.books` は、あとで変わらない。呼ぶ側が、`replace` に渡した配列や、本・`authors` を、あとで書き換えても、索引には響かない（`library.json` に書かずに、確定した索引が変わることはない）。作ったときの `books` も、同じに複製する。索引が持つ本（`list()`・`transaction.books`・`replace` のあとの本）を、読む側が書き換えようとすると、例外になる（黙って、索引を壊さない）。
+- **あえてやらなかったこと：** `list()` を、キューに通すこと（`replace` が成功するまで、メモリは変わらないので、いつ読んでも、確定した索引になる。取り込みの途中でも、一覧を待たせない）。ディスクから、毎回、読み直すこと（書き手は main だけ。§6.4）。`list()` を、読むたびに、複製して返すこと（凍結していれば、複製の費用がなく、書き換えは、例外で気づける）。`add`・`remove` のような、1 件ずつの操作を、ここに持つこと（取り込みは、「同じ ID があるかを確かめる → 配置する → 加える」の間に、別の処理が入る。呼ぶ側が、`transact` の中で、索引を読んで、新しい索引を作る）。壊れた索引を書くことを、呼ぶ側の注意に任せること（書いたあと、次の起動で、蔵書の全体が読めなくなる。書く入口で、読むときと同じ検査をする）。
+
 ### 8.4 userdata の部分更新
 
 `savePosition`・`upsert*`・`delete*` は、①現在の `BookUserData` を読む、②該当の部分だけを変える、③§8.2 で書く、を `userdata:<bookId>` のキューで行う。同じIDの `upsert` は置き換え（冪等）。
@@ -1291,7 +1323,7 @@ M2-07c2。判定が見るのは、ファイルの有無、暗号化の方式の�
 
 ### 9.4 登録
 
-基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。作る順に、次の節に決まりを書く（9.4.1：コピー〔M2-08a〕）。
+基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。作る順に、次の節に決まりを書く（9.4.1：コピー〔M2-08a〕、9.4.2：蔵書への登録〔M2-08c〕）。
 
 #### 9.4.1 作業領域へのコピーと SHA-256（M2-08a）
 
@@ -1341,6 +1373,75 @@ declare function copyToWorkArea(
 - 開く前に、`stat` で、特殊なファイル（名前つきパイプなど）を除くこと：ファイル選択とドロップが渡すのは、利用者が選んだ、通常のファイルかフォルダ。開くと待ち続けるファイルを選ぶ使い方は、考えない。
 - コピーの進み具合の通知・取消：R1 の画面（M3-04）は、1 冊ごとの結果だけを出す。200 MB のコピーは、数秒で終わる【推測】。
 - シンボリックリンクを、たどらないこと：ファイル選択もドロップも、Finder が、リンクの先のファイルを示す。たどらないと、利用者が選んだ本を、取り込めない。
+
+#### 9.4.2 蔵書への登録（M2-08c）
+
+場所：`src/main/import/register.ts`。§9.2 の最後。受理した本（検査と、書誌の取り出しが済んだ作業コピー）を、蔵書に加える。基本設計§6.4 の取り込みの確定点と、§7.1 の 3。蔵書の索引は、§8.3.1 の `LibraryStore` を使う。
+
+```ts
+interface BookToRegister {
+  book: Omit<Book, 'coverPath'>;   // `id` は作業コピーの SHA-256（§9.4.1）。`coverPath` は、下の `cover` から決める
+  workPath: string;                // 作業コピー（成功すると `books/<id>/book.epub` へ移る）
+  cover: { extension: CoverExtension; bytes: Uint8Array } | null; // 表紙。なければ `null`（正常）
+}
+type RegisterOutcome = { kind: 'imported'; book: Book } | { kind: 'duplicate' };
+type RegisterFailure = 'DISK_FULL' | 'PERMISSION_DENIED';
+
+declare function registerBook(
+  input: BookToRegister,
+  context: {
+    generationRoot: string;        // 有効世代のフォルダ
+    store: LibraryStore;
+    crashPoint?: CrashPoint;       // 既定は `noCrashPoint`（§7.1「強制終了の地点」）
+    fs?: PlaceFs;                  // 既定は `nodePlaceFs`。試験が、段階ごとに失敗を起こす
+  },
+): Promise<Result<RegisterOutcome, RegisterFailure>>;
+
+interface PlaceFs extends AtomicFs {                // §8.2 の 4 つの操作に、2 つを足す
+  makeDirectory(path: string): Promise<void>;       // 親も作る。すでにあれば、そのまま
+  removeTree(path: string): Promise<void>;          // 中身ごと消す。なければ、何もしない
+}
+```
+
+**手順：**
+
+1. 地点 `import:after-copy`（作業コピーがあり、まだ何も配置していない）。
+2. 本の形を、`parseBook`（§8.1）で検査する。`coverPath` は、`cover` が `null` なら `null`、あれば `books/<id>/cover.<拡張子>`。形が違えば、何も配置せずに、例外を投げる（呼ぶ側のまちがい。利用者の選んだファイルのせいではない）。
+3. 以降は、`LibraryStore.transact`（キュー `library`）の中で行う：
+   1. **同じ `id` が、索引にあれば、何も変えずに `duplicate`**（既存の本・注釈・`library.json` に触れない。FR-LIB-07）。作業コピーも、そのまま（呼ぶ側〔M2-08d〕が消す）。
+   2. なければ、まず、同じ `id` の**前の残り**（`books/<id>/`）を消す。索引にない `id` のものは、確定しなかった配置か、削除のあとの残りで、どちらもゴミ（前の表紙などが、再登録した本に、混ざらない）。そのあとで、配置する：`books/<id>/` を作る → 表紙（あれば、`books/<id>/cover.<拡張子>`。§8.2 で書く）→ `userdata/<id>.json`（初期の中身。下。同じ名前のファイルが残っていても、置き換える。前の持ち主の注釈を、再登録した本に、引き継がない）→ 作業コピーを、`books/<id>/book.epub` へ `rename`（同じボリュームの中なので、原子的で、容量も増えない。作業領域とデータフォルダが同じボリュームにある理由。§8.1）。
+   3. 地点 `import:after-place`（配置が済み、索引は、まだ変わらない）。
+   4. 索引に、この本を 1 件加えた置き換え（`replace`）。**成功した時点が、取り込みの確定点。**
+   5. 地点 `import:after-index`（確定の直後）。`imported`（`book` は、`coverPath` が決まった、検査ずみの本）。
+
+**初期の `userdata/<id>.json`：** `{ schemaVersion: SCHEMA_VERSION, bookId, position: null, bookmarks: [], highlights: [] }`（§4.3。§8.1 と同じ書き方）。
+
+**失敗したとき：** 前の残りを消すところから確定までの間に失敗したら（`replace` の失敗を含む）、配置したもの（`books/<id>/` と `userdata/<id>.json`）を消してから、返す（消せなくても、元の失敗を返す。残ったものは、起動時の回収〔§8.5〕が消す）。確定のあとの例外では、消さない（登録した本の、本体と注釈を消してしまうため）。作業コピーは、`rename` の前の失敗なら、作業領域に残る（呼ぶ側が消す）。
+
+| どこで | 例外・失敗 | 結果 |
+|---|---|---|
+| 前の残りを消す・配置・索引の置き換え | `ENOSPC`（`DISK_FULL`） | `DISK_FULL` |
+| 同上 | `EACCES`・`EPERM`（`PERMISSION_DENIED`） | `PERMISSION_DENIED` |
+| 同上 | それ以外（`EIO`・`EROFS` など。索引の検査の失敗〔`VALIDATION`〕も） | 理由にせず、例外のまま投げる。呼ぶ側（M2-08d・e）が、その呼び出し全体の失敗（`IO`）にする |
+
+**確定前に止まったときの状態（試験で確かめる。テスト計画書§5.26）：**
+
+| 止まった地点 | 再起動後（回収のあと） | 再試行 |
+|---|---|---|
+| `import:after-copy` | 未登録。作業領域は空 | 1 冊になる |
+| `import:after-place` | 未登録。`books/<id>/`・`userdata/<id>.json` は、回収で消える | 1 冊になる |
+| `import:after-index` | 登録ずみ（開ける 1 冊。本体・userdata がある） | `duplicate`（既存の注釈を保つ）。1 冊のまま |
+
+**あえてやらなかったこと：**
+
+- 作業コピーの SHA-256 が、`book.id` と一致するかの再計算：もう一度、全体を読むことになる（200 MB）。`id` は、呼ぶ側（M2-08d）が、§9.4.1 の `bookId` を、そのまま渡す。
+- `workPath` が、作業領域の中にあるかの検査：渡すのは、main の中の、自分が作ったパスだけ（renderer から、パスは来ない。IPC は token で受ける。§6.1）。
+- 配置先を、一時の名前で作って、最後に名前を替えること：確定点は、索引の置き換え 1 つ。配置は、索引から参照されるまで、起動時の回収が消すゴミなので、一時の名前は要らない（名前を替える操作は、確定点を 2 つにする）。
+- 電源断への耐久性のための、`books/<id>/` と `books/` のフォルダの `fsync`：基本設計§6.4 が保証する障害は、アプリの異常終了（NFR-09）。§8.2 のフォルダの `fsync` は、置き換えるファイル 1 つの分だけ。
+- 作業コピーを、`copyFile` で `books/` に複製すること：容量が、200 MB 分、一時的に倍になり、時間もかかる。`rename` なら、ない。
+- 削除の回収が保留中の、同じ `id` の再登録：登録の前に、保留中の回収を終えるのは、M2-09（基本設計§6.4 の削除の行）。ここでは、同じ名前のファイルがあれば、置き換えるだけ。
+- `duplicate` のときの、既存の本の更新（`lastOpenedAt`・書誌の差し替え）：既存の本と注釈は、変えない（FR-LIB-07）。
+- 地点 `import:after-copy` を、M2-08d の流れの、コピーの直後に置くこと：登録の入口でも、「作業コピーがあり、索引が変わっていない」状態は同じで、実 Electron の試験（M2-08e）から見える状態も、変わらない。地点の呼びかたを、登録の 1 か所に集める。
 
 ### 9.5 ZIP の読み出し（main/import）
 

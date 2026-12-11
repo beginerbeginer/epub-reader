@@ -1031,6 +1031,26 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 名前：乱数を差し替えると、名前は、その 8 バイトの 16 進 16 桁に `.epub`。
 - **ここでは確かめないこと：** 判定（M2-07）、書誌・表紙（M2-08b）、本体の配置と索引（M2-08c）、複数冊の流れ（M2-08d）、実 Electron での取り込み（M2-08e）。元のファイルを開いたまま、別のプロセスが書き換える競合（読み出しの結果が、ハッシュと保存で同じであることは、構造で保つ。確かめるのは、読み出しを偽物にしたときの上限の動きまで）。
 
+### 5.26 蔵書の索引と登録の試験（M2-08c）
+
+詳細設計§8.3.1（`src/main/storage/library-store.ts`）と§9.4.2（`src/main/import/register.ts`）の単体試験（MT）。Electron を使わない。実際の一時フォルダに、データフォルダ（`openDataFolder`。§8.1）を作り、ディスクの状態（`library.json`・`books/`・`userdata/`・`work/`）で確かめる。失敗は、`AtomicFs`・`PlaceFs`（§8.2・§9.4.2）の偽物で、段階ごとに起こす。強制終了の地点は、注入した `crashPoint` が、**その時点のデータフォルダの写しを取って、例外で呼び出しを抜ける**ことで、再現する（実際に終わるのは、実 Electron の試験〔M2-08e〕）。写しを、再起動と同じ手順（`openDataFolder`。回収を含む）で開いて、状態を確かめる。
+
+- **`tests/main/storage-library-store.test.ts`（新規、MT）：**
+  - 索引：作ったときの索引が、`list()` で返る。`transact` の中の `replace` が成功すると、`library.json` が `{ schemaVersion, books }`（インデント 2・末尾に改行）になり、`parseLibraryFile` で読める。`list()` と、同じ `transact` の中の `books` が、新しい索引になる。`replace` を呼ばない `transact` は、何も変えない。
+  - 直列：待たずに続けて呼んだ複数の `transact` が、呼んだ順に、重ならずに動く（あとの `transact` は、前の置き換えの結果を、`books` で見る）。渡した `queue` に、キー `library` で積まれる。`task` が拒否されても、あとの `transact` は動く。置き換えのあとで拒否されても、置き換えは確定している。
+  - 検査：同じ `id` の本が 2 件・形の違う本を渡すと、`VALIDATION` で、何も書かない（`library.json` の中身も、一時ファイルも、メモリも、変わらない）。
+  - 失敗：`replace` の中の、作る・書く・`fsync`・`rename` のそれぞれで、`ENOSPC` → `DISK_FULL`、`EACCES`・`EPERM` → `PERMISSION_DENIED`、それ以外 → `IO`。どれも、`library.json` の中身・メモリの索引・一時ファイルが、変わらない。失敗のあとの `replace` は、成功する。
+  - 写し：`replace` に渡した配列を、あとで書き換えても、索引に響かない。`list()` が返した配列は、次の置き換えのあとも、前のまま。`replace` に渡した本の `authors` や、作ったときの索引の本の `authors` を、あとで書き換えても（`push`）、`list()` にも `library.json` にも響かない。`list()`・`transaction.books` の本と `authors` と配列は、凍結されていて、書き換えようとすると、例外（Codex の指摘〔P2〕への対応）。
+- **`tests/main/import-register.test.ts`（新規、MT）：**
+  - 登録（`imported`）：`books/<id>/book.epub` が、作業コピーと同じバイト列。作業コピーは、作業領域から消える。`userdata/<id>.json` が、初期の中身（`position` が `null`・空の配列・版）。表紙があれば `books/<id>/cover.<拡張子>`（`COVER_EXTENSIONS` の 5 つすべて）と、`coverPath`。なければ `coverPath` は `null` で、表紙のファイルはない。`library.json` に、1 件が加わり（`parseLibraryFile` で読める）、`list()` にも出る。作ったあとの、一時ファイルの残りがない。返った `book` は、渡した項目と `coverPath`。返った `book` の `authors` や、登録の入力の `authors` を、あとで書き換えても（`push`）、索引にも `library.json` にも響かない（索引の本と、同じ配列を指さない）。2 冊を続けて登録すると、2 件が、登録した順に並ぶ。
+  - 重複（`duplicate`）：同じ `id` の 2 回目は、`duplicate`。`library.json` のバイト列・既存の `books/<id>/` の中身・既存の `userdata/<id>.json`（注釈を入れたもの）が、そのまま。2 回目の作業コピーは、そのまま残る。地点 `import:after-place`・`import:after-index` は、呼ばれない。同時に始めた、同じ `id` の 2 件は、1 件が `imported`、1 件が `duplicate`（1 冊になる）。違う `id` の同時の 2 件は、どちらも `imported`。
+  - 地点：成功のとき、`import:after-copy` → `import:after-place` → `import:after-index` の順に、1 回ずつ。各地点でのディスクの状態：`after-copy` は、作業コピーがあり、`books/<id>` も `userdata/<id>.json` もなく、`library.json` に本がない。`after-place` は、本体・表紙・userdata がそろい、作業コピーはなく、`library.json` に本がない。`after-index` は、`library.json` に本がある。
+  - 強制終了（地点で写しを取り、例外で抜ける）：写しを開き直す（回収を含む）と、`after-copy`・`after-place` は、未登録で、`books/<id>/`・`userdata/<id>.json`・作業領域の中身が残らない。`after-index` は、1 冊が登録され、本体と userdata がある。どれも、再試行（新しい作業コピーで、もう一度登録）で、1 冊になる（`after-index` は `duplicate`。既存の注釈を保つ）。元の（写しでない）データフォルダは、`after-copy`・`after-place` の例外では、配置したものを消して、未登録に戻る。`after-index` の例外では、登録した本を、消さない。
+  - 失敗の注入：配置の各段階（`books/<id>` を作る・表紙を書く・`userdata` を作る・userdata を書く・本体を `rename`）と、索引の置き換え（`library.json` の作る・`rename`）で、`ENOSPC` → `DISK_FULL`、`EACCES`・`EPERM` → `PERMISSION_DENIED`、それ以外（`EIO`）は、同じ例外が投げられる。どの場合も、未登録のまま（`library.json`・メモリの索引が変わらない）、`books/<id>/`・`userdata/<id>.json`・一時ファイルが残らない。`rename` の前の失敗では、作業コピーが作業領域に残る。失敗のあと、同じ作業コピー（か、新しい作業コピー）で登録し直すと、`imported`。後始末の消す操作が失敗しても、元の失敗が返る。
+  - 前の残り：同じ `id` の `books/<id>/`（ほかのファイルを含む）が、索引にないまま残っていたら、消してから登録する。同じ `id` の `userdata/<id>.json` が残っていたら、初期の中身に置き換える（前の注釈を引き継がない）。`books/<id>/` を消せなかったときは、配置せずに、失敗を返す。
+  - 形の違う本（`id`・日時・大きさ）を渡すと、何も配置せずに、例外（`books/<id>`・`userdata` は作られず、作業コピーも動かず、索引も変わらない）。
+- **ここでは確かめないこと：** 書誌・表紙の取り出し（M2-08b）、複数冊の流れと作業コピーの後始末（M2-08d）、実 Electron での強制終了（M2-08e）、削除と、削除の回収が保留中の同じ `id` の再登録（M2-09）、電源断（NFR-09 の対象外）。
+
 ### 5.27 書誌の整え方と、表紙の取り出しの試験（M2-08b）
 
 取り込みの、書誌の整え方と、表紙の取り出し（詳細設計§9.8）。コンポーネントテスト（MT。Electron を使わない）。`href` の解決は、本の外を読ませない働きをするので、ミューテーション解析を行う。

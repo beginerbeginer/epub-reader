@@ -17,7 +17,7 @@ import { err, ok } from '../../shared/result.ts';
 import type { Result } from '../../shared/result.ts';
 import type { AppError } from '../../shared/types/errors.ts';
 import type { GenerationId, IsoDateTime } from '../../shared/types/ids.ts';
-import { appErrorOf, errnoCodeOf, nodeAtomicFs, writeFileAtomic } from './atomic-write.ts';
+import { appErrorOf, errnoCodeOf, nodeAtomicFs } from './atomic-write.ts';
 import type { AtomicFs } from './atomic-write.ts';
 import { parseActiveFile, parseLibraryFile, parseMetaFile } from './data-files.ts';
 import type { ActiveFile, LibraryFile, MetaFile } from './data-files.ts';
@@ -31,14 +31,12 @@ import {
   SETTINGS_FILE_NAME,
   USERDATA_DIR_NAME,
 } from './data-layout.ts';
+import { writeJsonFile } from './json-file.ts';
 import { recoverDataFolder } from './recovery.ts';
 import type { RecoveryReport } from './recovery.ts';
 
 /** 世代 ID の乱数の、バイト数（16進で2倍の桁数。GENERATION_ID_PATTERN の末尾の桁数と合わせる）。 */
 const GENERATION_ID_RANDOM_BYTES = 4;
-
-/** JSON のインデント。利用者が Finder で開いても読める形にする。 */
-const JSON_INDENT = 2;
 
 /** 開いたデータフォルダ。`generationRoot` が、詳細設計§7.3 の `dataRoot`。 */
 export interface OpenedDataFolder {
@@ -106,13 +104,6 @@ async function readJsonFile(path: string): Promise<Result<unknown, AppError>> {
     return err({ code: 'VALIDATION', detail: 'JSON が読めない' });
   }
 }
-
-const writeJsonFile = (
-  path: string,
-  value: unknown,
-  fs: AtomicFs,
-): Promise<Result<void, AppError>> =>
-  writeFileAtomic(path, `${JSON.stringify(value, null, JSON_INDENT)}\n`, fs);
 
 /** 空の世代か：`books/`・`userdata/` に何もなく、`library.json` がない（か、読めて、0 件）。読めない・新しい版は、空と見なさない。 */
 async function isEmptyGeneration(generationRoot: string): Promise<Result<boolean, AppError>> {
