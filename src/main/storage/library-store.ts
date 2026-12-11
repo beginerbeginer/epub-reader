@@ -9,6 +9,9 @@
 //   間に、別の処理が入る。呼ぶ側が、`transact` の中で、索引を読んで、新しい索引を作る。
 // - 壊れた索引を書かないことを、呼ぶ側の注意に任せること。書いたあと、次の起動で、蔵書の全体が読めなくなる。書く入口で、
 //   読むときと同じ検査（`parseLibraryFile`）をする。
+// - `list()` を、読むたびに、複製して返すこと。索引が持つ本は、複製して凍結してあるので、複製の費用がなく、読む側が書き換えようと
+//   すると、黙って索引が壊れずに、例外で気づける。検査（`parseLibraryFile`）の結果は、入れ子の配列（`authors`）を、入力と共有する
+//   ので、検査を通っただけでは、呼ぶ側の配列と切り離せない。
 import { SCHEMA_VERSION } from '../../shared/constants.ts';
 import { err, ok } from '../../shared/result.ts';
 import type { Result } from '../../shared/result.ts';
@@ -20,6 +23,19 @@ import { libraryFilePath } from './data-layout.ts';
 import { writeJsonFile } from './json-file.ts';
 import { createWriteQueue } from './write-queue.ts';
 import type { WriteQueue } from './write-queue.ts';
+
+/**
+ * 索引が持つ本の写し：`authors` の配列も複製して、本と配列を凍結する。呼ぶ側が持つ本と、同じ配列を指さない（あとから書き換えて、
+ * `library.json` に書かずに、確定した索引が変わることがない）。読む側が、索引の本を書き換えようとすると、例外になる。
+ */
+function snapshotOf(book: Book): Book {
+  const authors = [...book.authors];
+  Object.freeze(authors);
+  return Object.freeze({ ...book, authors });
+}
+
+const snapshotsOf = (books: readonly Book[]): readonly Book[] =>
+  Object.freeze(books.map(snapshotOf));
 
 /** 蔵書の索引を直列にするキューのキー（詳細設計§8.3）。 */
 export const LIBRARY_QUEUE_KEY = 'library';
@@ -53,7 +69,7 @@ export function createLibraryStore(options: LibraryStoreOptions): LibraryStore {
   const queue = options.queue ?? createWriteQueue();
   const path = libraryFilePath(options.generationRoot);
   // 確定した索引。置き換えるたびに、新しい配列に替える（書き換えない）
-  let books: readonly Book[] = [...options.books];
+  let books: readonly Book[] = snapshotsOf(options.books);
 
   const replace = async (next: readonly Book[]): Promise<Result<void, AppError>> => {
     // 検査を通った写しを、書いて、持つ。呼ぶ側が、あとで `next` を書き換えても、索引には響かない
@@ -61,7 +77,7 @@ export function createLibraryStore(options: LibraryStoreOptions): LibraryStore {
     if (!checked.ok) return err(checked.error);
     const written = await writeJsonFile(path, checked.value, options.fs);
     if (!written.ok) return written;
-    books = checked.value.books;
+    books = snapshotsOf(checked.value.books);
     return ok(undefined);
   };
 

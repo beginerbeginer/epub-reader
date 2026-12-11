@@ -177,6 +177,70 @@ describe('蔵書の索引（LibraryStore）', () => {
     expect(store.list()).toEqual([BOOK_A, BOOK_B]);
   });
 
+  describe('索引が持つ本は、呼ぶ側の本と、同じ配列を指さない（複製して、凍結する）', () => {
+    const AUTHORS = ['夏目漱石', '森鴎外'];
+    const authorsBook = (): Book => bookOf('d', { authors: [...AUTHORS] });
+
+    /** 索引の 1 冊目。なければ、試験の準備の失敗。 */
+    function firstOf(books: readonly Book[]): Book {
+      const [first] = books;
+      if (first === undefined) throw new Error('索引が空');
+      return first;
+    }
+
+    it('replace に渡した本の authors を、あとで書き換えても、list() にも library.json にも響かない', async () => {
+      const store = makeStore();
+      const book = authorsBook();
+      await store.transact((transaction) => transaction.replace([book]));
+      const written = readLibraryText();
+      book.authors.push('芥川龍之介');
+      expect(firstOf(store.list()).authors).toEqual(AUTHORS);
+      expect(readLibraryText()).toBe(written);
+      // 次の置き換えが、書き換えた配列を、持ち込まない
+      await store.transact((transaction) => transaction.replace([...transaction.books, BOOK_B]));
+      expect(firstOf(store.list()).authors).toEqual(AUTHORS);
+      expect(readLibraryText()).not.toContain('芥川龍之介');
+    });
+
+    it('作ったときの索引の本の authors を、あとで書き換えても、響かない', () => {
+      const book = authorsBook();
+      const store = makeStore({ books: [book] });
+      book.authors.push('芥川龍之介');
+      expect(firstOf(store.list()).authors).toEqual(AUTHORS);
+    });
+
+    it('list() の、配列・本・authors は、凍結されている。書き換えようとすると、例外', () => {
+      const store = makeStore({ books: [authorsBook()] });
+      const listed = store.list();
+      const first = firstOf(listed);
+      expect(Object.isFrozen(listed)).toBe(true);
+      expect(Object.isFrozen(first)).toBe(true);
+      expect(Object.isFrozen(first.authors)).toBe(true);
+      expect(() => first.authors.push('芥川龍之介')).toThrow(TypeError);
+      expect(() => {
+        first.title = '別の書名';
+      }).toThrow(TypeError);
+      expect(firstOf(store.list()).authors).toEqual(AUTHORS);
+    });
+
+    it('replace のあとの索引も、transaction.books も、同じに凍結されている', async () => {
+      const store = makeStore({ books: [BOOK_A] });
+      const frozen = (books: readonly Book[]): boolean =>
+        Object.isFrozen(books) &&
+        books.every((book) => Object.isFrozen(book) && Object.isFrozen(book.authors));
+      await store.transact((transaction) => {
+        expect(frozen(transaction.books)).toBe(true);
+        return transaction.replace([...transaction.books, authorsBook()]);
+      });
+      expect(store.list()).toHaveLength(2);
+      expect(frozen(store.list())).toBe(true);
+      await store.transact((transaction) => {
+        expect(frozen(transaction.books)).toBe(true);
+        return Promise.resolve();
+      });
+    });
+  });
+
   it('replace は、検査を通った写しだけを書き、持つ（知らない項目は、書かず、持たない）', async () => {
     const store = makeStore();
     const withExtra = { ...BOOK_A, extra: '知らない項目' } as Book;

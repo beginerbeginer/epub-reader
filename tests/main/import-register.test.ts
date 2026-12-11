@@ -186,6 +186,18 @@ describe('登録（imported）', () => {
     expect(store.list()).toEqual([{ ...info, coverPath: null }]);
   });
 
+  it('返った book の authors も、入力の authors も、あとで書き換えても、索引に響かない（索引の本と、同じ配列を指さない）', async () => {
+    const info = infoOf(BYTES_A, { authors: ['夏目漱石'] });
+    const result = await registerBook(input(BYTES_A, info), context());
+    if (!result.ok || result.value.kind !== 'imported') throw new Error('登録できなかった');
+    const { book } = result.value;
+    const written = readFileSync(gen('library.json'), 'utf8');
+    book.authors.push('芥川龍之介');
+    info.authors.push('森鴎外');
+    expect(store.list()[0]?.authors).toEqual(['夏目漱石']);
+    expect(readFileSync(gen('library.json'), 'utf8')).toBe(written);
+  });
+
   it('2 冊を続けて登録すると、2 件が、登録した順に並ぶ', async () => {
     await registerBook(input(BYTES_A, INFO_A, {}, 'a.epub'), context());
     await registerBook(input(BYTES_B, INFO_B, {}, 'b.epub'), context());
