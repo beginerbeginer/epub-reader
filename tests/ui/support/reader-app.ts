@@ -64,6 +64,27 @@ export interface ExpectedBook {
   creators: string[];
   toc: ExpectedTocItem[];
   chapters: ExpectedChapter[];
+  /** ルビ（`<ruby id>`）。F-04 だけにある。 */
+  ruby?: ExpectedRuby[];
+  /** 縦中横（`span.tcy`）の2桁の数字。F-04 だけにある。 */
+  tcy?: ExpectedDigits[];
+  /** 縦中横にしない2桁の数字（`span.plain`。縦中横の対照）。F-04 だけにある。 */
+  plainDigits?: ExpectedDigits[];
+}
+
+/** ルビ。`id` は、本文の `<ruby>` の id。 */
+export interface ExpectedRuby {
+  id: string;
+  paragraphId: string;
+  base: string;
+  reading: string;
+}
+
+/** 2桁の数字。`id` は、本文の `<span>` の id。 */
+export interface ExpectedDigits {
+  id: string;
+  paragraphId: string;
+  text: string;
 }
 
 /** 章（本文文書）。`writingMode` は、F-04・F-05 にだけある（F-03・F-06 の本文は、指定がなく、横書き）。 */
