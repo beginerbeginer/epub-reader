@@ -37,7 +37,7 @@
 | FR-RD-01 リフロー型の表示 | Must | R1 | 基本§4.4、詳細§5.4 | AC-04 | EC | M3-06 |
 | FR-RD-02 横書きのページ送り | Must | R1 | 基本§5.3、UI§3.2 | AC-04, 28 | EC、UI、VRT | M3-08 |
 | FR-RD-03 スクロール表示 | Must | R1 | 基本§5.3 | AC-05 | EC、UI、E2E | M3-08 |
-| FR-RD-04 キー操作 | Must | R1 | UI§6.3 | AC-04, 28, 33 | UI、EC | M3-10 |
+| FR-RD-04 キー操作 | Must | R1 | UI§6.3 | AC-04, 28, 33 | UT、UI、EC | M3-10 |
 | FR-RD-05 本文内リンク | Must | R1 | 詳細§5.4（イベント）、§14 | AC-06 | E2E | M3-13 |
 | FR-RD-06 外部リンク | Must | R1 | 基本§8.1、詳細§7.2 | AC-06 | E2E、MT | M3-13 |
 | FR-RD-07 進捗・章名 | Must | R1 | UI§3.2 | AC-07 | UI、EC | M3-07 |
