@@ -66,15 +66,15 @@ const TEMP_RANDOM_BYTES = 8;
 /** Node の例外の `code`（`ENOSPC` など）の形。これ以外は、ログに出さない（パスなどが入るのを避ける）。 */
 const ERRNO_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 
-/** 例外から、`code` の文字列を取り出す。形が合わなければ `UNKNOWN`。 */
-function errnoCodeOf(error: unknown): string {
+/** 例外から、`code` の文字列を取り出す。形が合わなければ `UNKNOWN`。データフォルダの読み取りの失敗の分類（M2-03a）も、これを使う。 */
+export function errnoCodeOf(error: unknown): string {
   if (typeof error !== 'object' || error === null || !('code' in error)) return 'UNKNOWN';
   const { code } = error;
   return typeof code === 'string' && ERRNO_CODE_PATTERN.test(code) ? code : 'UNKNOWN';
 }
 
-/** 例外を、利用者に見せる失敗の種類にする（詳細設計§8.2 の5）。 */
-function appErrorOf(error: unknown): AppError {
+/** 例外を、利用者に見せる失敗の種類にする（詳細設計§8.2 の5）。読み取りの失敗にも、同じ対応を使う（M2-03a）。 */
+export function appErrorOf(error: unknown): AppError {
   const detail = errnoCodeOf(error);
   switch (detail) {
     case 'ENOSPC':
