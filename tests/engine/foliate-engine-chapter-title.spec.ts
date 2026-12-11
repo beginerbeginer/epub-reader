@@ -461,6 +461,21 @@ const FLAT_BODY = [
   '<p id="p3">三つ目の段落</p>',
 ].join('\n');
 
+/**
+ * 頁に描かれる要素（文字を持たない）。HTML の埋め込みコンテンツのうち、audio（操作の部品が無いと描かれない）と、
+ * math（中に文字がある）を除いたもの。外側の要素の `id` は `pic`。picture は、中の img で止まる。
+ */
+const DRAWN_ELEMENTS: Record<string, string> = {
+  img: '<img id="pic" alt="">',
+  picture: '<picture id="pic"><img alt=""></picture>',
+  svg: '<svg id="pic" width="10" height="10"></svg>',
+  video: '<video id="pic"></video>',
+  canvas: '<canvas id="pic"></canvas>',
+  object: '<object id="pic"></object>',
+  embed: '<embed id="pic">',
+  iframe: '<iframe id="pic"></iframe>',
+};
+
 test.describe('章名を決める部品（作り物の文書）', () => {
   registerPageErrorGuard();
 
@@ -564,6 +579,106 @@ test.describe('章名を決める部品（作り物の文書）', () => {
         '<h2 id="s2">節A2</h2>',
       ].join('\n'),
       position: { element: '#w1', offset: 0 },
+    });
+
+    expect(title).toBe('節A1');
+  });
+
+  test('始点の頁が、絵（img・svg など、描かれる要素）から始まるとき、そのあとに節の見出しが続いても、始点にある項目の名前（あとの見出しの名前にしない） @AC-07', async ({
+    page,
+  }) => {
+    // 始点は、絵の手前（絵を包む要素の頭）と、絵の中（絵の要素の頭）の、2通り。どちらも、見出しは、始点より後ろ
+    const at = async (markup: string, element: string): Promise<string | null> =>
+      titleInFakeDocument(page, {
+        toc: FAKE_TOC,
+        sections: FAKE_SECTIONS,
+        index: 0,
+        body: [
+          '<h1 id="a">章A</h1>',
+          `<div id="illustration">\n  ${markup}\n</div>`,
+          '<h2 id="s1">節A1</h2>',
+          '<p id="p2">二つ目の段落</p>',
+          '<h2 id="s2">節A2</h2>',
+        ].join('\n'),
+        position: { element, offset: 0 },
+      });
+
+    for (const [name, markup] of Object.entries(DRAWN_ELEMENTS)) {
+      expect(await at(markup, '#illustration'), `${name}：絵を包む要素の頭`).toBe('章A');
+      expect(await at(markup, '#pic'), `${name}：絵の要素の頭`).toBe('章A');
+    }
+  });
+
+  test('絵から始まる節は、目次の項目が、絵を含む要素を指すときも、絵の要素そのもの（picture の中の img も）を指すときも、始点が、その手前の点なら、その節の名前 @AC-07', async ({
+    page,
+  }) => {
+    // 本文の直下の、2番目の子（改行）のあと = 節（絵）の手前
+    const at = async (section: string): Promise<string | null> =>
+      titleInFakeDocument(page, {
+        toc: FAKE_TOC,
+        sections: FAKE_SECTIONS,
+        index: 0,
+        body: ['<h1 id="a">章A</h1>', section, '<h2 id="s2">節A2</h2>'].join('\n'),
+        position: { element: 'body', offset: 2 },
+      });
+
+    expect(
+      await at('<section id="s1"><img alt=""><h2>節A1</h2></section>'),
+      '項目が、絵を含む要素を指す',
+    ).toBe('節A1');
+    expect(await at('<img id="s1" alt=""><h2>節A1</h2>'), '項目が、絵の要素そのものを指す').toBe(
+      '節A1',
+    );
+    expect(
+      await at('<picture><source><img id="s1" alt=""></picture><h2>節A1</h2>'),
+      '項目が、picture の中の img を指す',
+    ).toBe('節A1');
+  });
+
+  test('線（hr）・改行（br）・音声（audio。操作の部品が無いと描かれない）は、描かれる要素として数えず、そのあとの見出しの名前 @AC-07', async ({
+    page,
+  }) => {
+    const markups: Record<string, string> = {
+      hr: '<hr>',
+      br: '<br>',
+      audio: '<audio></audio>',
+    };
+
+    for (const [name, markup] of Object.entries(markups)) {
+      const title = await titleInFakeDocument(page, {
+        toc: FAKE_TOC,
+        sections: FAKE_SECTIONS,
+        index: 0,
+        body: [
+          '<h1 id="a">章A</h1>',
+          `<div id="gap">${markup}</div>`,
+          '<h2 id="s1">節A1</h2>',
+          '<p id="p2">二つ目の段落</p>',
+          '<h2 id="s2">節A2</h2>',
+        ].join('\n'),
+        position: { element: '#gap', offset: 0 },
+      });
+
+      expect(title, name).toBe('節A1');
+    }
+  });
+
+  test('始点が、要素の子と子のあいだにあるとき、その点より手前の内容（絵も、文字列も）は数えず、点より後ろの最初の内容から数える @AC-07', async ({
+    page,
+  }) => {
+    // 本文の直下の、4番目の子（絵・改行・章の見出し・改行）のあと = 節A1 の見出しの手前。手前に、絵と文字列がある
+    const title = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: [
+        '<img id="cover" alt="">',
+        '<h1 id="a">章A</h1>',
+        '<h2 id="s1">節A1</h2>',
+        '<p id="p2">二つ目の段落</p>',
+        '<h2 id="s2">節A2</h2>',
+      ].join('\n'),
+      position: { element: 'body', offset: 4 },
     });
 
     expect(title).toBe('節A1');
