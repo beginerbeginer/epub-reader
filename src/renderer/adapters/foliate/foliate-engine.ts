@@ -44,13 +44,15 @@ import type {
   RendererRelocateDetail,
 } from './foliate-types.ts';
 import { readThemeTokens } from './theme-tokens.ts';
+import { turnWouldJam } from './turn-guard.ts';
+import type { TurnDirection } from './turn-guard.ts';
 
 // ReaderEngine の、foliate-js による実装（詳細設計§5.4、docs/spikes/SP-00.md「ReaderEngine と foliate-js の対応」）。
 // foliate-js を import してよいのは、このフォルダだけ（CLAUDE.md 5）。
 //
 // このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）と、移動・位置の復元・操作の順序
 // （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）、表示方式（flow）と縦書きのスクロール固定（M3-06c-2）、
-// 章名の決めかた（M3-06f。決める部品は chapter-titles.ts）。
+// 章名の決めかた（M3-06f。決める部品は chapter-titles.ts）、本の端での頁めくりの防御（#107。見分ける部品は turn-guard.ts）。
 // 本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。黙って何もしない
 // 実装にすると、作り忘れに気づけない。
 
@@ -85,6 +87,14 @@ function notFound(detail: string): AppError {
 /** いま表示している章。何も表示していない（閉じたあと、読み込みに失敗したあと）ときは、空。 */
 function displayedContents(view: FoliateViewElement): readonly FoliateContent[] {
   return view.renderer?.getContents() ?? [];
+}
+
+/**
+ * 頁めくりを foliate-js へ渡すと、スクロール表示の本の端で、例外になり、そのあとの移動が止まるか（#107。見分けは turn-guard.ts）。
+ * 描画部がまだ無いときは、偽（そのときの扱いは foliate-js に任せる）。
+ */
+function isJam(view: FoliateViewElement, direction: TurnDirection): boolean {
+  return view.renderer !== undefined && turnWouldJam(view.renderer, direction);
 }
 
 /**
@@ -370,11 +380,11 @@ export class FoliateEngine implements ReaderEngine {
   }
 
   next(): Promise<void> {
-    return this.#turn((view) => view.next());
+    return this.#turn((view) => (isJam(view, 'next') ? Promise.resolve() : view.next()));
   }
 
   prev(): Promise<void> {
-    return this.#turn((view) => view.prev());
+    return this.#turn((view) => (isJam(view, 'prev') ? Promise.resolve() : view.prev()));
   }
 
   nextSection(): Promise<void> {
@@ -388,7 +398,9 @@ export class FoliateEngine implements ReaderEngine {
   /**
    * 頁めくり・章の移動。動いているあいだの通知は、利用者の操作（`user`）として届ける（`causeOfReason`）。
    * 本が開いていないとき（閉じる途中を含む）は、何もしない。
-   * 本の端での `next`・`prev` の防御は、ここに入れない（#107。別のプルリクエスト）。
+   * 本の端での `next`・`prev`（スクロール表示で、foliate-js が例外を出して、移動が止まる呼び出し）は、foliate-js へ渡さず、
+   * 何もしない（#107。`next`・`prev` が、呼ぶ前に、`isJam` で見分ける）。章の移動（`nextSection`・`prevSection`）は、端で、
+   * foliate-js が何もしないので、見分けない。
    */
   #turn(step: (view: FoliateViewElement) => Promise<void>): Promise<void> {
     return this.#serialize(async () => {
