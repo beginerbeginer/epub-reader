@@ -70,6 +70,9 @@ export const UUID_V4_PATTERN =
  */
 export const TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 
+/** token を作る乱数のバイト数。`TOKEN_PATTERN` の長さ（16進 32 文字）と対になる（詳細設計§5.3、§13）。 */
+export const TOKEN_BYTES = 16;
+
 /** 保存ダイアログへ渡す、ファイル名の候補の、最大の長さ（UTF-16 の単位。macOS の `NAME_MAX` と同じ。詳細設計§6.4）。 */
 export const FILE_NAME_MAX_LENGTH = 255;
 
