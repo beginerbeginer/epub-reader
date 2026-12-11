@@ -253,3 +253,40 @@ export async function progressPercent(progress: Locator): Promise<number> {
   if (match?.[1] === undefined) throw new Error(`進捗の表示が「N%」の形でない：${text}`);
   return Number(match[1]);
 }
+
+/** 位置の通知が、続けて変わらなければ、静かになったと見なす、フレームの数。 */
+const SETTLED_FRAMES = 30;
+/** 待つフレームの上限（60fps で約10秒）。これを超えたら、静かにならないとして失敗にする。 */
+const MAX_SETTLE_FRAMES = 600;
+
+/**
+ * 読書のストアの位置（最後に届いた位置の通知）が、しばらく変わらなくなるまで待つ。本を開いたあとの、組み直しの
+ * 通知（anchor）は、数回、続けて届く（SP-02）。画像は、それが済んでから撮る。時間（ms）でなく、フレームの数で区切る。
+ *
+ * あえてやらなかったこと：一定の時間（`waitForTimeout`）を待つこと。遅い環境では足りず、速い環境では無駄になる。
+ */
+export function settlePosition(page: Page): Promise<void> {
+  return page.evaluate(
+    ({ settled, limit }) =>
+      new Promise<void>((resolve, reject) => {
+        const { reader } = window.readerApp.mounted.stores;
+        let seen = reader.getState().position;
+        let still = 0;
+        let total = 0;
+        const step = (): void => {
+          const now = reader.getState().position;
+          if (now !== null && now === seen) still += 1;
+          else {
+            seen = now;
+            still = 0;
+          }
+          total += 1;
+          if (still >= settled) resolve();
+          else if (total >= limit) reject(new Error('位置の通知が、静かにならない'));
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    { settled: SETTLED_FRAMES, limit: MAX_SETTLE_FRAMES },
+  );
+}
