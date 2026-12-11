@@ -1380,6 +1380,102 @@ declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
 - パネルを開くボタンを、押しても何も起きないまま、先に置くこと。
 - `main.tsx` が、`window.readerApi` の有無で、ポートを選ぶこと。Electron 用のポートがまだない。ないものを選ぶ分岐を、先に書かない（M2 で足す）。
 
+### 11.6 読書のキー割り当て（M3-10a）
+
+場所：`src/renderer/domain/reader-keys.ts`（純粋な規則。DOM を使わない。D-01）。UI設計書§6.3 の表のとおりに、キーの入力から、読書の操作を決める。キーを受ける配線（DOM のイベントを `KeyInput` に写す、要素の種類を調べる、操作をサービスにつなぐ）は、UI層（M3-10b）。
+
+```ts
+/** 規則に要る項目だけを、`KeyboardEvent` から写したもの */
+interface KeyInput {
+  key: string;        // `KeyboardEvent.key`（' '〔Space〕・'ArrowRight'・'PageDown'・']'・'Escape' など）
+  shiftKey: boolean;
+  metaKey: boolean;   // macOS の Cmd
+  ctrlKey: boolean;
+  altKey: boolean;
+}
+
+/** キーを受けた要素の種類。要素から調べる仕事（DOM）は、UI層 */
+type KeyTarget =
+  | 'text'      // 文字を入力する欄（`input`〔文字系〕・`textarea`・`contenteditable`）。文字の入力と、その中の移動を優先する
+  | 'widget'    // 矢印キー・Space・PageUp・PageDown を、自分で使う部品（`select`、`input` の radio・checkbox・range、`role` が radio・tab・slider・option・treeitem・menuitem・listbox・tree・tablist・spinbutton の要素）
+  | 'control'   // Space・Enter で動かす部品（`button`、`a[href]`、`summary`、`role` が button・link）。Space は部品に任せる
+  | 'other';    // それ以外（本文、`body`）
+
+/** 表示中の文書の組み方向と表示方式。本が開いていない、または、まだ通知がないときは `null` を渡す */
+interface KeyLayout {
+  axis: 'horizontal' | 'vertical';             // `WritingAxis`（§5.4）と同じ並び
+  pageProgression: PageProgressionDirection;   // `ltr`・`rtl`・`default`（`shared`）
+  flow: 'paginated' | 'scrolled';              // 実効の表示方式（`EngineFlow`。縦書きは、いつも `scrolled`）
+}
+
+type ReaderKeyAction =
+  | { type: 'next' }                           // 進む（頁をめくる表示では1頁、スクロール表示では1画面）
+  | { type: 'prev' }
+  | { type: 'scroll-down' }                    // 横書きのスクロール表示で、少しずつ動く
+  | { type: 'scroll-up' }
+  | { type: 'next-section' }                   // 次の章（spine の順。向きに関係しない）
+  | { type: 'prev-section' }
+  | { type: 'toggle-panel'; panel: 'toc' | 'bookmarks' | 'annotations' | 'search' }   // パネルを開く・閉じる
+  | { type: 'open-search' }                    // 検索パネルを開いて、入力欄へ
+  | { type: 'open-settings' }                  // 表示設定を開く
+  | { type: 'add-bookmark' }
+  | { type: 'font-larger' }
+  | { type: 'font-smaller' }
+  | { type: 'font-reset' }
+  | { type: 'back-to-library' }
+  | { type: 'escape' };                        // ポップアップ、パネルの順に閉じる
+
+declare function readerKeyAction(
+  input: KeyInput,
+  layout: KeyLayout | null,
+  target: KeyTarget,
+): ReaderKeyAction | null;                     // 割り当てがなければ `null`
+```
+
+`KeyLayout.axis`・`KeyLayout.flow`・`toggle-panel` の `panel` は、ポートとストアの型（`WritingAxis`・`EngineFlow`・`ReaderPanel`）と同じ値の並び。`domain` は、`application`・`state` を import できない（D-01）ので、同じ並びを書き、型の食い違いは、試験の型検査（互いに代入できること）が見つける。
+
+**規則（上から順に、最初に合うものを使う）：**
+
+1. `Alt` か `Ctrl` が押されていたら、`null`（OS・ブラウザのキーに任せる）。
+2. `Escape`（`Cmd` と `Shift` なし）は、`escape`。入力欄の中でも使う（検索欄から、パネルを閉じられる）。
+3. `Cmd` が押されているとき（`Shift` の扱いは、下の表のとおり。`target` と `layout` に関係なく使う）：
+
+   | キー | 操作 | `Shift` |
+   |---|---|---|
+   | `]`・`[` | `next-section`・`prev-section` | なし |
+   | `1`・`2`・`3`・`4` | `toggle-panel`（目次・しおり・注釈・検索） | なし |
+   | `f` | `open-search` | なし |
+   | `d` | `add-bookmark` | なし |
+   | `,` | `open-settings` | なし |
+   | `=`・`+` | `font-larger` | どちらでもよい（US 配列は `=`、JIS 配列は `Shift` つきの `=` や `+`） |
+   | `-` | `font-smaller` | なし |
+   | `0` | `font-reset` | なし |
+   | `w` | `back-to-library` | なし |
+
+   英字は、大文字小文字を区別しない（Caps Lock）。割り当てのない `Cmd` の組み合わせは `null`。
+4. `Cmd` なしのキーは、次のとおり。`layout` が `null`（本が表示されていない）なら、`null`。`target` が `text` か `widget` のときも、`null`（文字入力と、部品の操作を優先する）。
+   - **進む・戻る：**
+
+     | 表示中の文書 | 進む | 戻る |
+     |---|---|---|
+     | 横書き・左開き（`ltr`・`default`） | `→` | `←` |
+     | 横書き・右開き（`rtl`） | `←` | `→` |
+     | 縦書き（`axis` が `vertical`。`pageProgression` に関係なく、右から左へ） | `←` | `→` |
+
+     `Space`・`PageDown` は、進む。`Shift`＋`Space`・`PageUp` は、戻る（向きに関係しない）。矢印キーに `Shift` を足したものは `null`（本文の選択の操作に任せる）。
+   - **使える `target`：** `Space` は `other` のときだけ（`control` のときは、部品を動かす）。矢印キー・`PageUp`・`PageDown` は、`other`・`control` のとき。
+   - **少しずつ動く：** 横書きで、`flow` が `scrolled` のとき、`↓`・`↑` は `scroll-down`・`scroll-up`。そのほか（頁をめくる表示、縦書き）の `↓`・`↑` は、`null`。
+   - `Home`・`End`・`Enter` など、ほかのキーは `null`。
+
+**あえてやらなかったこと：**
+
+- foliate-js の `goLeft()`・`goRight()` を使うこと。向きを、ページ進行方向だけで決めるので、縦書きの文書でも、横書きの向きになる（M1-01c）。向きは、組み方向（`axis`）とページ進行方向から、ここで決める。
+- キーの割り当てを、利用者が変えられるようにすること。利用者は1人で、UI設計書§6 の表で足りる。
+- `KeyboardEvent.code`（物理キー）で割り当てること。配列（US・JIS）が違っても、`Cmd+[`・`Cmd+=` などは、刻印された文字で覚えるので、`key` で割り当てる。
+- `Cmd+O`（取り込み）・`Cmd+Q`（終了）をここに入れること。画面を問わないアプリ全体のキーで、読書の規則ではない（M3-03・M2 のメニュー）。
+- `isComposing`（変換の途中）を、規則で見ること。変換の途中のキーは、UI層が、規則に渡す前に捨てる（M3-10b）。規則を、DOM のイベントの事情から離しておく。
+- `control` の要素で、矢印キーを使わせないこと。ボタンは矢印キーを使わないので、本文を動かしてよい。矢印キーを使う部品は、`widget` として分ける。
+
 ## 12. Markdown書き出し
 
 ### 12.1 ファイル名
