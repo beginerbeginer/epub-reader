@@ -10,8 +10,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SecurityEvent } from '../../../src/main/security/types.ts';
+import {
+  IPC_TEST_KEY,
+  type IpcTestBehavior,
+  type IpcTestCall,
+  type IpcTestError,
+  type IpcTestState,
+} from '../../../src/main/test-hooks/ipc-handlers.ts';
 import { SECURITY_LOG_KEY, type SecurityLog } from '../../../src/main/test-hooks/security-log.ts';
 import { TEST_USER_DATA_ENV } from '../../../src/shared/constants.ts';
+import type { IpcInvokeChannel } from '../../../src/shared/ipc/channels.ts';
 
 // 実Electronの試験の、起動の補助（詳細設計§15、テスト計画書§2.1）。実Electronの試験は、必ずこれで起動する。
 // `_electron.launch` を直接呼ぶと、次のどれかを忘れる。①試験用ビルドを指す、②データフォルダを一時フォルダにする
@@ -93,6 +101,19 @@ export interface ReaderApp {
     /** 記録を空にする。起動のときに付く記録（権限の確認など）を、試験の前に捨てるのに使う。 */
     clear(): Promise<void>;
   };
+  readonly ipc: {
+    /**
+     * 経路の処理に、動きを差し込む（詳細設計§7.1「IPC の処理の差し替え」）。差し込んだ動きは、本番の処理より優先され、
+     * この起動の間だけ効く。`ok`：値を返す、`fail`：失敗を返す、`throw`：例外を投げる（受け口が、`IO` の失敗にそろえる）。
+     */
+    setBehavior(channel: IpcInvokeChannel, behavior: IpcTestBehavior): Promise<void>;
+    /**
+     * 処理に届いた呼び出し（古い順）。送信元の検査・引数の数・入力の検証で止まった呼び出しは、処理に届かないので、入らない。
+     */
+    calls(): Promise<IpcTestCall[]>;
+    /** main の `onUnexpectedError` が受けた例外（古い順）。画面に返った失敗には、元のメッセージが入らない。ここには、入る。 */
+    errors(): Promise<IpcTestError[]>;
+  };
   /** アプリを閉じる。二重に閉じてもよい。一時フォルダは、試験の終わりに、まとめて消える。 */
   close(): Promise<void>;
 }
@@ -130,6 +151,8 @@ interface StateHolder {
 }
 /** main の globalThis に置いてある、止めた記録（src/main/test-hooks/security-log.ts）。evaluate の関数の中だけで使う。 */
 type SecurityLogHolder = Record<string, SecurityLog | undefined>;
+/** main の globalThis に置いてある、IPC の処理の差し替えの状態（src/main/test-hooks/ipc-handlers.ts）。evaluate の関数の中だけで使う。 */
+type IpcTestHolder = Record<string, IpcTestState | undefined>;
 
 /** ダイアログと外部ブラウザを置き換える。起動の直後に1回だけ呼ぶ。 */
 async function installReplacements(app: ElectronApplication): Promise<void> {
@@ -247,6 +270,41 @@ function describeReaderApp(app: ElectronApplication, window: Page, userDataDir: 
           }
           log.clear();
         }, SECURITY_LOG_KEY),
+    },
+    ipc: {
+      setBehavior: (channel, behavior) =>
+        app.evaluate(
+          (_electron, { key, name, injected }) => {
+            const state = (globalThis as unknown as IpcTestHolder)[key];
+            if (state === undefined) {
+              throw new Error(
+                'IPC の処理の差し替えが、main にありません。試験用ビルド（pnpm build:e2e）で起動していますか',
+              );
+            }
+            (state.behaviors as Record<string, IpcTestBehavior | undefined>)[name] = injected;
+          },
+          { key: IPC_TEST_KEY, name: channel, injected: behavior },
+        ),
+      calls: () =>
+        app.evaluate((_electron, key) => {
+          const state = (globalThis as unknown as IpcTestHolder)[key];
+          if (state === undefined) {
+            throw new Error(
+              'IPC の処理の差し替えが、main にありません。試験用ビルド（pnpm build:e2e）で起動していますか',
+            );
+          }
+          return state.calls;
+        }, IPC_TEST_KEY),
+      errors: () =>
+        app.evaluate((_electron, key) => {
+          const state = (globalThis as unknown as IpcTestHolder)[key];
+          if (state === undefined) {
+            throw new Error(
+              'IPC の処理の差し替えが、main にありません。試験用ビルド（pnpm build:e2e）で起動していますか',
+            );
+          }
+          return state.errors;
+        }, IPC_TEST_KEY),
     },
     close: () => app.close(),
   };

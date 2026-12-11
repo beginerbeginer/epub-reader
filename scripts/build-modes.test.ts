@@ -173,6 +173,17 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(production, /installSecurityLog|createSecurityLog/), []);
   });
 
+  // M2-05c2：IPC の処理の差し替え（試験が、経路ごとの処理の動きを差し込む仕掛け）。試験用ビルドにだけ入る。
+  // 本番に残ると、本番のアプリに、画面から届いた入力を溜め続ける置き場所と、処理を差し替えられる口が残る。
+  test('IPC の処理の差し替えの置き場所（__readerIpcTest）と、仕掛けの関数は、試験用ビルドの main にだけある', () => {
+    // 試験用ビルドは、名前を、後ろまで一致させる（`\b`）。試験の補助が読む名前に、文字が足されたものが入っても、気づく。
+    // 本番は、前方一致のまま（`__readerIpcTest` で始まる名前は、何であっても、入ってはならない）。
+    assert.deepEqual(filesMatching(e2e, /__readerIpcTest\b/), ['main/index.js']);
+    assert.deepEqual(filesMatching(e2e, /installIpcTest/), ['main/index.js']);
+    assert.deepEqual(filesMatching(production, /__readerIpcTest/), []);
+    assert.deepEqual(filesMatching(production, /installIpcTest/), []);
+  });
+
   test('package.json の build:e2e は、試験用のモードで動かし、本番の build は、試験用のモードにも出力先にも触れない', () => {
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       readonly scripts: Readonly<Record<string, string>>;

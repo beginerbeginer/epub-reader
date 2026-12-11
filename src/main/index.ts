@@ -1,6 +1,10 @@
-import { app, BrowserWindow, protocol, session } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, session } from 'electron';
 import { join } from 'node:path';
 import { APP_UI_ENTRY_URL, EXIT_CODE_TEST_BUILD_MISUSE } from '../shared/constants.ts';
+import { registerIpc } from './ipc/register.ts';
+import type { IpcHandlers } from './ipc/register.ts';
+import { createErrorReporter } from './ipc/report.ts';
+import { createSenderCheck } from './ipc/sender.ts';
 import { installAppProtocol } from './protocol/handler.ts';
 import { registerAppScheme } from './protocol/scheme.ts';
 import { guardWebContents } from './security/guard-web-contents.ts';
@@ -9,6 +13,7 @@ import { resolveDevServerOrigin } from './security/policy.ts';
 import type { SecurityOptions } from './security/types.ts';
 import { testDataRoot } from './test-hooks/data-root.ts';
 import { prepareTestBuild } from './test-hooks/index.ts';
+import { installIpcTest } from './test-hooks/ipc-handlers.ts';
 import { installSecurityLog } from './test-hooks/security-log.ts';
 
 // 開発サーバーのオリジン（pnpm dev のときだけ。詳細設計§7.1「開発サーバーの扱い」）。配布した .app と試験用ビルドでは null。
@@ -26,6 +31,10 @@ const securityOptions: SecurityOptions = {
   ...(__READER_TEST_HOOKS__ ? { observer: installSecurityLog(globalThis) } : {}),
 };
 
+// メインウインドウ（ウインドウは 1 つ。詳細設計§7.1）。IPC の送信元の検査が、この `webContents.id` を、信頼する相手とする。
+// ウインドウがまだない間と、閉じたあとは `null`（送信元の検査は、すべて断る）。
+let mainWindow: BrowserWindow | null = null;
+
 // 緩めてはいけない webPreferences（CLAUDE.md 6）。画面は、app://ui/index.html（開発時だけ、開発サーバー）から読む。
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -39,8 +48,44 @@ function createWindow(): void {
       webSecurity: true,
     },
   });
+  mainWindow = window;
+  // 閉じたら、参照を手放す。壊れたウインドウの `webContents` を、読まないため（Electron の決まり）。
+  window.on('closed', () => {
+    mainWindow = null;
+  });
 
   void window.loadURL(securityOptions.devServerOrigin ?? APP_UI_ENTRY_URL);
+}
+
+// 本番の、経路ごとの処理。M2-07〜M2-10 が、経路ごとに足す。いまは、どの経路も登録しない（呼ぶと、Electron が「ハンドラがない」で
+// 失敗させ、preload が IO の失敗にそろえる。詳細設計§6.3）。
+//
+// あえてやらなかったこと：何もせずに成功を返す、仮の処理を置くこと。呼ぶ側（画面）に、「成功したが、何もしていない」と見える。
+const productionHandlers: Partial<IpcHandlers> = {};
+
+// 処理が投げた例外を、main のログ（標準エラー）へ、1 行で書く（画面には渡らない。画面には、固定の文言の失敗だけが返る）。
+// ロガーは、まだない。
+const reportUnexpectedError = createErrorReporter((line) => {
+  process.stderr.write(line);
+});
+
+// 起動の順序（詳細設計§7.1）の 4：IPC の登録（§6.5）。プロトコルのハンドラのあと、ウインドウを作る前に呼ぶ。
+// 試験用ビルドだけが、経路ごとの処理を、試験が差し替えられるようにする（詳細設計§7.1「IPC の処理の差し替え」）。
+// 本番のビルドでは、`__READER_TEST_HOOKS__` が偽に置き換わり、`hook` は常に `undefined` で、仕掛けは、バンドルから消える。
+function setUpIpc(): void {
+  const hook = __READER_TEST_HOOKS__ ? installIpcTest(globalThis, productionHandlers) : undefined;
+  registerIpc({
+    ipcMain,
+    isTrustedSender: createSenderCheck({
+      trustedContentsId: () => mainWindow?.webContents.id ?? null,
+      devServerOrigin: securityOptions.devServerOrigin,
+    }),
+    handlers: hook?.handlers ?? productionHandlers,
+    onUnexpectedError: (channel, error) => {
+      reportUnexpectedError(channel, error);
+      hook?.onUnexpectedError(channel, error);
+    },
+  });
 }
 
 // 起動の順序（詳細設計§7.1）の 1：試験用ビルドだけが、データフォルダを、環境変数が指す一時フォルダへ切り替える。
@@ -68,8 +113,8 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 void app.whenReady().then(() => {
-  // セキュリティ設定（CSP、通信の遮断、権限）→ プロトコルのハンドラ → ウインドウ。
-  // IPC の登録（M2-05）と、データフォルダの検証（M2-03）は、このあとの作業で、この間に入る。
+  // セキュリティ設定（CSP、通信の遮断、権限）→ プロトコルのハンドラ → IPC の登録 → ウインドウ。
+  // データフォルダの検証（M2-03）は、このあとの作業で、IPC の登録とウインドウの間に入る。
   installSecurity(session.defaultSession, securityOptions);
   installAppProtocol(protocol, {
     // データフォルダの検証と有効世代（M2-03）ができるまでは、使えない（本・表紙の要求は 503 になる）。
@@ -81,6 +126,7 @@ void app.whenReady().then(() => {
     },
     appRoot: join(import.meta.dirname, '../renderer'),
   });
+  setUpIpc();
   createWindow();
   app.on('window-all-closed', () => {
     app.quit();

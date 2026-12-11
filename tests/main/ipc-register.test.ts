@@ -8,7 +8,7 @@ import { parseIpcInput } from '../../src/shared/ipc/input.ts';
 import { err, ok } from '../../src/shared/result.ts';
 
 // 経路の登録の部品（詳細設計§6.5）。`ipcMain` と `event` の、使う部分だけの偽物を渡して、登録された受け口を、直接呼ぶ。
-// 実Electronで、本当に呼ばれることは、M2-05c の実 Electron の試験が確かめる。
+// 実Electronで、本当に呼ばれることは、M2-05c2 の実 Electron の試験（tests/e2e/ipc-wiring.spec.ts）が確かめる。
 //
 // あえてやらなかったこと：
 // - 経路ごとの、入力の検証の細かい規則。それは M2-05a の試験（tests/unit/ipc-input*.test.ts）が確かめる。
