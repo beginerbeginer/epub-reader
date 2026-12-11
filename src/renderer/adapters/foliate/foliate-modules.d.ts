@@ -25,3 +25,28 @@ declare module '*/vendor/foliate-js/view.js' {
   /** EPUB など、対応する形式ではなかった。 */
   export class UnsupportedTypeError extends Error {}
 }
+
+declare module '*/vendor/foliate-js/progress.js' {
+  /** 目次の項目（`TOCProgress` が読む分だけ）。 */
+  interface TocLike {
+    label?: string | null;
+    href?: string;
+    subitems?: readonly TocLike[] | null;
+  }
+
+  /** 章と範囲から、目次の項目を引く（章名の決定。`chapter-titles.ts`）。 */
+  export class TOCProgress {
+    init(options: {
+      toc: readonly TocLike[];
+      /** spine の章の id。 */
+      ids: readonly string[];
+      splitHref: (href: string | undefined) => readonly string[] | Promise<readonly string[]>;
+      getFragment: (doc: Document, id: string | undefined) => Node | null;
+    }): Promise<void>;
+    /**
+     * 章 `index` の、`range` の終わりまでに現れた、いちばん後ろの項目。章に項目が無いときは、手前の章の最後の項目
+     * （それも無ければ `null`）。`range` が無いときは、章の最初の項目。
+     */
+    getProgress(index: number, range?: Range): TocLike | null | undefined;
+  }
+}

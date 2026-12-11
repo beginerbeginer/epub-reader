@@ -500,7 +500,7 @@ test.describe('FoliateEngine：作り物の通知で確かめる守り（片付�
     expect(delivered).toStrictEqual([]);
   });
 
-  test('relocate の項目は、view.lastLocation から作る（位置は範囲の始点、章名は tocItem、章の番号は section.current）。ないものは、null と renderer の index になる @AC-04', async ({
+  test('relocate の項目は、view.lastLocation と renderer の通知から作る（位置は範囲の始点、章の番号は section.current、章名は目次の項目。tocItem は使わない）。section が無いときは、renderer の index になる @AC-04 @AC-07', async ({
     page,
   }, testInfo) => {
     await bootEngine(page);
@@ -518,15 +518,14 @@ test.describe('FoliateEngine：作り物の通知で確かめる守り（片付�
               fraction: 0.5,
               cfi: rangeCfi,
               section: { current: 2, total: 3 },
-              tocItem: { label: '作り物の章' },
             },
-            { reason: 'scroll', index: 1 },
+            { reason: 'scroll', index: 0 },
           ),
-          // 章も章名も分からない通知
+          // 章の番号（section）が分からない通知
           ...synthetic.relocateOn(
             view,
             { fraction: 0.25, cfi: collapsedCfi },
-            { reason: 'page', index: 1 },
+            { reason: 'page', index: 0 },
           ),
         ];
       },
@@ -540,7 +539,7 @@ test.describe('FoliateEngine：作り物の通知で確かめる守り（片付�
           cfi: COLLAPSED_CFI,
           cause: 'user',
           progress: 0.5,
-          chapterTitle: '作り物の章',
+          chapterTitle: '第1章 港の朝',
           sectionIndex: 2,
         },
       },
@@ -550,8 +549,8 @@ test.describe('FoliateEngine：作り物の通知で確かめる守り（片付�
           cfi: COLLAPSED_CFI,
           cause: 'user',
           progress: 0.25,
-          chapterTitle: null,
-          sectionIndex: 1,
+          chapterTitle: '第1章 港の朝',
+          sectionIndex: 0,
         },
       },
     ]);
