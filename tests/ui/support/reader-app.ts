@@ -4,17 +4,19 @@ import type {
   SectionInfo,
   TocItem,
 } from '../../../src/renderer/application/ports/reader-engine.ts';
+import type { Ports } from '../../../src/renderer/application/ports/ports.ts';
 import type { MountedApp } from '../../../src/renderer/ui/app.tsx';
-import { DEFAULT_SETTINGS } from '../../../src/shared/constants.ts';
+import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '../../../src/shared/constants.ts';
 import type { Result } from '../../../src/shared/result.ts';
 import type { Book } from '../../../src/shared/types/book.ts';
 import type { AppError } from '../../../src/shared/types/errors.ts';
-import type { BookId, IsoDateTime } from '../../../src/shared/types/ids.ts';
+import type { BookId, Cfi, IsoDateTime } from '../../../src/shared/types/ids.ts';
 import type {
   HorizontalFlow,
   Settings,
   ThemePreference,
 } from '../../../src/shared/types/settings.ts';
+import type { ReadingPosition } from '../../../src/shared/types/user-data.ts';
 import { repositoryRoot } from '../../engine/support/sp02-common.ts';
 
 // 読書の画面（S-02）の UI 試験の足場（テスト計画書§5.7）。
@@ -50,6 +52,8 @@ export interface ReaderAppHandle {
   bookId: BookId;
   /** 窓口が作ったエンジン。画面が一度も開かれていなければ、まだ無い（null）。 */
   engine: () => FoliateEngine | null;
+  /** メモリ用のポート。試験が、保存先（`ports.storage`）に保存された値を読む。 */
+  ports: Ports;
 }
 
 declare global {
@@ -124,6 +128,9 @@ interface InstallArguments {
   epubUrl: string;
   settings: Settings;
   book: { title: string; authors: string[]; originalFileName: string };
+  /** 起動の前に、蔵書の読書データへ入れておく位置。なければ null（初回）。 */
+  savedPosition: ReadingPosition | null;
+  schemaVersion: number;
   appUrl: string;
   themeUrl: string;
   memoryUrl: string;
@@ -164,7 +171,23 @@ async function installReaderApp(args: InstallArguments): Promise<string> {
 
   let created: FoliateEngine | null = null;
   const ports = memory.createMemoryPorts({
-    books: [{ book, epub: bytes }],
+    books: [
+      {
+        book,
+        epub: bytes,
+        ...(args.savedPosition === null
+          ? {}
+          : {
+              userData: {
+                schemaVersion: args.schemaVersion,
+                bookId: id,
+                position: args.savedPosition,
+                bookmarks: [],
+                highlights: [],
+              },
+            }),
+      },
+    ],
     createEngine: () => {
       created = new adapter.FoliateEngine();
       return created;
@@ -185,7 +208,7 @@ async function installReaderApp(args: InstallArguments): Promise<string> {
     root: document.documentElement,
     appearance: window.matchMedia(theme.DARK_APPEARANCE_QUERY),
   });
-  window.readerApp = { mounted, bookId: id, engine: () => created };
+  window.readerApp = { mounted, bookId: id, engine: () => created, ports };
   return id;
 }
 
@@ -199,7 +222,15 @@ export interface BootOptions {
   settings?: Partial<Settings>;
   /** 蔵書に入れる本。省略すると、横書きの F-03。 */
   book?: UiBookId;
+  /** 起動の前に、蔵書の読書データへ入れておく位置（保存された位置を持った起動。省略すると、初回）。 */
+  savedPosition?: SavedPosition;
 }
+
+/** 保存された位置（`ReadingPosition` のうち、試験が決める部分）。保存した日時は、足場が固定の値を入れる。 */
+export type SavedPosition = Pick<ReadingPosition, 'cfi' | 'progress' | 'chapterTitle'>;
+
+/** 起動の前に入れる位置の、保存した日時。 */
+const SAVED_AT = '2026-01-02T00:00:00.000Z' as IsoDateTime;
 
 /** ページを開き直し、1冊（既定は F-03）だけを蔵書に持つアプリを、入れ物に描く。本の番号を返す。 */
 export async function bootReaderApp(
@@ -218,6 +249,11 @@ export async function bootReaderApp(
       authors: expected.creators,
       originalFileName: `${file}.epub`,
     },
+    savedPosition:
+      options.savedPosition === undefined
+        ? null
+        : { ...options.savedPosition, updatedAt: SAVED_AT },
+    schemaVersion: SCHEMA_VERSION,
     appUrl: APP_URL,
     themeUrl: THEME_URL,
     memoryUrl: MEMORY_URL,
@@ -274,24 +310,34 @@ export function openBook(page: Page): Promise<{ ok: boolean; error?: AppError }>
  * 開いている本の目次（読書のストア）から、見出しが `label` の項目を探し、その href へ、窓口が作ったエンジンで
  * 移動する。href は、本が開いたときにエンジンが返したものを使う（本の中のパスは、foliate-js が `EPUB/` を付けた形で
  * 返す。期待値のJSONの href とは、前置きが違う）。見出しは、期待値のJSONから渡す。
+ * `paragraphId` を渡すと、項目の文書の中の、その段落（`#<段落ID>`）へ移動する（項目の href の `#` 以降は、使わない）。
  */
-export function goToTocItem(page: Page, label: string): Promise<{ found: boolean; ok: boolean }> {
-  return page.evaluate(async (target) => {
-    const engine = window.readerApp.engine();
-    if (engine === null) throw new Error('エンジンが、まだ作られていない');
-    const find = (items: TocItem[]): TocItem | undefined => {
-      for (const item of items) {
-        if (item.label === target) return item;
-        const inner = find(item.children);
-        if (inner !== undefined) return inner;
-      }
-      return undefined;
-    };
-    const item = find(window.readerApp.mounted.stores.reader.getState().toc);
-    if (item === undefined) return { found: false, ok: false };
-    const result = await engine.goToHref(item.href);
-    return { found: true, ok: result.ok };
-  }, label);
+export function goToTocItem(
+  page: Page,
+  label: string,
+  paragraphId?: string,
+): Promise<{ found: boolean; ok: boolean }> {
+  return page.evaluate(
+    async ({ target, fragment }) => {
+      const engine = window.readerApp.engine();
+      if (engine === null) throw new Error('エンジンが、まだ作られていない');
+      const find = (items: TocItem[]): TocItem | undefined => {
+        for (const item of items) {
+          if (item.label === target) return item;
+          const inner = find(item.children);
+          if (inner !== undefined) return inner;
+        }
+        return undefined;
+      };
+      const item = find(window.readerApp.mounted.stores.reader.getState().toc);
+      if (item === undefined) return { found: false, ok: false };
+      const href =
+        fragment === undefined ? item.href : `${item.href.split('#')[0] ?? ''}#${fragment}`;
+      const result = await engine.goToHref(href);
+      return { found: true, ok: result.ok };
+    },
+    { target: label, fragment: paragraphId },
+  );
 }
 
 /** エンジンの、進む・戻る・章の移動の操作（`ReaderEngine`。詳細設計§5.4）。 */
@@ -327,6 +373,28 @@ export function horizontalFlowOf(page: Page): Promise<HorizontalFlow> {
   return page.evaluate(
     () => window.readerApp.mounted.stores.settings.getState().settings.horizontalFlow,
   );
+}
+
+/** 保存先（メモリ用のポート）に保存された、読書の位置。まだ保存されていなければ null。 */
+export function savedPositionOf(page: Page): Promise<ReadingPosition | null> {
+  return page.evaluate(async () => {
+    const result = await window.readerApp.ports.storage.loadUserData(window.readerApp.bookId);
+    if (!result.ok) throw new Error(`読書データが読めない：${result.error.code}`);
+    return result.value.position;
+  });
+}
+
+/** 保存された位置の `cfi`（文字列）。まだ保存されていなければ null。 */
+export async function savedCfiOf(page: Page): Promise<Cfi | null> {
+  return (await savedPositionOf(page))?.cfi ?? null;
+}
+
+/** 終了時の保存依頼（窓口の `flush`）。保留中の位置を保存してから返る。 */
+export function flushPosition(page: Page): Promise<{ ok: boolean; error?: AppError }> {
+  return page.evaluate(async () => {
+    const result: Result<unknown, AppError> = await window.readerApp.mounted.readerService.flush();
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  });
 }
 
 /** 進捗の表示（「42%」）の数値。表示が「N%」の形でなければ、失敗にする。 */
