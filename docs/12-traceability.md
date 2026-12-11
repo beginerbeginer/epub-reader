@@ -64,8 +64,8 @@
 | FR-NAV-01 目次 | Must | R1 | UI§3.2（S-02a） | AC-11 | EC、UI、VRT | M3-11 |
 | FR-NAV-02 しおりの追加・削除 | Must | R2 | UI§3.2（S-02b） | AC-12, 25 | UI、E2E | M4-05 |
 | FR-NAV-03 しおりの一覧と移動 | Must | R2 | UI§3.2（S-02b） | AC-12, 29 | UI、E2E | M4-05 |
-| FR-NAV-04 読書位置の保存と再開 | Must | R1 | 基本§6.4・§7.2、詳細§11.2（PositionSaver） | AC-13, 25, 29 | UT、E2E | M3-12 |
-| FR-NAV-05 CFIで保存 | Must | R1 | 詳細§4.3 | AC-13, 29 | EC、E2E | M3-12 |
+| FR-NAV-04 読書位置の保存と再開 | Must | R1 | 基本§6.4・§7.2、詳細§11.2（PositionSaver） | AC-13, 25, 29 | UT、UI、E2E | M3-12 |
+| FR-NAV-05 CFIで保存 | Must | R1 | 詳細§4.3 | AC-13, 29 | EC、UI、E2E | M3-12 |
 | FR-NAV-06 しおりの名前 | Should | R2 | UI§3.2（S-02b） | AC-12 | UI | M4-05 |
 
 ### 1.5 ハイライト・メモ（HL）
