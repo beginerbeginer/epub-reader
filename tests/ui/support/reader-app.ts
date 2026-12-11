@@ -7,7 +7,7 @@ import type { Result } from '../../../src/shared/result.ts';
 import type { Book } from '../../../src/shared/types/book.ts';
 import type { AppError } from '../../../src/shared/types/errors.ts';
 import type { BookId, IsoDateTime } from '../../../src/shared/types/ids.ts';
-import type { Settings, Theme } from '../../../src/shared/types/settings.ts';
+import type { Settings, ThemePreference } from '../../../src/shared/types/settings.ts';
 import { repositoryRoot } from '../../engine/support/sp02-common.ts';
 
 // 読書の画面（S-02）の UI 試験の足場（テスト計画書§5.7）。
@@ -145,8 +145,11 @@ async function installReaderApp(args: InstallArguments): Promise<string> {
 }
 
 export interface BootOptions {
-  /** 設定のテーマ。「システム」にしない（main.tsx のアプリと、同じ属性を取り合うため。テスト計画書§5.7）。 */
-  theme: Theme;
+  /**
+   * 設定のテーマ。「システム」は、OS の外観を試験が決めて（`page.emulateMedia`）、どちらのアプリも同じ値を書く試験だけで使う。
+   * ほかの試験は、ライト・ダーク・セピアにする（main.tsx のアプリと、同じ属性を取り合わないため。テスト計画書§5.7）。
+   */
+  theme: ThemePreference;
   /** 設定の、テーマ以外の値の上書き。 */
   settings?: Partial<Settings>;
 }
@@ -173,6 +176,9 @@ export async function bootReaderApp(
     adapterUrl: ADAPTER_URL,
     containerTestId: APP_UNDER_TEST,
   });
+  // `createRoot().render()` は、すぐには描かない。最初の描画（蔵書の画面の仮の表示）を待ってから、試験を始める。
+  // 待たないと、描画の前のストアの変更を、描画の順序の試験が、取り違える
+  await readerLocators(page).hello.waitFor();
   return id as BookId;
 }
 

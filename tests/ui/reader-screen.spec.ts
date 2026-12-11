@@ -40,6 +40,9 @@ const BASE_FONT_PX = 18;
 const SCALED = 1.5;
 /** フォーカス枠の太さ（UI設計書§6.4）。 */
 const FOCUS_RING_WIDTH = '2px';
+/** 装飾の記号（疑似要素の `content` の、計算済みの値。代替の文字列は空）。 */
+const ARROW = '"←" / ""';
+const SEPARATOR = '"─" / ""';
 /** 進捗の丸めの試験に使う値。四捨五入と、切り捨て・切り上げを、見分けられる小数。 */
 const PROGRESS_CASES: readonly { progress: number; expected: string }[] = [
   { progress: 0, expected: '0%' },
@@ -63,6 +66,11 @@ async function boxOf(
   const box = await locator.boundingBox();
   if (box === null) throw new Error('要素が、画面に出ていない');
   return box;
+}
+
+/** 疑似要素（`::before`・`::after`）の、計算済みの `content`。装飾の記号は、ここにある（`reader.css`）。 */
+function pseudoContent(locator: Locator, pseudo: '::before' | '::after'): Promise<string> {
+  return locator.evaluate((element, which) => getComputedStyle(element, which).content, pseudo);
 }
 
 /** 本を開き、書名が出るまで待つ（開き終わった目印）。 */
@@ -130,6 +138,9 @@ test.describe('S-02 読書の画面', () => {
 
       await expect(ui.progress, `進捗 ${String(progress)}`).toHaveText(expected);
       await expect(ui.chapter, `進捗 ${String(progress)} の章名`).toHaveText('試験の章');
+      expect(await pseudoContent(ui.chapter, '::after'), `進捗 ${String(progress)} の区切り`).toBe(
+        SEPARATOR,
+      );
     }
 
     await page.evaluate(() => {
@@ -144,6 +155,8 @@ test.describe('S-02 読書の画面', () => {
 
     await expect(ui.chapter, '目次にない節').toHaveText('');
     await expect(ui.progress).toHaveText('50%');
+    // 章名が空のときは、区切りも出さない
+    expect(await pseudoContent(ui.chapter, '::after'), '目次にない節の区切り').not.toContain('─');
   });
 
   test('配置：上部バーが上端、下部の進捗が下端に、画面の幅いっぱいに並び、本文の領域が、その間の残りを占める。エンジンの入れ物は、本文の領域を満たす @AC-07', async ({
@@ -229,6 +242,7 @@ test.describe('S-02 読書の画面', () => {
         ['蔵書へ戻るボタンの縁の色', ui.back, 'border-top-color', toCssRgb(colors.border)],
         ['蔵書へ戻るボタンの大きさ', ui.back, 'font-size', UI_FONT_SIZE],
         ['本文の領域の背景', ui.view, 'background-color', toCssRgb(colors.bg)],
+        ['本文の領域のはみ出し', ui.view, 'overflow', 'hidden'],
         ['下部の進捗の背景', ui.progressBar, 'background-color', toCssRgb(colors.surface)],
         ['下部の進捗の上の境界の色', ui.progressBar, 'border-top-color', toCssRgb(colors.border)],
         ['下部の進捗の上の境界の太さ', ui.progressBar, 'border-top-width', '1px'],
@@ -240,7 +254,62 @@ test.describe('S-02 読書の画面', () => {
       for (const [name, locator, property, value] of styles) {
         await expect(locator, `${theme}：${name}`).toHaveCSS(property, value);
       }
+      // 装飾の記号は、疑似要素。代替の文字列が空（`/ ""`）で、読み上げに入らない
+      expect(await pseudoContent(ui.back, '::before'), `${theme}：戻るボタンの矢印`).toBe(ARROW);
+      expect(await pseudoContent(ui.chapter, '::after'), `${theme}：章名と進捗の区切り`).toBe(
+        SEPARATOR,
+      );
     }
+  });
+
+  test('構造：上部バー・本文の領域・下部の進捗が、ランドマークになり、書名は見出し、戻るボタンの名前は「蔵書」だけ @AC-33', async ({
+    page,
+  }, testInfo) => {
+    const expected = await loadExpectedBook(page, testInfo);
+    await bootReaderApp(page, testInfo, { theme: 'light' });
+    const ui = readerLocators(page);
+    await openAndWait(page, expected.title);
+
+    await expect(ui.root.getByRole('banner')).toHaveAttribute('data-testid', 'reader-top-bar');
+    await expect(ui.root.getByRole('main')).toHaveAttribute('data-testid', 'reader-view');
+    await expect(ui.root.getByRole('contentinfo')).toHaveAttribute(
+      'data-testid',
+      'reader-progress-bar',
+    );
+    await expect(ui.root.getByRole('heading', { level: 1 })).toHaveAttribute(
+      'data-testid',
+      'book-title',
+    );
+    // 矢印（←）は、疑似要素で、代替の文字列が空。ボタンの名前には入らない
+    await expect(ui.root.getByRole('button', { name: '蔵書', exact: true })).toHaveAttribute(
+      'data-testid',
+      'back-to-library',
+    );
+  });
+
+  test('openBook は、呼んだ同じ処理の中で、読書の画面を描き、エンジンの入れ物を本文の領域に置く（描画を待ってから、本を開く） @AC-07', async ({
+    page,
+  }, testInfo) => {
+    const expected = await loadExpectedBook(page, testInfo);
+    await bootReaderApp(page, testInfo, { theme: 'light' });
+
+    // `openBook` が返した直後（まだ何も待っていない）の画面を読む。描画を待たずに `open` へ進む実装は、ここで見つかる。
+    // 待たずに `open` へ進んでも、ふつうは、React が先に描くので、本は開く。順序を、時間の巡り合わせに任せない
+    const right = await page.evaluate(async () => {
+      const opening = window.readerApp.mounted.actions.openBook(window.readerApp.bookId);
+      const view = document.querySelector(
+        '[data-testid="app-under-test"] [data-testid="reader-view"]',
+      );
+      const host = window.readerApp.engine()?.element() ?? null;
+      const state = {
+        screenShown: view !== null,
+        hostInView: host !== null && view?.contains(host),
+      };
+      await opening;
+      return state;
+    });
+    expect(right, 'openBook が返した直後').toStrictEqual({ screenShown: true, hostInView: true });
+    await expect(readerLocators(page).title).toHaveText(expected.title);
   });
 
   test('3つのテーマで、axe のコントラスト違反が0件（画面の部品。本文の iframe は、エンジン契約試験が測る） @AC-33', async ({
@@ -346,7 +415,100 @@ test.describe('S-02 読書の画面', () => {
         toCssRgb(THEME_COLORS[theme].surface),
       );
       await expect(ui.view, theme).toHaveCSS('background-color', toCssRgb(THEME_COLORS[theme].bg));
+      // 本文（別の文書）にも、エンジンを通して、同じテーマの文字色が当たる
+      await expect
+        .poll(() => bodyComputed(page, '#p-1-1', ['color']), {
+          message: `本文の文字色（${theme}）`,
+        })
+        .toStrictEqual({ color: toCssRgb(THEME_COLORS[theme].text) });
     }
+  });
+
+  test('蔵書の画面にいるあいだに設定が変わっても、通知は出ず、次に開く本に、新しい設定が当たる @AC-33', async ({
+    page,
+  }, testInfo) => {
+    const expected = await loadExpectedBook(page, testInfo);
+    await bootReaderApp(page, testInfo, { theme: 'light' });
+    const ui = readerLocators(page);
+    await openAndWait(page, expected.title);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(ui.hello).toBeVisible();
+
+    // エンジンは残っているが、入れ物は、画面から外れている。この間に、設定を変える
+    await page.evaluate((fontScale) => {
+      const settings = window.readerApp.mounted.stores.settings;
+      settings
+        .getState()
+        .setSettings({ ...settings.getState().settings, theme: 'dark', fontScale });
+    }, SCALED);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    // 設定を渡すのは非同期なので、失敗の通知が遅れて届いても見えるように、開き直す前に、窓口の列を空にする
+    await page.evaluate(() => window.readerApp.mounted.readerService.applySettings());
+    expect(
+      await page.evaluate(() => window.readerApp.mounted.stores.ui.getState().notices),
+      '蔵書の画面での設定の変更',
+    ).toStrictEqual([]);
+
+    await openAndWait(page, expected.title);
+    await expect
+      .poll(() => bodyComputed(page, '#p-1-1', ['color', 'font-size']), {
+        message: '開き直した本文',
+      })
+      .toStrictEqual({
+        color: toCssRgb(THEME_COLORS.dark.text),
+        'font-size': `${String(BASE_FONT_PX * SCALED)}px`,
+      });
+  });
+
+  test('テーマが「システム」のとき、本文の文字色も、OS の外観（ダーク・ライト）に追従する @AC-33', async ({
+    page,
+  }, testInfo) => {
+    // 「システム」は、main.tsx のアプリも、同じ OS の外観を読んで、同じ値を `<html data-theme>` に書くので、取り合わない
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const expected = await loadExpectedBook(page, testInfo);
+    await bootReaderApp(page, testInfo, { theme: 'system' });
+    await openAndWait(page, expected.title);
+
+    const appearances: readonly ('dark' | 'light')[] = ['dark', 'light', 'dark'];
+    for (const [index, colorScheme] of appearances.entries()) {
+      if (index > 0) await page.emulateMedia({ colorScheme });
+      const label = `${String(index + 1)}回目（OS が${colorScheme}）`;
+      await expect(page.locator('html'), label).toHaveAttribute('data-theme', colorScheme);
+      await expect
+        .poll(() => bodyComputed(page, '#p-1-1', ['color']), { message: `本文の文字色：${label}` })
+        .toStrictEqual({ color: toCssRgb(THEME_COLORS[colorScheme].text) });
+    }
+  });
+
+  test('設定をエンジンへ渡すのに失敗したら、エンジンの失敗の通知（engine-error）になる @AC-33', async ({
+    page,
+  }, testInfo) => {
+    const expected = await loadExpectedBook(page, testInfo);
+    await bootReaderApp(page, testInfo, { theme: 'light' });
+    await openAndWait(page, expected.title);
+
+    // 実物のアダプタは、設定を渡すときに例外を出さない（読めなかった変数は、通知で知らせる）。失敗の道を通すため、
+    // この1つのエンジンの `applySettings` だけを、失敗する関数に差し替える
+    await page.evaluate(() => {
+      const engine = window.readerApp.engine();
+      if (engine === null) throw new Error('エンジンが、まだ作られていない');
+      engine.applySettings = () => Promise.reject(new Error('設定を渡せない'));
+      const settings = window.readerApp.mounted.stores.settings;
+      settings.getState().setSettings({ ...settings.getState().settings, theme: 'dark' });
+    });
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() =>
+            window.readerApp.mounted.stores.ui
+              .getState()
+              .notices.map((notice) => ({ id: notice.id, code: notice.code })),
+          ),
+        { message: '失敗の通知' },
+      )
+      .toStrictEqual([{ id: 'engine-error', code: 'ENGINE' }]);
   });
 
   test('開いている本で、設定の文字の大きさを変えると、本文の計算済みの font-size が変わる（設定の反映のつなぎ。保存と再起動後の照合は M3-14） @AC-20', async ({
