@@ -6,8 +6,11 @@ import type { Settings } from '../../shared/types/settings.ts';
 import { toRenderSettings } from '../application/render-settings.ts';
 import type { Ports } from '../application/ports/ports.ts';
 import type { RenderSettings } from '../application/ports/reader-engine.ts';
+import { createLibraryService } from '../application/services/library-service.ts';
+import type { LibraryService } from '../application/services/library-service.ts';
 import { createReaderService } from '../application/services/reader-service.ts';
 import type { ReaderService } from '../application/services/reader-service.ts';
+import { createLibrarySink } from '../state/library-sink.ts';
 import { createReaderSink } from '../state/reader-sink.ts';
 import { createStores } from '../state/stores.ts';
 import type { Stores } from '../state/stores.ts';
@@ -25,6 +28,9 @@ import type { SystemAppearance } from './theme.ts';
 // - 蔵書の画面（S-01）・データ管理（S-03）の仮の表示を、作り込むこと。M3-03・M3-16 が置き換える。
 //   既存の試験・E2E が目印にしている `hello` の見出しを、仮の表示として残す。
 // - 通知帯（`notice`）を、この画面に出すこと（M3-15）。失敗の通知は、`uiStore` に入るが、描画はまだない。
+// - 起動時の蔵書の読み込みが終わるのを待ってから、描くこと。待つあいだ、画面が空になる。読み込み中の表示は、蔵書の画面
+//   （M3-03c）が、ストアの `status` を見て出す。失敗して、読み込みの結果が例外で終わることはない（`Result` で返る）ので、
+//   呼び出しは、待たずに任せる。
 
 /** 起動時に渡すもの。 */
 export interface AppDeps {
@@ -41,6 +47,7 @@ export interface AppDeps {
 export interface MountedApp {
   stores: Stores;
   readerService: ReaderService;
+  libraryService: LibraryService;
   actions: ReaderActions;
 }
 
@@ -78,8 +85,14 @@ export function mountApp(container: HTMLElement, deps: AppDeps): MountedApp {
     },
   });
   const actions = createReaderActions({ stores, readerService, sink, flush: flushSync });
+  const libraryService = createLibraryService({
+    storage: deps.ports.storage,
+    sink: createLibrarySink(stores),
+  });
+  // 起動時に、蔵書を1回読み込む。結果は、ストアに入る（描画は、ストアの `status` に従う）
+  void libraryService.load();
   createRoot(container).render(
     <App stores={stores} readerService={readerService} actions={actions} />,
   );
-  return { stores, readerService, actions };
+  return { stores, readerService, libraryService, actions };
 }

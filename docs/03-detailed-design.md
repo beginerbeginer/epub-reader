@@ -2209,6 +2209,47 @@ interface ExportService {
 }
 ```
 
+**LibraryService の作り（M3-03b。場所：`src/renderer/application/services/library-service.ts`）**：いまは `load` だけ。`import`（M3-04a）・`delete`（M3-05）は、使うタスクで足す。
+
+```ts
+/** LibraryService が、蔵書の画面の状態を書き込む先。`state/library-sink.ts` の `createLibrarySink` が、libraryStore につなぐ */
+interface LibrarySink {
+  loading(): void;                                                   // 読み込みを始めた
+  loaded(books: Book[], progress: ReadonlyMap<BookId, number>): void; // 読み込めた。progress は、読書位置のある本だけ（0〜1）
+  loadFailed(error: AppError): void;                                  // 蔵書を読み込めなかった
+}
+
+declare function createLibraryService(deps: {
+  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData'>;
+  sink: LibrarySink;
+}): LibraryService;
+
+interface LibraryService {
+  /** 蔵書と、各本の進捗を読み込んで、`sink` に渡す。成功は、本（`loadLibrary` が返した順）を返す。 */
+  load(): Promise<Result<Book[], AppError>>;
+}
+```
+
+**`load()` の規則：**
+
+1. 呼ばれたら、`sink.loading()`。
+2. `storage.loadLibrary()` が失敗なら、`sink.loadFailed(error)` を呼び、同じ失敗を返す（読書データは読まない）。保存形式の版が新しい（`SCHEMA_UNKNOWN`）ときも、同じ。専用の案内を出すのは、画面（UI設計書§8）。
+3. 成功なら、本ごとに `storage.loadUserData(book.id)` を、並行して呼ぶ。**カードの進捗（UI設計書§3.1 の「35%」）の出どころは、読書データの `position.progress`**（0〜1。§4.3）。`position` のある本だけ、進捗にする（`0` も進捗。まだ動かしていない位置）。`position` が `null` の本と、読書データを読めなかった本は、進捗なし（カードは「未読」）。1 冊の読書データの失敗で、蔵書の読み込みは、失敗にしない（その本の失敗は、開くときに、`ReaderService.open` の失敗として分かる）。
+4. `sink.loaded(books, progress)` を呼び、`ok(books)` を返す。`books` は、`loadLibrary` が返した順のまま（並べるのは画面。§11.7）。
+5. **最後に始めた `load()` だけが、`sink` を呼ぶ。** 先に始めた `load()` が、あとから終わっても、`sink` は呼ばない（新しい読み込みの結果を、古い結果で上書きしない）。その `load()` は、自分の結果を、そのまま返す。
+
+**libraryStore の状態（M3-03b。§11.3）：** `status`（`'idle'`〔まだ読み込んでいない〕→ `'loading'` → `'ready'` か `'failed'`）、`error`（`'failed'` のときの失敗。ほかは `null`）、`progress`（`ReadonlyMap<BookId, number>`）。`startLoading()`・`finishLoading(books, progress)`・`failLoading(error)`。`createLibrarySink(stores)` が、`loading`・`loaded`・`loadFailed` を、この 3 つの操作につなぐ。`'failed'` のときも、前に読み込んだ `books`・`progress` は、消さない（表示するかどうかは、画面が `status` で決める）。
+
+**あえてやらなかったこと：**
+
+- 進捗を、蔵書を表示したあとで読むこと。表示が 2 回になり、進捗の欄が、一瞬、すべて「未読」に見える。蔵書は、個人用で、数百冊までを見込む（1 冊の読書データの読み込みは、軽い）。遅いと分かってから、足す。
+- 進捗を、蔵書の索引（`library.json`）に持たせること。位置を保存するたびに、索引も書くことになり、2 つのファイルの書き込みが、そろわなくなる（NFR-09）。
+- 同時に呼ばれた `load()` を、1 つにまとめること。取り込みのあとの読み込み（M3-04）が、始まったばかりの読み込みの結果（取り込む前の蔵書）を、受け取ってしまう。
+- 失敗の自動の再試行。［再試行］は、利用者が押す（UI設計書§3.1）。
+- 読み込みの失敗を、通知帯（`uiStore.notices`）に出すこと。失敗は、蔵書の画面の中の表示と［再試行］（UI設計書§3.1）で伝える。通知帯にも出すと、同じ失敗が 2 か所に出る。`createLibrarySink` は、`libraryStore` だけに書く。
+- 保存先（`StoragePort`）が投げる例外を、`load()` の中で捕まえること。ポートは、失敗を例外でなく `Result` で返す約束（§5）で、例外は、アダプタの不具合。捕まえると、本物の不具合が「読み込み失敗」の表示に隠れる。起動時の呼び出しは、待たずに、例外をそのまま外へ出す。
+- 1 冊の読書データの失敗を、画面に出すこと。蔵書の一覧を読めたことが先で、その本の失敗は、開いたときに分かる。
+
 **ReaderService の作り（M3-07a。場所：`src/renderer/application/services/reader-service.ts`）**：
 
 ```ts
@@ -2304,7 +2345,7 @@ declare function startSettingsEffects(deps: {
 
 | ストア | 持つもの | 更新する者 |
 |---|---|---|
-| `libraryStore` | 書籍の配列、絞り込み文字列、取り込み中の状態、取り込み結果 | LibraryService |
+| `libraryStore` | 書籍の配列、各本の進捗、読み込みの状態と失敗、絞り込み文字列、取り込み中の状態、取り込み結果 | LibraryService（書き込み先 `LibrarySink` を通して） |
 | `readerStore` | 開いている本、目次、現在位置、表示中の文書の組み方向、選択、開いているパネル、位置不明の注釈ID | ReaderService、エンジンのイベント |
 | `annotationStore` | しおり、ハイライト、保存待ち・未保存の項目 | AnnotationService |
 | `searchStore` | 検索語、世代番号、結果、進捗、選択中の結果 | SearchService |
@@ -2328,7 +2369,7 @@ declare function startSettingsEffects(deps: {
 | `readerStore` | `book: Book \| null`（`null`）、`toc: TocItem[]`（`[]`）、`position: Relocation \| null`（`null`。最後に届いた位置の通知。保存の対象かどうかは `cause`。§5.4）、`section: SectionInfo \| null`（`null`。表示中の文書の組み方向とページ進行方向）、`selection: EngineSelection \| null`（`null`）、`panel: ReaderPanel \| null`（`null`）、`unresolvedHighlightIds: AnnotationId[]`（`[]`） | `open(book, toc)`：本と目次を入れ、ほかを初期値に戻す。`close()`：すべて初期値に戻す。`setPosition`・`setSection`・`setSelection`・`setUnresolvedHighlightIds`：値を置き換える。`openPanel(panel)`：別のパネルが開いていれば、置き換える（同時に開くのは1つ。UI設計書§3.2）。`closePanel()`。`togglePanel(panel)`：開いているパネルと同じなら閉じ、違えば開く |
 | `settingsStore` | `settings: Settings`（`DEFAULT_SETTINGS` の複製）、`appearance: 'light' \| 'dark'`（`'light'`。OS の外観） | `setSettings(settings)`・`setAppearance(appearance)`：置き換える |
 | `uiStore` | `screen: 'library' \| 'reader' \| 'data'`（`'library'`）、`notices: Notice[]`（`[]`） | `showScreen(screen)`。`pushNotice(notice)`：同じ `id` があれば、同じ位置で置き換える。なければ、末尾に足す。`dismissNotice(id)`：消す。`id` がなければ、何もしない |
-| `libraryStore`（形だけ） | `books: Book[]`（`[]`）、`filter: string`（`''`）、`importing: boolean`（`false`）、`lastImport: ImportOutcome[] \| null`（`null`） | なし（M3-03・M3-04 で足す） |
+| `libraryStore` | `books: Book[]`（`[]`。読み込んだ順）、`progress: ReadonlyMap<BookId, number>`（空。読書位置のある本の進捗。M3-03b）、`status: 'idle' \| 'loading' \| 'ready' \| 'failed'`（`'idle'`。M3-03b）、`error: AppError \| null`（`null`。`'failed'` のときの失敗。M3-03b）、`filter: string`（`''`）、`importing: boolean`（`false`）、`lastImport: ImportOutcome[] \| null`（`null`） | `startLoading()`：`status` を `'loading'`、`error` を `null` にする。`finishLoading(books, progress)`：`books`・`progress` を置き換え、`status` を `'ready'`、`error` を `null` にする。`failLoading(error)`：`status` を `'failed'`、`error` を渡された失敗にする（`books`・`progress` は、そのまま）。ほかは、M3-04 で足す |
 | `annotationStore`（形だけ） | `bookmarks: Bookmark[]`（`[]`）、`highlights: Highlight[]`（`[]`） | なし（M4 で足す。保存待ち・未保存の項目も、そのときに足す） |
 | `searchStore`（形だけ） | `query: string`（`''`）、`generation: number`（`0`）、`progress: { done: number; total: number } \| null`（`null`） | なし（M5 で足す。結果と選択中の結果は、`SearchHit`（§10.1）を作るときに足す） |
 
@@ -2393,6 +2434,7 @@ interface AppDeps {
 interface MountedApp {
   stores: Stores;
   readerService: ReaderService;
+  libraryService: LibraryService;          // M3-03b
   actions: ReaderActions;
 }
 
@@ -2414,7 +2456,7 @@ interface ReaderActions {
 declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
 ```
 
-- **`mountApp` の組み立て：** ① `createStores({ settings })`。② `sink = createReaderSink(stores)`（§11.2）。③ `readerService = createReaderService({ ports, sink, renderSettings })`。`renderSettings` は、`settingsStore` の、いまの設定と外観から、`toRenderSettings`（§11.2）で作る。④ `startSettingsEffects({ stores, readerService, root, appearance, onFailure: sink.failed })`。⑤ `createReaderActions({ stores, readerService, sink, flush: flushSync })`。⑥ `createRoot(container).render(<App … />)`。`App` に、`stores`・`readerService`・`actions` を渡す。
+- **`mountApp` の組み立て：** ① `createStores({ settings })`。② `sink = createReaderSink(stores)`（§11.2）。③ `readerService = createReaderService({ ports, sink, renderSettings })`。`renderSettings` は、`settingsStore` の、いまの設定と外観から、`toRenderSettings`（§11.2）で作る。④ `startSettingsEffects({ stores, readerService, root, appearance, onFailure: sink.failed })`。⑤ `createReaderActions({ stores, readerService, sink, flush: flushSync })`。⑥ `libraryService = createLibraryService({ storage: ports.storage, sink: createLibrarySink(stores) })` を作り、`libraryService.load()` を 1 回呼ぶ（待たない。結果は、ストアに入る。M3-03b）。⑦ `createRoot(container).render(<App … />)`。`App` に、`stores`・`readerService`・`actions` を渡す。`MountedApp` は、`libraryService` も返す。
 - **`openBook(bookId)`（画面をまたぐ操作。蔵書の画面から呼ぶ）：** ① 画面を `reader` に切り替え、描画が終わるのを待つ（`flush` の中で `showScreen('reader')`。`ReaderScreen` が、`readerService.element()` を `reader-view` に置く）。② `readerService.open(bookId)`。エンジンは、置かれた場所から色の変数を読むので、置いたあとに開く（§11.2「UI が守る順序」）。③ 失敗したら、画面を `library` に戻し、失敗を `sink.failed` で通知にして、`Result` も返す（読書の画面を、空のまま残さない）。
 - **`backToLibrary()`：** ① `readerService.close()`。② 失敗したら、`sink.failed` で通知にする（片付けは済んでいるので、戻る）。③ 画面を `library` に切り替える。閉じ終わってから切り替えるのは、`reader-view` が先に取り除かれると、エンジンの入れ物が、開いたまま外れるため。
 
@@ -2767,6 +2809,7 @@ declare function altCoverText(title: string): string;
 | ダイアログ | 実Electronの試験では、main の `dialog.showOpenDialog`・`showSaveDialog` を Playwright の `electronApp.evaluate` で置き換え、選択・取消の結果だけを返す。起動の補助が、起動の直後に置き換える（置き換え忘れて、本物のダイアログが開き、試験が止まるのを防ぐ）。結果を積まずに呼ばれたら、本物を開かず、例外にする。呼ばれたときの引数も記録する |
 | 外部ブラウザ | 実Electronの試験では `shell.openExternal` を、起動の補助が置き換え、呼ばれたURLと回数を記録する。本物のブラウザは開かない |
 | 置き換えが届く書き方 | main のコードは、`dialog.showOpenDialog(…)`・`shell.openExternal(…)` のように、呼ぶ時点で `dialog`・`shell` の持ち物を引く。`const { showOpenDialog } = dialog` のように、取り出して持つと、置き換えが届かない |
+| 起動のときの呼び出し | 実Electronの画面は、起動のとき、自分で `library:load` を 1 回呼ぶ（`mountApp` が、蔵書を読み込む。§11.5）。この呼び出しは、IPC の処理の記録（`reader.ipc.calls()`。§7.1）にも入るので、起動の補助が、起動の直後に、その呼び出しが記録に入るのを待ち（記録の中身を見て待つ。固定の時間は待たない）、記録の呼び出しを空にしてから、試験に渡す。試験が見る呼び出しの記録は、試験が起こした呼び出しだけになる（`errors` は空にしない。起動のときの例外は、隠さない）。起動のときに呼ぶ経路が増えたら、補助の `STARTUP_IPC_CHANNELS` に足す（足し忘れると、起動の補助が、記録の食い違いを示して落ちる）。起動のときの呼び出しが「1 回だけ」であることは、UI 試験（テスト計画書§5.33）が確かめる |
 
 ## 16. 未確定事項
 
