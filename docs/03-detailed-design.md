@@ -1054,7 +1054,7 @@ declare function createElectronPorts(api: ReaderApi): Ports;
 declare function createMemoryPorts(seed?: MemorySeed): Ports;   // UI試験用
 ```
 
-`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。
+`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。Electron 用（`createElectronPorts`）は M2 で作る。それまでは、`window.readerApi` の有無に関わらず、メモリ用を使う（M3-07b-2。本を取り込む画面〔M3-03〕がないので、蔵書は空のまま）。
 
 ```ts
 interface MemorySeedBook {
@@ -1262,7 +1262,7 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 | `renderer/styles/index.css` | 上の2つを、この順に読み込む。`main.tsx` が読み込む |
 | `renderer/domain/theme.ts` | `resolveTheme(preference: ThemePreference, systemIsDark: boolean): Theme`。`system` のときは、`systemIsDark` が真なら `dark`、偽なら `light`。ほかは、渡された値を返す |
 | `renderer/ui/theme.ts` | `applyThemePreference(root: Pick<HTMLElement, 'dataset'>, preference: ThemePreference, appearance: SystemAppearance): () => void`。`root.dataset.theme` に、決めたテーマを入れる。設定が `system` のときだけ、`appearance` の `change` のたびに、決め直す（`light`・`dark`・`sepia` のときは、聞かない）。返す関数で、聞くのをやめる。`SystemAppearance` は、`MediaQueryList` のうち、`matches` と、`change` の `addEventListener`・`removeEventListener` だけの型。実物の `MediaQueryList` を、そのまま渡せる。`DARK_APPEARANCE_QUERY`（`'(prefers-color-scheme: dark)'`）も、ここから出す |
-| `renderer/main.tsx` | 起動時に、`index.css` を読み込み、`DEFAULT_SETTINGS.theme` と `matchMedia(DARK_APPEARANCE_QUERY)` で `applyThemePreference` を呼ぶ。設定のストアにつなぐのは M3-07 |
+| `renderer/main.tsx` | 起動時に、`index.css` を読み込み、ポートと、設定と、DOM の部品を渡して `mountApp` を呼ぶ（§11.5）。テーマの適用と、設定の反映は、`startSettingsEffects`（§11.2）が受け持つ |
 
 あえてやらなかったこと：
 
@@ -1272,6 +1272,78 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 - `applyThemePreference` の引数を、`HTMLElement`・`MediaQueryList` そのままの型にすること。単体試験は Node 環境で動き（DOM を置かない。`vitest.config.ts`）、作り物を渡すのに、型の読み替え（`as`）が要る。使う部分だけの型にすれば、実物は、そのまま渡せ、作り物も、読み替えなしで渡せる。
 - テーマの規則の選択子を、`:root[data-theme='dark']` のまま、エンジンが、`<html>` の属性を読むこと。エンジンへ渡すテーマ（`RenderSettings.theme`）と、`<html>` の属性が、別々に決まるので、渡す順序で、色が食い違う。選択子を `[data-theme]` にすれば、エンジンは、渡されたテーマだけで色を決められる。
 - 描画の前に、`index.html` のインラインのスクリプトで、テーマを決めること。CSP の `script-src 'self'` を緩める必要がある（CLAUDE.md の必ず守ること6）。起動の一瞬の色は、ここでは扱わない（ウィンドウを作る側〔main〕の課題）。
+
+### 11.5 アプリの殻と S-02 の骨組み（M3-07b-2）
+
+| 場所 | 中身 |
+|---|---|
+| `renderer/ui/app.tsx` | `mountApp(container, deps)`：ストア・窓口・設定の反映を組み立て、React の根を作って、`App` を描く。`App`：`uiStore.screen` が `reader` なら `ReaderScreen`。`library`・`data` は、作るタスク（M3-03・M3-16）まで、仮の表示（`data-testid="hello"` の見出し。既存の UI 試験・E2E が、これを目印にしている。M3-03 が、S-01 に置き換えて、試験を直す） |
+| `renderer/ui/reader-actions.ts` | `createReaderActions({ stores, readerService, sink })`：画面をまたぐ操作。`openBook`・`backToLibrary` |
+| `renderer/ui/reader-screen.tsx` | `ReaderScreen`：S-02 の骨組み（上部バー、本文の領域、下部の進捗） |
+| `renderer/styles/reader.css` | S-02 の配置と色。色は `var(--color-*)` だけ。`index.css` が読み込む |
+| `renderer/main.tsx` | 組み立ての根。ポート（メモリ用に、`createEngine: () => new FoliateEngine()` を渡す）・設定（`DEFAULT_SETTINGS`。保存した設定を読むのは M3-14）・`document.documentElement`・`matchMedia(DARK_APPEARANCE_QUERY)` を渡して、`mountApp` を呼ぶ |
+
+```ts
+interface AppDeps {
+  ports: Ports;
+  settings: Settings;                      // 起動時の設定
+  root: Pick<HTMLElement, 'dataset'>;      // `<html>`。`data-theme` を入れる先
+  appearance: SystemAppearance;            // `matchMedia(DARK_APPEARANCE_QUERY)`
+}
+
+interface MountedApp {
+  stores: Stores;
+  readerService: ReaderService;
+  actions: ReaderActions;
+}
+
+declare function mountApp(container: HTMLElement, deps: AppDeps): MountedApp;
+
+interface ReaderActionsDeps {
+  stores: Pick<Stores, 'ui'>;
+  readerService: Pick<ReaderService, 'open' | 'close'>;
+  sink: Pick<ReaderSink, 'failed'>;
+  /** 渡した更新を、描画が終わるまで終えてから戻る。実物は React の `flushSync`。 */
+  flush: (update: () => void) => void;
+}
+
+interface ReaderActions {
+  openBook: (bookId: BookId) => Promise<Result<OpenedBook, AppError>>;
+  backToLibrary: () => Promise<void>;
+}
+
+declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
+```
+
+- **`mountApp` の組み立て：** ① `createStores({ settings })`。② `sink = createReaderSink(stores)`（§11.2）。③ `readerService = createReaderService({ ports, sink, renderSettings })`。`renderSettings` は、`settingsStore` の、いまの設定と外観から、`toRenderSettings`（§11.2）で作る。④ `startSettingsEffects({ stores, readerService, root, appearance, onFailure: sink.failed })`。⑤ `createReaderActions({ stores, readerService, sink, flush: flushSync })`。⑥ `createRoot(container).render(<App … />)`。`App` に、`stores`・`readerService`・`actions` を渡す。
+- **`openBook(bookId)`（画面をまたぐ操作。蔵書の画面から呼ぶ）：** ① 画面を `reader` に切り替え、描画が終わるのを待つ（`flush` の中で `showScreen('reader')`。`ReaderScreen` が、`readerService.element()` を `reader-view` に置く）。② `readerService.open(bookId)`。エンジンは、置かれた場所から色の変数を読むので、置いたあとに開く（§11.2「UI が守る順序」）。③ 失敗したら、画面を `library` に戻し、失敗を `sink.failed` で通知にして、`Result` も返す（読書の画面を、空のまま残さない）。
+- **`backToLibrary()`：** ① `readerService.close()`。② 失敗したら、`sink.failed` で通知にする（片付けは済んでいるので、戻る）。③ 画面を `library` に切り替える。閉じ終わってから切り替えるのは、`reader-view` が先に取り除かれると、エンジンの入れ物が、開いたまま外れるため。
+
+**`ReaderScreen`（S-02。UI設計書§3.2）：**
+
+| 部品 | 要素と `data-testid` | 中身 |
+|---|---|---|
+| 全体 | `reader-screen` | 縦に3つ並べる（上部バー・本文の領域・下部の進捗）。画面いっぱいの高さ |
+| 上部バー | `header`、`reader-top-bar` | `back-to-library`（［← 蔵書］。ボタン）と、`book-title`（書名。`h1`）。パネルを開くボタン（`open-toc` など）は、各パネルを作るタスクが、パネルと一緒に足す |
+| 本文の領域 | `main`、`reader-view` | `readerService.element()` を、1回だけ置く（残りの高さを使う）。置いたまま、画面を離れるまで動かさない（動かすと、本文の iframe が作り直される） |
+| 下部の進捗 | `footer`、`reader-progress-bar` | `chapter-title`（章名）と、`progress`（進捗）。「章名 ─ 42%」の形 |
+
+- **進捗：** `readerStore.position` の `progress`（0〜1）を、百分率に丸めた整数に、`%` を付ける。位置の通知がまだないときは `0%`。
+- **章名：** `readerStore.position` の `chapterTitle`。`null`（目次にない節）や、位置の通知がまだないときは、空。
+- **書名：** `readerStore.book` の `title`。本がまだないときは、空。
+- **色・文字：** 色は `var(--color-*)` だけ（上部バーと下部の進捗は `--color-surface`、本文の領域は `--color-bg`、文字は `--color-text`〔進捗は `--color-text-sub`〕、境界は `--color-border`）。UI の文字は `--font-size-ui`（13px）、進捗は `--font-size-sub`（12px）。フォーカス枠は、`--color-accent` の2pxの線（UI設計書§6.4。マウス操作のときも消さない）。
+- **寸法：** 画面の幅いっぱい。上部バーと下部の進捗は、内容の高さ（上部バー 40px、下部の進捗 28px）で、本文の領域が、残りを使う。
+- **装飾の記号：** 蔵書へ戻るボタンの「←」と、章名と進捗のあいだの「─」は、`reader.css` の疑似要素（`::before`・`::after`）で足す。`content` の代替テキストは空（`'←' / ''`）にして、読み上げに出さない。要素にしない理由は、axe（`color-contrast`）が、記号だけを中身に持つ要素を「確かめられなかった」（`incomplete`）に数えるため。`aria-hidden` を付けても同じだった。
+
+あえてやらなかったこと：
+- ストアやサービスを、React の Context で渡すこと。画面が1つで、props で足りる。画面が増え、受け渡しが深くなったら足す。
+- `ReaderScreen` が、自分で `open` を呼ぶこと。開く順序（置いてから開く）を、画面をまたぐ操作（`openBook`）に集める。画面ごとに順序を守る仕組みを持つと、守り忘れる。
+- 上部バーに章名も出すこと。章名が2か所に出ると、識別子（`chapter-title`）が重なり、試験が決まらない。章名は、下部の進捗に出す（UI設計書§3.2 の略図から、変えた点）。
+- `mountApp` が `unmount` を返すこと。使う試験も、使う場面もない。
+- `openBook` が、`flushSync` を直接呼ぶこと。単体試験は Node 環境（DOM なし）で動くので、「描画が終わってから開く」順序を、確かめられなくなる。`flush` を、引数で受け取り、試験が、作り物を渡す。
+- 通知帯（`notice`）を、この画面に出すこと（M3-15）。失敗の通知は、`uiStore` に入るが、描画はまだない。
+- パネルを開くボタンを、押しても何も起きないまま、先に置くこと。
+- `main.tsx` が、`window.readerApi` の有無で、ポートを選ぶこと。Electron 用のポートがまだない。ないものを選ぶ分岐を、先に書かない（M2 で足す）。
 
 ## 12. Markdown書き出し
 

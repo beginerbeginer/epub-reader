@@ -1,0 +1,95 @@
+/*
+ * S-02 リーダーの骨組みの配置と色（UI設計書§3.2・§4・§5、詳細設計書§11.5）。色は、`tokens.css` の変数
+ * （`var(--color-*)`）だけを使い、色の値を直接書かない（CLAUDE.md の必ず守ること10）。
+ *
+ * 上部バー（40px）・本文の領域（残り）・下部の進捗（28px）を、縦に並べる。本文の領域は、エンジンの入れ物
+ * （`readerService.element()`）を置く場所で、入れ物は、領域いっぱいに広がる（アダプタが、幅・高さを 100% にする）。
+ *
+ * あえてやらなかったこと：
+ * - フォーカス枠に `:focus-visible` だけを使うこと。マウスで操作したあとも、枠を消さない（UI設計書§6.4）。
+ * - 本文の領域に、余白（padding）を足すこと。本文の左右・上下の余白は、設定（`margin`）で、エンジンが本文の中に作る。
+ *   外側にも足すと、設定の値が、画面で、二重になる。
+ * - 上部バーの高さを、内容に任せること。ボタンや書名が変わっても、本文の領域の大きさが動かないよう、固定する。
+ * - 矢印（←）や区切り（─）を、文字（要素）として HTML に置くこと。axe が、文字でない記号のコントラストを判定できず
+ *   （incomplete）、「判定不能も0件」の約束（UI設計書§9.3）を守れない。疑似要素に置き、代替の文字列を空にして
+ *   （`/ ''`）、読み上げの対象にもしない（ボタンの名前は「蔵書」だけ）。
+ */
+
+.reader-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}
+
+.reader-top-bar,
+.reader-progress-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background-color: var(--color-surface);
+}
+
+.reader-top-bar {
+  gap: 12px;
+  height: 40px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+
+.reader-progress-bar {
+  gap: 8px;
+  height: 28px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-sub);
+  font-size: var(--font-size-sub);
+}
+
+.reader-back {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reader-back::before {
+  margin-right: 4px;
+  content: '←' / '';
+}
+
+.reader-back:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.reader-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--font-size-ui);
+  font-weight: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-view {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--color-bg);
+}
+
+/* 章名と進捗の区切り。章名が空（位置の通知がまだない、目次にない節）のときは、区切りも出さない */
+.reader-chapter:not(:empty)::after {
+  margin-left: 8px;
+  content: '─' / '';
+}

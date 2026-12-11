@@ -1,19 +1,25 @@
-import { createRoot } from 'react-dom/client';
 import { DEFAULT_SETTINGS } from '../shared/constants.ts';
+import { FoliateEngine } from './adapters/foliate/foliate-engine.ts';
+import { createMemoryPorts } from './adapters/memory/memory-ports.ts';
 import './styles/index.css';
-import { applyThemePreference, DARK_APPEARANCE_QUERY } from './ui/theme.ts';
+import { mountApp } from './ui/app.tsx';
+import { DARK_APPEARANCE_QUERY } from './ui/theme.ts';
+
+// 組み立ての根（詳細設計§11.4・§11.5）。ここだけが、アダプタを import してよい（D-03。`ui/` からは import できない）。
+//
+// あえてやらなかったこと：
+// - `window.readerApi` の有無で、ポートを選ぶこと。Electron 用のポート（`createElectronPorts`）が、まだない（M2）。
+//   ないものを選ぶ分岐を、先に書かない。それまでは、メモリ用（蔵書は空）で動く。
+// - 保存した設定を読むこと。設定の画面と一緒に、M3-14 で作る。いまは既定の設定（テーマはシステム）。
 
 const container = document.getElementById('root');
 if (container === null) {
   throw new Error('#root が見つからない');
 }
 
-// テーマを、描画の前に決める。設定のストアにつなぐのは M3-07（そのとき、設定の変更のたびに、前の返り値を呼んでから、
-// つけ直す）。いまは、既定の設定（システム）で、アプリが生きている間、OS の外観を聞き続けるので、返り値は持たない。
-applyThemePreference(
-  document.documentElement,
-  DEFAULT_SETTINGS.theme,
-  window.matchMedia(DARK_APPEARANCE_QUERY),
-);
-
-createRoot(container).render(<h1 data-testid="hello">Hello</h1>);
+mountApp(container, {
+  ports: createMemoryPorts({ createEngine: () => new FoliateEngine() }),
+  settings: { ...DEFAULT_SETTINGS },
+  root: document.documentElement,
+  appearance: window.matchMedia(DARK_APPEARANCE_QUERY),
+});
