@@ -85,6 +85,7 @@ SP-01〜05のいずれかで必須条件を満たさなければ権限を緩め�
 | E2E・画像比較 | Playwright（Chromium、Electron） | Electron制御は実験的 [R23]。§3.5の分担で使う |
 | アクセシビリティ検査 | axe-core、@axe-core/playwright | AC-33のコントラスト検査。ホストの画面（UI試験の普通の Chromium）は `@axe-core/playwright` で検査する。本文（iframe の中）は、ホストの世界で axe-core を動かし、`window` だけを本文のものにして検査する（SP-05 ⑩。§8.1）。本文の中へ入れて動かす方法は、`allow-scripts` を外すと終わらなくなるので採らない。開発用の依存で、アプリには入らない |
 | EPUB検証 | EPUBCheck | 合成した試験用EPUBが意図どおりか（正常本はエラー0件）をCIで検査する |
+| XMLの読み取り | saxes | 取り込みの判定で、container.xml・OPF・encryption.xml を読む。名前空間を解決し、整形式でない XML を断り、DTD の実体を展開しない。DOM は使わない。使い方は詳細設計§9.6 |
 | パッケージ管理 | pnpm | |
 
 ### 3.3.1 版の固定方針
@@ -106,6 +107,7 @@ SP-01〜05のいずれかで必須条件を満たさなければ権限を緩め�
 | electron-builder | 26系 | 完全固定 |
 | Playwright | 1.65系（M0-02で固定：1.65.2） | 完全固定。上げるときは、Electron起動の試験と画像比較の全件が通ることを条件にする |
 | Vitest / fast-check | 5.1系 / 4.11系（M0-04aで固定：vitest 5.1.2、fast-check 4.11.0） | 完全固定。Node環境で動かし、jsdom・happy-dom は入れない（domain は DOM を使えないため。詳細設計§3.1 D-01）。Vite 8系・Node.js 26系・@types/node 24系との組み合わせで動くことを確認済み |
+| saxes | 6.0系（M2-07c1で固定：saxes 6.0.0、xmlchars 2.2.0。どちらも、2026-12-12時点の最新の安定版。saxes 6.0.0 の公開は 2021-11-07で、更新は止まっている） | 完全固定。取り込みの判定で、XMLを読む（詳細設計§9.6）。`xml.ts` の中だけで使い、取り替えられるようにする。インストール時のスクリプトを持たない（`allowBuilds` は空のまま） |
 | yaml | 2.9系（M0-05aで固定：2.9.1） | 完全固定。ワークフローの約束（環境構築・ビルド手順書§5.1）の検査にだけ使う開発用の依存で、アプリには入らない |
 | axe-core / @axe-core/playwright | 4.14系（M1-05eで固定：axe-core 4.14.1、@axe-core/playwright 4.14.1。どちらも、2026-12-10時点の最新の安定版。公開は、2026-11-16 と 2026-11-24） | 完全固定。アクセシビリティ検査（AC-33）にだけ使う開発用の依存で、アプリには入らない。どちらもインストール時のスクリプトを持たず（`allowBuilds` は空のまま）、ライセンスは MPL-2.0。`@axe-core/playwright` の既定の動かし方は、Electron では動かず、本文の中も見えない（SP-05 ⑩）。そのため、本文は axe-core を直接使う |
 | foliate-js | `78914aef4466eb960965702401634c2cb348e9b1`（M0-06aで固定：上流 `johnfactotum/foliate-js` の main の先頭、2026-12-09） | サブモジュールで固定。更新はCFIの往復、検索、画像比較の全件が通ることを条件にする。SHA は `docs/spikes/SP-00.md` とも一致させる（試験が見張る） |
