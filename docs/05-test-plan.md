@@ -952,7 +952,7 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
 - **`tests/main/ipc-report.test.ts`（新規、MT）：** 処理の例外のログ用の 1 行（`src/main/ipc/report.ts`）。`errorMessage`：`Error`（`TypeError` など、継承したものも）はメッセージだけ。それ以外（文字列・数・`null`・`undefined`）は、文字列にする。`createErrorReporter(write)`：経路の名前とメッセージを、改行で終わる 1 行にして、`write` に 1 回だけ渡す。スタックは書かない。呼ばれるたびに、1 行ずつ書く。
 - **`scripts/build-modes.test.ts`（足す、コンポーネントテスト）：** 本番のバンドルに `__readerIpcTest`・`installIpcTest` が 1 つもなく、試験用の `main/index.js` にだけあること。
 - **`tests/e2e/ipc-wiring.spec.ts`（新規、E2E。`@env`）：** 試験用ビルドの本物の窓で、`window.readerApi` の関数を呼ぶ。main の側は、補助 `reader.ipc`（`setBehavior`・`calls`・`errors`。`tests/e2e/support/reader-app.ts`）が、`app.evaluate` で `__readerIpcTest` を読み書きする。
-  - 24 の経路すべてが、処理に届く：窓口の 22 の関数（引数だけで呼べるもの）の呼び出しが、それぞれの経路の処理に、窓口が送った入力のまま、順に届く（差し込みがないので、戻り値は「処理がない」失敗。検証が断ったのではないことの確認）。残る 2 つの経路は、ドロップされたファイル（`import:fromPaths`。本物の `File` から、本物のパスが、検証を通る）と、保存依頼への応答（`lifecycle:flushDone`）の試験で届く。
+  - 24 の経路すべてが、処理に届く：窓口の 22 の関数（引数だけで呼べるもの）の呼び出しが、それぞれの経路の処理に、窓口が送った入力のまま、順に届く（全経路に、失敗を返す動きを差し込んでおく。戻り値は、差し込んだ失敗〔`IO`〕のまま。検証が断った〔`VALIDATION`〕のではなく、処理に届いたことの確認。本番の処理が足された経路〔`library:load`・`import:*`。M2-08e1〕でも、結果は変わらない）。残る 2 つの経路は、ドロップされたファイル（`import:fromPaths`。本物の `File` から、本物のパスが、検証を通る）と、保存依頼への応答（`lifecycle:flushDone`）の試験で届く。
   - 戻り値：差し込んだ `ok` の値・`fail` の失敗が、そのまま窓口の戻り値になる。
   - 入力：入れ子の入力（注釈）と、長い日本語（10,000 文字）・改行・絵文字が、欠けも、文字化けもなく届く。不正な入力（形の違う bookId）は、`VALIDATION` で返り、処理に届かず（`calls` が空）、失敗に入力の値が入らない。`errors` も空（検証の失敗は、例外ではない）。
   - 送信元の検査：同じ preload を持つ、別のウインドウ（自アプリの `app://ui`。メインウインドウの `webContents` ではない）からの呼び出しは、`VALIDATION`（`detail` が `sender:` で始まる）で止まり、処理に届かない。そのあとも、メインウインドウからの呼び出しは通る。メインウインドウを閉じたあとは、残った別のウインドウからの呼び出しを、すべて断る（`errors` も空：閉じた窓を読んで落ちたのではない）。
@@ -1122,6 +1122,37 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 開けているとき、`app://book/<bookId>` は、補助 `placeBook` で有効世代に置いた本を、バイト列のまま返す。
 - **直す試験の補助：** `tests/e2e/support/book-store.ts` が、有効世代に置く。これを使う、既存の実Electronの試験（SP-01・SP-05・M1-05e の試験）は、直さずに、合格のまま。
 - **ここでは確かめないこと：** 開けなかったときの案内の画面（M3 以降）。IPC の処理が、`unavailable` のときに、失敗を返すこと（M2-07〜M2-10 が、処理ごとに確かめる）。強制終了のあとの起動（M2-08e・M2-09・M2-10）。復元による世代の切り替え（M5）。標準エラーに書かれた 1 行そのもの（部品の `describeUnavailable` を確かめる。実Electronで標準エラーを拾うと、起動の直後の出力を取りこぼす）。
+
+### 5.30 取り込みと蔵書の経路の試験（M2-08e1）
+
+取り込み（`importBooks`。§5.28）と、蔵書の索引（`LibraryStore`。§5.26）を、画面から呼ぶ経路（`library:load`・`import:pick`・`import:fromPaths`・`import:run`）につなぐ。データフォルダを開いた結果（M2-04。§5.29）から、有効世代・作業領域・索引の束を作る部品は `src/main/storage/data-session.ts`、経路ごとの処理は `src/main/ipc/library-handlers.ts`・`import-handlers.ts`（詳細設計§6.5「取り込みと蔵書の経路の処理」）。AC は持たない（FR-LIB-01・06 の土台）。AC-01・22 の全体は、画面ができる M3 の試験が、AC-24 の取り込みの地点は、強制終了の地点を配線する M2-08e2 の試験が、確かめる。
+
+- **`tests/main/storage-data-session.test.ts`（新規、MT）：** 束を作る部品。データフォルダの部品（`DataFolderHolder`）は、状態だけを返す偽物（状態を、試験が書き換える）にして、本物の `openDataFolder` で開いた一時フォルダの結果を、`open` の状態に入れる。
+  - 開く前（`pending`）：`IO` の失敗（`detail` は `DATA_FOLDER_NOT_OPEN`）。
+  - 開けたとき：有効世代のフォルダ・作業領域（`ReaderData/work`。まだ作られていなくてよい）・索引を返す。索引の `list()` は、開いた結果の本と同じ。
+  - 同じ `opened` の間は、何度呼んでも、同じ索引（同じ `store`）を返す。別の `opened` になったら、新しい索引（新しい世代の本だけが載り、前の索引の本は載らない）。
+  - 呼ぶたびに、今の状態を見る：`pending` のあとで `open` になると、使える。`open` のあとで `unavailable` になる状態は、本番では起きない（開く処理は 1 回）が、失敗を返す。
+  - 開けなかったとき（`unavailable`）：`IO`・`SCHEMA_UNKNOWN`・`DISK_FULL`・`PERMISSION_DENIED` が、`detail`・`rejectReason` も含めて、そのまま返る。返す失敗は写しで、受け取った側が書き換えても、次の呼び出しの結果は変わらない。
+  - 索引への書き込みは、有効世代の `library.json` に届く（作業領域や、データフォルダの根ではない）。
+- **`tests/main/ipc-library-handlers.test.ts`（新規、MT）：** `library:load`。束は、試験が差し込む。
+  - 使えないとき：束の失敗が、そのまま返る。
+  - 索引の本を、並びのまま返す。空の蔵書は、空の配列。
+  - 索引が変わったあと（`store.transact` で本を足したあと）の呼び出しは、新しい索引を返す（呼ぶたびに読む）。
+  - 返した配列を書き換えても、索引は変わらない。
+- **`tests/main/ipc-import-handlers.test.ts`（新規、MT）：** 取り込みの 3 経路。token の登録簿は本物（時計と乱数は固定）、ダイアログは、結果を返す偽物、`importBooks` は、呼ばれた引数を記録して結果を返す偽物（つないだ流れの試験だけ、本物）。
+  - `import:pick`：使えないときは、束の失敗を返し、ダイアログを開かず、token を発行しない。取り消された、または 0 件が選ばれたときは `CANCELLED`（token を発行しない）。選ばれたファイルごとに、選んだ順に token を発行する。返す値の文字列に、パスもファイル名も入らない。発行した token は、用途 `import` だけで消費でき、`restore`・`backup-save`・`markdown-save` では消費できない。
+  - `import:fromPaths`：使えないときは、束の失敗を返し、token を発行しない。パスごとに、渡された順に token を発行する。
+  - `import:run`：使えないときは、束の失敗を返し、token を消費しない（あとで使える）。token を渡された順に消費し、パスを同じ順に `importBooks` へ渡す。作業領域・有効世代・索引は、束のもの。結果は、`importBooks` の結果のまま。発行の記録にない・期限切れ・用途違い・使用済みの token が 1 つでもあると、`VALIDATION` を返し、`importBooks` は呼ばない（それより前の token は消費ずみ、後ろの token は、まだ使える）。`importBooks` が例外を投げたら、そのまま投げる（受け口が `IO` にする。§5.21）。
+  - つないだ流れ（本物の `importBooks`・索引・データフォルダ）：F-03 を、選ぶ → 取り込む → `library:load` に載る。有効世代に本があり、作業領域は空。同じ本を続けて 2 回取り込むと、2 回目は `duplicate` で、蔵書は 1 冊のまま。**同じ本を、同時に 2 つ取り込むと、`imported` 1 つと `duplicate` 1 つ**（索引の持ち主が 1 つで、登録が直列になること。持ち主が 2 つあると、両方が `imported` になる）。EPUB でないファイルは、その本だけが `rejected`（`NOT_EPUB`）になり、同じ呼び出しの正常な本は取り込まれる。
+- **`tests/e2e/import-books.spec.ts`（新規、E2E。`@env`）：** 試験用ビルドの本物の Electron で、画面の `window.readerApi` から呼ぶ。ダイアログは、起動の補助（§2.1）が置き換える。
+  - ダイアログで選んだ EPUB（F-03）を取り込む：`import.pick` が、パスを含まない token を返す。ダイアログは、メインウインドウを親に、`openFile`・`multiSelections` と、EPUB だけの絞り込みで開かれる。`import.run` が `imported`（書名・言語・`id` が、F-03 の期待値と SHA-256 に合う）を返し、`library.load` に載る。`app://book/<id>` が、元のファイルと同じバイト列を返す。有効世代に `book.epub`・`library.json` の 1 件があり、作業領域は空。
+  - ドロップされたファイル（`import.fromDroppedFiles`）も、同じ取り込みになる（`<input type="file">` に選ばせた `File` を渡す。M2-05c1 の試験と同じ方法）。
+  - 取り込んだあとで、元のファイルを消し、同じデータフォルダで起動し直しても、`library.load` に同じ本が載り、`app://book/<id>` が同じバイト列を返す（FR-LIB-06 の土台）。
+  - ダイアログを取り消すと、`CANCELLED` の失敗で、蔵書は変わらない。
+  - 一度使った token と、発行していない token は、`import.run` が `VALIDATION` で断る。蔵書は変わらない。
+  - データフォルダを開けなかったとき（壊れた `active.json`）：`library.load`・`import.pick`・`import.run` は、開けなかった失敗（`IO`）を返し、ダイアログは開かれない。データフォルダの中身は、変わらない。
+- **直す試験の補助：** `tests/e2e/support/page-fetch.ts`（新規）：画面から URL を `fetch` して、状態・種類・大きさ・SHA-256 を返す（M2-04 の試験が、同じ内容を、自分のファイルに持っている。そちらは、直さない）。
+- **ここでは確かめないこと：** 蔵書の画面と取り込みの画面（M3-03・M3-04）、AC-01・22・31 の全体（画面を通す）。強制終了の地点（M2-08e2）。取り込み中の進み具合と取り消し（要件にない）。本物の OS のファイル選択ダイアログ（実Electronの試験は、置き換える。§2.1）。
 
 ### 5.31 Electron 用のポートの単体試験（M3-01c）
 

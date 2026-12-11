@@ -1,10 +1,16 @@
-import { app, BrowserWindow, ipcMain, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
+import type { OpenDialogOptions } from 'electron';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { APP_UI_ENTRY_URL, EXIT_CODE_TEST_BUILD_MISUSE } from '../shared/constants.ts';
+import { createImportHandlers } from './ipc/import-handlers.ts';
+import type { PickedFiles } from './ipc/import-handlers.ts';
+import { createLibraryHandlers } from './ipc/library-handlers.ts';
 import { registerIpc } from './ipc/register.ts';
 import type { IpcHandlers } from './ipc/register.ts';
 import { createErrorReporter, errorMessage } from './ipc/report.ts';
 import { createSenderCheck } from './ipc/sender.ts';
+import { createTokenRegistry } from './ipc/token-registry.ts';
 import { installAppProtocol } from './protocol/handler.ts';
 import { registerAppScheme } from './protocol/scheme.ts';
 import { guardWebContents } from './security/guard-web-contents.ts';
@@ -12,7 +18,9 @@ import { installSecurity } from './security/install-security.ts';
 import { resolveDevServerOrigin } from './security/policy.ts';
 import type { SecurityOptions } from './security/types.ts';
 import { createDataFolderHolder, describeUnavailable } from './storage/data-folder-holder.ts';
+import type { DataFolderHolder } from './storage/data-folder-holder.ts';
 import { dataRootPath } from './storage/data-layout.ts';
+import { createDataSessionSource } from './storage/data-session.ts';
 import { prepareTestBuild } from './test-hooks/index.ts';
 import { installIpcTest } from './test-hooks/ipc-handlers.ts';
 import { installSecurityLog } from './test-hooks/security-log.ts';
@@ -58,11 +66,41 @@ function createWindow(): void {
   void window.loadURL(securityOptions.devServerOrigin ?? APP_UI_ENTRY_URL);
 }
 
-// 本番の、経路ごとの処理。M2-07〜M2-10 が、経路ごとに足す。いまは、どの経路も登録しない（呼ぶと、Electron が「ハンドラがない」で
-// 失敗させ、preload が IO の失敗にそろえる。詳細設計§6.3）。
+// EPUB を選ぶダイアログ（複数選べる。`import:pick` の処理に渡す。詳細設計§6.5）。呼ぶ時点で、`dialog` の持ち物を引く：
+// 実Electronの試験が、`dialog.showOpenDialog` を置き換える（§15）。`const { showOpenDialog } = dialog` のように、取り出して
+// 持つと、置き換えが届かない。メインウインドウがあれば、そのウインドウに付けて（モーダルで）開く。
+//
+// あえてやらなかったこと：ダイアログの題名・ボタンの文言を決めること。OS の既定で足りる（UI設計書に、決まりがない）。
+function pickEpubFiles(): Promise<PickedFiles> {
+  const options: OpenDialogOptions = {
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'EPUB', extensions: ['epub'] }],
+  };
+  return mainWindow === null
+    ? dialog.showOpenDialog(options)
+    : dialog.showOpenDialog(mainWindow, options);
+}
+
+// 本番の、経路ごとの処理。M2-07〜M2-10 が、経路ごとに足す。いま足してあるのは、蔵書を返す `library:load` と、取り込みの
+// 3 経路（`import:pick`・`import:fromPaths`・`import:run`。M2-08e1。詳細設計§6.5「取り込みと蔵書の経路の処理」）。足していない
+// 経路は、登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が IO の失敗にそろえる。詳細設計§6.3）。
+//
+// 処理は、データフォルダを開く部品（M2-04）ができたあとに作る：データフォルダの束は、その部品の状態を、呼ばれたときに見る。
+// token の登録簿は、起動のときに 1 つだけ作る。復元・保存の経路（M5）も、同じ登録簿を使う。
 //
 // あえてやらなかったこと：何もせずに成功を返す、仮の処理を置くこと。呼ぶ側（画面）に、「成功したが、何もしていない」と見える。
-const productionHandlers: Partial<IpcHandlers> = {};
+function createProductionHandlers(dataFolder: DataFolderHolder): Partial<IpcHandlers> {
+  const dataSession = createDataSessionSource(dataFolder);
+  const tokens = createTokenRegistry({
+    // 単調に増える時計（システムの時計を変えられても、期限が伸び縮みしない）
+    now: () => performance.now(),
+    randomBytes: (size) => randomBytes(size),
+  });
+  return {
+    ...createLibraryHandlers({ session: dataSession }),
+    ...createImportHandlers({ tokens, session: dataSession, pickEpubFiles }),
+  };
+}
 
 // 処理が投げた例外を、main のログ（標準エラー）へ、1 行で書く（画面には渡らない。画面には、固定の文言の失敗だけが返る）。
 // ロガーは、まだない。
@@ -73,7 +111,7 @@ const reportUnexpectedError = createErrorReporter((line) => {
 // 起動の順序（詳細設計§7.1）の 4：IPC の登録（§6.5）。プロトコルのハンドラのあと、ウインドウを作る前に呼ぶ。
 // 試験用ビルドだけが、経路ごとの処理を、試験が差し替えられるようにする（詳細設計§7.1「IPC の処理の差し替え」）。
 // 本番のビルドでは、`__READER_TEST_HOOKS__` が偽に置き換わり、`hook` は常に `undefined` で、仕掛けは、バンドルから消える。
-function setUpIpc(): void {
+function setUpIpc(productionHandlers: Partial<IpcHandlers>): void {
   const hook = __READER_TEST_HOOKS__ ? installIpcTest(globalThis, productionHandlers) : undefined;
   registerIpc({
     ipcMain,
@@ -138,7 +176,7 @@ void app.whenReady().then(async () => {
     dataRoot: dataFolder.generationRoot,
     appRoot: join(import.meta.dirname, '../renderer'),
   });
-  setUpIpc();
+  setUpIpc(createProductionHandlers(dataFolder));
   const opened = await dataFolder.open();
   if (opened.kind === 'unavailable') process.stderr.write(describeUnavailable(opened.error));
   createWindow();

@@ -57,8 +57,8 @@ epub-reader/
 │  │  ├─ index.ts               起動処理（§7.1）
 │  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
-│  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
-│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）。起動時に開いた結果を持つ部品（data-folder-holder.ts。§7.1）
+│  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）、蔵書・取り込みの経路の処理（library-handlers.ts・import-handlers.ts。§6.5「取り込みと蔵書の経路の処理」）
+│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）。起動時に開いた結果を持つ部品（data-folder-holder.ts。§7.1）、開いたあとの書き手の束（data-session.ts。§6.5）
 │  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、取り込みの流れ（import-books.ts。§9.4.3）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
@@ -818,7 +818,7 @@ interface ReaderApi {
   - 用途（`TokenPurpose`）：`'import'`（`import:pick`・`import:fromPaths` が発行し、`import:run` が使う）、`'restore'`（`backup:pickZip` → `backup:restore`）、`'backup-save'`（`backup:pickSave` → `backup:export`）、`'markdown-save'`（`file:pickSave` → `file:writeText`）。保存先を 2 つに分けたのは、Markdown の保存先でバックアップの ZIP を書かせない（その逆も）ため。
 - **配線（`src/main/index.ts`。M2-05c2）：** 起動の順序（§7.1）の 4 で、`installAppProtocol` のあと、ウインドウを作る前に、`registerIpc({ ipcMain, isTrustedSender, handlers, onUnexpectedError })` を呼ぶ。
   - `isTrustedSender`：`createSenderCheck({ trustedContentsId, devServerOrigin: securityOptions.devServerOrigin })`。`trustedContentsId` は、メインウインドウ（`createWindow` が作り、`index.ts` が参照を持つ）の `webContents.id` を返す。ウインドウがまだない間と、破棄されたあとは `null`（すべて断る）。参照は、ウインドウの `closed` で手放す。
-  - `handlers`：本番では、空（`{}`）。M2-07〜M2-10 が、経路ごとの処理を足す。だから、いまの本番は、どの経路も登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が `IO` の失敗にそろえる。§6.3）。試験用ビルドだけは、§7.1 の「IPC の処理の差し替え」を通す。
+  - `handlers`：本番では、経路ごとの処理を、M2-07〜M2-10 が足す。M2-08e1 が、`library:load`・`import:pick`・`import:fromPaths`・`import:run` を足した（下の「取り込みと蔵書の経路の処理」）。処理を足していない経路は、登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が `IO` の失敗にそろえる。§6.3）。試験用ビルドだけは、§7.1 の「IPC の処理の差し替え」を通す。
   - `onUnexpectedError`：`createErrorReporter(write)` で作る。標準エラーに、`IPC の処理が、例外で終わった（<経路名>）：<メッセージ>` を 1 行で書く（`Error` はメッセージだけ。スタックは書かない。それ以外の値は、文字列にする。main のログ。画面には渡らない）。ロガーは、まだない。試験用ビルドは、これに加えて、試験が読む記録（`errors`。§7.1）にも残す。
   - 本物の `ipcMain`・`IpcMainInvokeEvent` が、`IpcMainLike`・`InvokeEventLike` に代入できることは、`src/main/index.ts` の型検査が確かめる。
 - **失敗の種類：** 送信元・引数の数・入力の形・token：`VALIDATION`。処理の例外：`IO`。`AppErrorCode` に、新しい種類は足さない。
@@ -835,6 +835,47 @@ interface ReaderApi {
   - `registerIpc` を、`createWindow` の中で呼ぶこと：起動の順序（§7.1）が、ウインドウの作り方に埋もれる。
   - メインウインドウの `webContents.id` を、作った時点の値で固定すること：ウインドウがない間は、すべて断る（呼び出しのたびに読む）。
   - 例外のスタックを、ログに書くこと：パスや内部の名前が、長く並ぶ。メッセージだけで、経路と原因が分かる。
+
+#### 取り込みと蔵書の経路の処理（M2-08e1）
+
+場所：`src/main/storage/data-session.ts`（データフォルダを開いたあとの、書き手の束）、`src/main/ipc/library-handlers.ts`（`library:load`）、`src/main/ipc/import-handlers.ts`（`import:pick`・`import:fromPaths`・`import:run`）。どれも Electron を import しない（ダイアログは、関数として受ける。試験が、Electron なしで動かすため）。配線は `src/main/index.ts`（下の「配線」）。
+
+```ts
+interface DataSession {
+  readonly generationRoot: string;  // 有効世代のフォルダ（`sets/<世代ID>`。§8.1）
+  readonly workDir: string;         // 取り込み・復元の作業領域（`ReaderData/work`）
+  readonly store: LibraryStore;     // 蔵書の索引（§8.3.1）
+}
+type DataSessionSource = () => Result<DataSession, AppError>;
+declare function createDataSessionSource(holder: Pick<DataFolderHolder, 'state'>): DataSessionSource;
+
+interface PickedFiles { readonly canceled: boolean; readonly filePaths: readonly string[] }
+declare function createLibraryHandlers(deps: { session: DataSessionSource }): Pick<IpcHandlers, 'library:load'>;
+declare function createImportHandlers(deps: {
+  tokens: Pick<TokenRegistry, 'issue' | 'consume'>;
+  session: DataSessionSource;
+  pickEpubFiles: () => Promise<PickedFiles>;
+  importBooks?: typeof importBooks;  // 既定は本物（§9.4.3）。試験が、差し替える
+}): Pick<IpcHandlers, 'import:pick' | 'import:fromPaths' | 'import:run'>;
+```
+
+- **`DataSessionSource`：** 呼ばれるたびに、`holder.state()`（§7.1「データフォルダを開く」）を見る。`open` → `ok(DataSession)`。`unavailable` → `err(error)`（開けなかったときの失敗のまま。§7.1 の契約。呼ぶたびに、写しを返す）。`pending` → `err({ code: 'IO', detail: 'DATA_FOLDER_NOT_OPEN' })`（本番では起きない：画面は、データフォルダを開いたあとに作る〔§7.1 の 4〕ので、画面からの呼び出しは、`pending` の間には届かない）。
+- **索引の持ち主は 1 つ：** `LibraryStore` は、`open` を最初に見たときに 1 つだけ作る（`createLibraryStore({ generationRoot, books: opened.library.books })`）。同じ `opened` の間は、同じ `DataSession`（同じ `store`）を返す。持ち主が 2 つになると、取り込みの書き込みが、直列にならない（§8.3）。別の `opened` になったら（復元で世代が替わる。M5）、新しく作る。
+- **`library:load`：** `session()` の失敗は、そのまま返す。成功なら `ok([...store.list()])`（確定した索引の、並びのままの写し。待たない。§8.3.1）。
+- **取り込みの 3 経路：** はじめに `session()` を呼び、失敗なら、その失敗を返す（ダイアログを開かない・token を発行しない・token を消費しない）。
+  - `import:pick`：`pickEpubFiles()` を呼ぶ。取り消された（`canceled`）か、0 件なら、`CANCELLED`。選ばれたファイルごとに、用途 `import` の token を発行して、選ばれた順の `ImportSource[]`（`{ kind: 'token', token }`）を返す。パスは、token の記録にだけ入り、返す値には入らない。
+  - `import:fromPaths`：`paths` の順に、用途 `import` の token を発行して返す。`paths` は、入力の検証（§6.4）を通った、1 件以上の絶対パス。画面からは呼べない（preload の中だけ。§6.3）。
+  - `import:run`：`sources` の順に、用途 `import` の token を消費して、パスの配列にする。1 つでも消費できなければ（発行の記録にない・期限切れ・用途違い・使用済み）、その失敗（`VALIDATION`）を返し、`importBooks` は呼ばない（その token より後ろの token は、消費しない）。全部消費できたら、`importBooks(paths, { workDir, generationRoot, store })`（§9.4.3）の結果（`ImportOutcome[]`）を、`ok` で返す。`importBooks` が投げた例外は、捕まえず、受け口（`registerIpc`）が `IO` にする（§6.5）。
+- **ファイル選択のダイアログ（`pickEpubFiles`）：** `src/main/index.ts` が、`dialog.showOpenDialog(メインウインドウ, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'EPUB', extensions: ['epub'] }] })` を呼ぶ関数を渡す（ウインドウがないときは、ウインドウなしで呼ぶ）。呼ぶ時点で `dialog` の持ち物を引く（置き換えが届く。§15）。題名・ボタンの文言は、指定しない（OS の既定。ダイアログの文言は、UI設計書に決まりがない）。
+- **配線（`src/main/index.ts`）：** `whenReady` の中で、データフォルダの部品（§7.1）を作ったあと、`createDataSessionSource(dataFolder)` と、token の登録簿（`createTokenRegistry({ now: () => performance.now(), randomBytes })`）を作り、上の 4 経路の処理を、本番の処理として `registerIpc` に渡す。登録は、データフォルダを開く前のまま（処理は、呼ばれたときに、状態を見る）。
+- **あえてやらなかったこと：**
+  - 取り込みの 3 経路が、データフォルダの状態を見ずに動くこと：使えないデータフォルダに、ダイアログを開いて、利用者に選ばせても、取り込めない。先に失敗を返すほうが、無駄な操作をさせない。
+  - `import:run` で、先に消費した token を、取り消して戻すこと：登録簿に、戻す操作はない。token が使えないのは、画面の作りの誤りか、期限切れ（60 秒）で、選び直せば足りる。
+  - `import:run` を、同時に 2 つ呼ばれたとき、全体を直列にすること：本の登録は、索引のキューで直列になる（§8.3）。同じ本の 2 つ目は、`duplicate`。コピーと判定は、並んでよい。
+  - `importBooks` の例外を、経路の側で、別の失敗にすること：受け口が、`IO` にそろえる（§6.5）。
+  - 取り込みの進み具合の通知と、取り消し：要件にない（FR-LIB-01 は、取り込めること）。
+  - `LibraryStore` を、`DataFolderHolder` の中に作ること：データフォルダを開く部品（M2-04）が、索引の書き込みまで持つと、開けたかどうかだけを知りたい呼び出し（`book`・`cover` のプロトコル）まで、索引の部品に依存する。束（`DataSession`）は、書き手を使う処理（取り込み・削除・設定・読書データ。M2-08e1〜M2-10）が、必要なものを取る入口。
+  - `import:fromPaths`・`import:run` で、ファイルが、本当にあるか・EPUB かを、先に確かめること：判定（§9.2。`importBooks`）が、取り込むときに、1 冊ずつ行い、結果は、その本の拒否になる。
 
 ## 7. mainプロセス
 
@@ -884,8 +925,8 @@ declare function createDataFolderHolder(options: {
 declare function describeUnavailable(error: AppError): string;
 ```
 
-- **配線：** 準備完了後に、`installSecurity` → `installAppProtocol`（`dataRoot` は `holder.generationRoot`）→ IPC の登録 → `await holder.open()` → ウインドウ作成。`root` は `data-layout.ts` の `dataRootPath(app.getPath('userData'))`（`<userData>/ReaderData`）、`appVersion` は `app.getVersion()`。ウインドウは、開けても、開けなくても、作る。
-- **開けたとき：** `state()` が `open`。`generationRoot()` が、有効世代のフォルダ（`ReaderData/sets/<世代ID>`）を返す。プロトコルの `book`・`cover` は、そこから `books/<bookId>/…` を読む（§7.3）。`opened`（索引の内容〔`library`〕と、回収の件数）は、IPC の処理（M2-08e・M2-10）が、必要なときに読む。
+- **配線：** 準備完了後に、`installSecurity` → `installAppProtocol`（`dataRoot` は `holder.generationRoot`）→ IPC の登録（本番の処理は、`holder` を受けて作る。§6.5「取り込みと蔵書の経路の処理」）→ `await holder.open()` → ウインドウ作成。`root` は `data-layout.ts` の `dataRootPath(app.getPath('userData'))`（`<userData>/ReaderData`）、`appVersion` は `app.getVersion()`。ウインドウは、開けても、開けなくても、作る。
+- **開けたとき：** `state()` が `open`。`generationRoot()` が、有効世代のフォルダ（`ReaderData/sets/<世代ID>`）を返す。プロトコルの `book`・`cover` は、そこから `books/<bookId>/…` を読む（§7.3）。`opened`（索引の内容〔`library`〕と、回収の件数）は、束（`DataSession`。§6.5）を通して、IPC の処理（M2-08e1・M2-10）が、必要なときに読む。
 - **開けなかったとき：** `state()` が `unavailable`。`error` は、`openDataFolder` の失敗のまま（`IO`〔`detail`：`ACTIVE_INVALID` など〕・`SCHEMA_UNKNOWN`・`DISK_FULL`・`PERMISSION_DENIED`）。利用者のデータには、何も書かず、何も消さない（`openDataFolder` の決まり。§8.5）。アプリは、起動する。`generationRoot()` は例外を投げ、`book`・`cover` は 503 になる（§7.3）。標準エラーへ、`describeUnavailable(error)` の 1 行を書く（`データフォルダを開けなかった：IO（ACTIVE_INVALID）` のような形）。復元を案内する画面は、ここでは作らない（バックアップと復元〔M5〕と、画面〔M3〕が足す。基本設計§6.4）。IPC の処理（M2-07〜M2-10）は、`holder.state()` が `unavailable` のとき、`error` を、そのまま失敗として返す（決め。処理を作るタスクが守る）。
 - **予期しない例外：** `openDataFolder` は、失敗を `Result` で返し、例外を投げない作りだが、投げたとき（`fs` の想定外の失敗など）も、起動を止めない。`unavailable`（`error`：`{ code: 'IO', detail: 'データフォルダを開く処理で、予期しない例外が起きた' }`。元のメッセージは入れない）にして、元の例外を `onUnexpectedError` に渡す（main は、標準エラーへ書く）。
 - **あえてやらなかったこと：**
