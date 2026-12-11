@@ -78,7 +78,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 | F-08 | 表記ゆれ本 | 合成 | 「ｶﾞ」「が」「Ａｂ」「AB」、ルビの読みだけにある語 | AC-18, 30 |
 | F-09 | フォント難読化本 | 合成（IDPF方式で難読化したフォント） | 字形が箱だけの自前のフォント1つ（送り幅が、ふつうの書体と大きく違う）を難読化して入れる。描画された文字列の幅で、戻したかを判定する（§3.5） | AC-03 |
 | F-10 | スクリプト入り本 | 合成 | スクリプト（インラインと同梱）、`onload`・`onclick`、`javascript:` リンク、フォームの送信、`fetch`・XHR・ビーコン・画像・`window.open`、外部の先読み・フォント・音声、`<base>` の書き換えを試みる。実行されたら目印を残し、届いたら宛先で分かる（§3.6） | AC-27 |
-| F-11 | 拒否用セット | 合成 | 非EPUB（PDFの先頭バイト）、破損ZIP、`mimetype` なし、EPUB 2、版値 `30`、全部固定レイアウト、一部固定レイアウト、LCPのライセンスファイル、Adobe DRMを装った暗号化、未知の暗号化、`rights.xml` だけ | AC-03 |
+| F-11 | 拒否用セット | 合成 | 非EPUB（PDFの先頭バイト）、破損ZIP、`mimetype` なし、EPUB 2、版値 `30`、全部固定レイアウト、一部固定レイアウト、LCPのライセンスファイル、Adobe DRMを装った暗号化、未知の暗号化、`rights.xml` だけ（11 冊。内訳は§3.10） | AC-03 |
 | F-12 | 大きな本 | 合成 | 100 MB（画像で水増し）、単一章が大きい本、50 MB | AC-34、NFR-05 |
 | F-13 | 長い本 | 合成 | 約30万字、最初の一致が先頭章・最終章の2種類 | AC-34（検索） |
 | F-14 | 蔵書100冊 | 合成 | 小さな本100冊（取り込み済みのデータフォルダとして生成） | AC-34（起動） |
@@ -92,7 +92,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - 段落には `id="p-<章>-<段落>"` を付ける。章と段落は、どちらも1から数え、0で埋めない。段落の番号は章の中の通し番号で、見出し・図・脚注をはさんでも数え直さない。
 - 期待値（段落ID、段落の原文、同語の出現順、期待する原文範囲、目次）は、EPUBと同じフォルダに `<ID>.expected.json` として書き出す（F-03 なら `F-03.expected.json`）。試験はこのJSONを正解として使う。位置（`start`・`end`）は、その段落の本文テキスト（`textContent`）の中の、UTF-16 の符号単位での位置で、`end` は含まない。詳細設計§10の検索結果の位置と同じ単位である。ルビのある本（F-04）では、本文テキストは、読み（`rt`・`rp`）を除いたもの（検索の対象。基本設計§7、Q12）で、DOM の `textContent` とは、読みの分だけ違う。JSONの中身は§3.4。
 - 生成は決定的にする（同じ入力から同じバイト列）。時刻・乱数・実行する場所の設定（タイムゾーンなど）に左右されない。
-- 生成の入り口は `tests/fixtures/build/main.ts`（`node tests/fixtures/build/main.ts [--out <フォルダ>]`）。出力先の既定は `tests/fixtures/generated/`。本ごとに `<ID>.epub` と `<ID>.expected.json` を書き、書いた本の一覧を `manifest.json`（`{ "fixtures": [{ "id", "epub", "expected" }], "controls": [{ "id", "epub", "defect", "expectedErrorId" }] }`。ファイル名は出力先からの相対。`controls` は、次の「壊した本」）に書く。ほかの試験や検査は、フォルダの中身をあさらずに、この一覧を読む。出力先のフォルダにあるほかのファイルは、消さない。
+- 生成の入り口は `tests/fixtures/build/main.ts`（`node tests/fixtures/build/main.ts [--out <フォルダ>]`）。出力先の既定は `tests/fixtures/generated/`。本ごとに `<ID>.epub` と `<ID>.expected.json` を書き、書いた本の一覧を `manifest.json`（`{ "fixtures": [{ "id", "epub", "expected" }], "controls": [{ "id", "epub", "defect", "expectedErrorId" }], "rejects": [{ "id", "epub", "defect", "expectedReason" }] }`。ファイル名は出力先からの相対。`controls` は、次の「壊した本」。`rejects` は、F-11〔§3.10〕の本で、EPUB だけを書き、期待値のJSONは書かない）に書く。ほかの試験や検査は、フォルダの中身をあさらずに、この一覧を読む。出力先のフォルダにあるほかのファイルは、消さない。
 - Playwright の試験（`pnpm test:ui`・`test:vrt`・`test:engine`・`test:e2e`）の前にも作る：`playwright.config.ts` の `globalSetup`（`tests/fixtures/build/global-setup.ts`）が、試験を始める前に1回、生成の入り口と同じ関数（`writeFixtures`）を、出力先の既定（`tests/fixtures/generated/`）で呼ぶ。macOS のCIのジョブは `pnpm fixtures` を動かさず（EPUBCheck に Java が要るため、Linux のジョブだけが動かす。環境構築手順書§5）、生成物は Git に入れないので、試験の側で用意する。EPUBCheck による検査は `pnpm fixtures` だけが受け持ち、`globalSetup` は検査しない。エンジン契約試験は、できた本を、Vite 開発サーバーの `/@fs/<リポジトリの絶対パス>/tests/fixtures/generated/<ID>.epub` から取る（`tests/engine/` の試験は `tsconfig.web.json` の下にあり、Node.js の部品を import できないため）。
 - ZIPは `tests/fixtures/build/zip.ts` が書く。項目は圧縮しない（stored）。日時は 1980-01-01 00:00:00（DOS形式で表せる最小の値）に固定し、余分なフィールド・データ記述子・コメントを付けない。deflate の出力は zlib の版やCPUの命令で変わることがあり、同じ入力から同じバイト列にならないためである。圧縮つきのZIPは、IDPFサンプル（F-01・F-02）で確かめる。
 - ZIPを書く部品は、既存のライブラリを使わずに自前で書く。日時や属性を固定できること、`../` や絶対パスのような不正な項目名もそのまま書けること（F-11・F-15）が要るためである。書いた結果は、試験の中の独立した読み手（`tests/fixtures/build/readers.ts`。ZIP・PNG・CRC-32。別の道具が作ったものでも確かめてある）と、EPUBCheck（M0-07c）で確かめる。
@@ -449,6 +449,30 @@ M1-01 で作る。F-03（§3.4）と同じ決まりに従う。どちらも、�
 期待値のJSON（`F-05.expected.json`・`F-06.expected.json`）は、`id`・`identifier`・`title`・`language`・`creators`・`pageProgressionDirection`（F-05 は `null`、F-06 は `"rtl"`）・`chapters`（各章に `writingMode`。F-05 は `horizontal-tb`・`vertical-rl`・`horizontal-tb`、F-06 は2章とも `horizontal-tb`）・`toc` を持つ。`chapters` と `toc` の各項目の意味は、§3.4・§3.8 と同じ。
 
 試験が確かめること：F-05 は、文書が変わるたびに、本文ルートの計算済み `writing-mode`・表示方式・進む向きが変わる。F-06 は、横書きのまま、進む操作が論理順（段落の番号の順）に進む（AC-28。M1-01c）。
+
+### 3.10 F-11（拒否用セット）の中身
+
+M2-07a で作る（`tests/fixtures/build/f11.ts`。単体試験は `f11.test.ts`）。取り込みの判定（詳細設計§9）が、判定表の行ごとに、決めた理由で断ることを確かめる材料である。
+
+- **作り方：** すべての本を、ふつうのリフロー型 EPUB 3（土台）から、決めた1か所だけを変えて作る。土台は、章が2つ（`text/ch1.xhtml`・`text/ch2.xhtml`）と目次（`nav.xhtml`）を持ち、書誌は、タイトル `拒否用の本の土台 F-11`、著者 `試験用の著者`、言語 `ja`。1冊が複数の不正を持つと、断った理由が、決めた不正のせいだと言えなくなるためである。土台との違いが、その1か所だけであることは、`f11.test.ts` が、独立した読み手（`readers.ts`）で確かめる。
+- **一覧の形：** 本ごとに `<ID>.epub` だけを書く（期待値のJSONは書かない）。期待する判定は、`manifest.json` の `rejects`（`{ id, epub, defect, expectedReason }`）が持つ。`expectedReason` は、拒否の理由（詳細設計§9.1 の `ImportRejectReason`）で、拒否しない本は `null`。EPUBCheck の対象にしない（意図した不正を含むため）。
+
+| ID | 変えた1か所 | 期待する判定 |
+|---|---|---|
+| F-11-not-epub | PDF の先頭バイトで始まる、ZIP でないファイル | `NOT_EPUB` |
+| F-11-corrupt-zip | 中央ディレクトリと終端の記録がない（ZIP が途中で切れている。先頭は ZIP の署名のまま） | `CORRUPT` |
+| F-11-no-mimetype | `mimetype` の項目がない | `NOT_EPUB` |
+| F-11-epub2 | OPF の `version` が `2.0` | `UNSUPPORTED_VERSION` |
+| F-11-version-30 | OPF の `version` が `30` | `INVALID_VERSION` |
+| F-11-fixed-all | パッケージ全体が固定レイアウト（`rendition:layout` が `pre-paginated`） | `FIXED_LAYOUT` |
+| F-11-fixed-partial | 章 2 の `itemref` だけに `properties="rendition:layout-pre-paginated"`（パッケージ全体の指定はない） | `FIXED_LAYOUT` |
+| F-11-lcp | `META-INF/license.lcpl` がある（決まった形の仮のJSON。提供元は、予約された `.invalid`） | `DRM` |
+| F-11-adobe-drm | 字体でない資源（`EPUB/text/ch1.xhtml`）の暗号化の記述（`encryption.xml`。方式は AES-128-CBC）と、Adobe ADEPT の名前空間を持つ `rights.xml` | `DRM` |
+| F-11-unknown-protection | 未知の方式（`http://example.invalid/unknown-cipher`）の `encryption.xml` だけ | `UNKNOWN_PROTECTION` |
+| F-11-rights-only | Adobe ADEPT の名前空間を持つ `rights.xml` だけ（暗号化はない） | 受理（`null`）。権利情報だけでは拒否しない |
+
+- **ZIP の署名の扱い：** `F-11-not-epub`（先頭が ZIP の署名でない）は `NOT_EPUB`、`F-11-corrupt-zip`（署名はあるが ZIP として開けない）は `CORRUPT`（判定の決め。詳細設計§9.2）。
+- **あえて作らないもの：** 本物の保護（ライセンスの署名、暗号化した本文）。判定が見るのは、ファイルの有無・方式の値・名前空間だけで、復号しない。EPUB 2 の本物の形（NCX の目次など）。判定が見るのは版の値だけで、ほかも違えば、断った理由が版のせいだと言えなくなる。上限を超える本（項目数・展開後の大きさ）は、判定の試験が、その場で小さな上限を指定して作る（M2-07b）。判定表のほかの行（`mimetype` が圧縮されている・先頭にない、`container.xml` や OPF が読めない、spine が空、フォント難読化だけ、など）も、判定の試験（M2-07b・M2-07c）が、土台から必要な形を、その場で作る。
 
 ## 4. 受け入れ基準の割り当て
 

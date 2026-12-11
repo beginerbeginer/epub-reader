@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import type { ImportRejectReason } from '../../../src/shared/types/import.ts';
 import { buildControls, type ControlBook } from './controls.ts';
 import { buildF03 } from './f03.ts';
 import { buildF04 } from './f04.ts';
@@ -8,13 +9,15 @@ import { buildF05 } from './f05.ts';
 import { buildF06 } from './f06.ts';
 import { buildF09 } from './f09.ts';
 import { buildF10 } from './f10.ts';
+import { buildF11, type RejectBook } from './f11.ts';
 
 // 合成EPUBの生成の入り口（docs/05 §3.2）。
 // 使い方：node tests/fixtures/build/main.ts [--out <フォルダ>]
 //
 // 正常本ごとに、EPUB（<ID>.epub）と、試験が正解として使う期待値（<ID>.expected.json）を書く。
-// 検査の対照にする壊した本（controls.ts）は、EPUB（<ID>.epub）だけを書く。書いた本の一覧
-// （manifest.json）には、正常本（fixtures）と壊した本（controls）を分けて載せる。
+// 検査の対照にする壊した本（controls.ts）と、取り込みの判定を確かめる拒否用の本（F-11。f11.ts）は、
+// EPUB（<ID>.epub）だけを書く。書いた本の一覧（manifest.json）には、正常本（fixtures）、壊した本
+// （controls）、拒否用の本（rejects）を分けて載せる。
 // 出力先の既定は tests/fixtures/generated/（Git に入れない）。
 //
 // あえてやらなかったこと：
@@ -26,7 +29,10 @@ import { buildF10 } from './f10.ts';
 //   ただし、本の名前の誤り（ファイル名にできない、重なる）は、どれも書く前に、まとめて検査する。
 //   途中まで書いて止まると、どの本が新しく、どれが古いか、わからなくなる。
 // - 壊した本を、正常本と同じ一覧（fixtures）に混ぜない。混ぜると、「正常本は、すべて EPUBCheck を
-//   通る」と読む側（scripts/epubcheck.ts）が、壊した本を、不合格として落としてしまう。
+//   通る」と読む側（scripts/epubcheck.ts）が、壊した本を、不合格として落としてしまう。拒否用の本も、
+//   同じ理由で別の一覧（rejects）に載せる（意図した不正を含むので、EPUBCheck の対象にしない）。
+// - 拒否用の本に、期待値のJSON（<ID>.expected.json）を書かない。期待する判定は、一覧の
+//   expectedReason が持つ。判定の試験は、一覧を読んで、本ごとの判定と突き合わせる。
 
 /** 本のEPUBと期待値。 */
 export interface FixtureBook {
@@ -56,9 +62,21 @@ export interface ManifestControlEntry {
   readonly expectedErrorId: string;
 }
 
+/** 一覧に載せる、拒否用の本（F-11）。 */
+export interface ManifestRejectEntry {
+  readonly id: string;
+  /** EPUB のファイル名（出力先からの相対）。 */
+  readonly epub: string;
+  /** 土台から変えた、1か所。 */
+  readonly defect: string;
+  /** 取り込みの判定が返すはずの拒否の理由。拒否しない本（受理する本）は null。 */
+  readonly expectedReason: ImportRejectReason | null;
+}
+
 export interface Manifest {
   readonly fixtures: readonly ManifestEntry[];
   readonly controls: readonly ManifestControlEntry[];
+  readonly rejects: readonly ManifestRejectEntry[];
 }
 
 /** 出力先の既定：tests/fixtures/generated/。 */
@@ -74,7 +92,7 @@ export function buildAll(): FixtureBook[] {
   return [buildF03(), buildF04(), buildF05(), buildF06(), buildF09(), buildF10()];
 }
 
-/** 正常本と壊した本の名前を、合わせて検査する。ファイルは、同じ出力先に並ぶ。 */
+/** 正常本・壊した本・拒否用の本の名前を、合わせて検査する。ファイルは、同じ出力先に並ぶ。 */
 function checkNames(ids: readonly string[]): void {
   const seen = new Set<string>();
   for (const id of ids) {
@@ -95,15 +113,20 @@ function toJson(value: unknown): string {
 }
 
 /**
- * 本ごとのEPUBと期待値、壊した本のEPUB、一覧（manifest.json）を、出力先に書く。出力先がなければ、
- * 親ごと作る。同じ名前のファイルは上書きし、ほかのファイルには触れない。
+ * 本ごとのEPUBと期待値、壊した本と拒否用の本のEPUB、一覧（manifest.json）を、出力先に書く。出力先が
+ * なければ、親ごと作る。同じ名前のファイルは上書きし、ほかのファイルには触れない。
  */
 export function writeFixtures(
   outputDirectory: string,
   books: readonly FixtureBook[] = buildAll(),
   controls: readonly ControlBook[] = buildControls(),
+  rejects: readonly RejectBook[] = buildF11(),
 ): Manifest {
-  checkNames([...books.map((book) => book.id), ...controls.map((control) => control.id)]);
+  checkNames([
+    ...books.map((book) => book.id),
+    ...controls.map((control) => control.id),
+    ...rejects.map((reject) => reject.id),
+  ]);
   mkdirSync(outputDirectory, { recursive: true });
 
   const fixtures: ManifestEntry[] = [];
@@ -130,7 +153,19 @@ export function writeFixtures(
     controlEntries.push(entry);
   }
 
-  const manifest: Manifest = { fixtures, controls: controlEntries };
+  const rejectEntries: ManifestRejectEntry[] = [];
+  for (const reject of rejects) {
+    const entry: ManifestRejectEntry = {
+      id: reject.id,
+      epub: `${reject.id}.epub`,
+      defect: reject.defect,
+      expectedReason: reject.expectedReason,
+    };
+    writeFileSync(join(outputDirectory, entry.epub), reject.epub);
+    rejectEntries.push(entry);
+  }
+
+  const manifest: Manifest = { fixtures, controls: controlEntries, rejects: rejectEntries };
   writeFileSync(join(outputDirectory, MANIFEST_NAME), toJson(manifest));
   return manifest;
 }
@@ -160,13 +195,18 @@ function main(args: readonly string[]): number {
   try {
     const { outputDirectory } = parseOptions(args);
     const manifest = writeFixtures(outputDirectory);
-    const count = manifest.fixtures.length + manifest.controls.length;
+    const count = manifest.fixtures.length + manifest.controls.length + manifest.rejects.length;
     console.log(`${String(count)} 冊を書きました：${outputDirectory}`);
     for (const entry of manifest.fixtures) {
       console.log(`  ${entry.id}：${entry.epub}、${entry.expected}`);
     }
     for (const entry of manifest.controls) {
       console.log(`  ${entry.id}（壊した本。${entry.defect}）：${entry.epub}`);
+    }
+    for (const entry of manifest.rejects) {
+      console.log(
+        `  ${entry.id}（F-11 の本。${entry.defect}。判定：${entry.expectedReason ?? '受理'}）：${entry.epub}`,
+      );
     }
     return 0;
   } catch (error) {

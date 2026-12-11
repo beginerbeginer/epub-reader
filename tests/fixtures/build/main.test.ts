@@ -20,6 +20,7 @@ import { buildF05 } from './f05.ts';
 import { buildF06 } from './f06.ts';
 import { buildF09 } from './f09.ts';
 import { buildF10 } from './f10.ts';
+import { buildF11, type RejectBook } from './f11.ts';
 import {
   buildAll,
   DEFAULT_OUTPUT_DIRECTORY,
@@ -55,13 +56,35 @@ const brokenSample: ControlBook = {
   defect: '壊した見本',
   expectedErrorId: 'PKG-999',
 };
+const rejectSample: RejectBook = {
+  id: 'F-98',
+  epub: Uint8Array.of(7, 6, 5),
+  defect: '拒否する見本',
+  expectedReason: 'NOT_EPUB',
+};
+const acceptedSample: RejectBook = {
+  id: 'F-97',
+  epub: Uint8Array.of(4),
+  defect: '受理する見本',
+  expectedReason: null,
+};
+
+const F11_IDS = buildF11().map((entry) => entry.id);
+const FIXTURE_IDS = ['F-03', 'F-04', 'F-05', 'F-06', 'F-09', 'F-10'];
+/** 出力先に並ぶファイル（本のEPUB、期待値、壊した本、F-11、一覧）の名前。 */
+const ALL_FILES = [
+  ...FIXTURE_IDS.flatMap((id) => [`${id}.epub`, `${id}.expected.json`]),
+  'control-no-mimetype.epub',
+  ...F11_IDS.map((id) => `${id}.epub`),
+  'manifest.json',
+];
 
 describe('buildAll（生成する本の一覧）', () => {
   test('いまは F-03、F-04、F-05、F-06、F-09、F-10 の順。本の名前は重ならず、ファイル名にそのまま使える', () => {
     const books = buildAll();
     assert.deepEqual(
       books.map((entry) => entry.id),
-      ['F-03', 'F-04', 'F-05', 'F-06', 'F-09', 'F-10'],
+      FIXTURE_IDS,
     );
     assert.equal(new Set(books.map((entry) => entry.id)).size, books.length);
     for (const entry of books) {
@@ -73,10 +96,11 @@ describe('buildAll（生成する本の一覧）', () => {
 describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', () => {
   test('<ID>.epub と <ID>.expected.json と manifest.json を書き、一覧を返す', () => {
     const directory = freshDirectory();
-    const manifest = writeFixtures(directory, [sample], []);
+    const manifest = writeFixtures(directory, [sample], [], []);
     assert.deepEqual(manifest, {
       fixtures: [{ id: 'F-99', epub: 'F-99.epub', expected: 'F-99.expected.json' }],
       controls: [],
+      rejects: [],
     });
     assert.deepEqual(readdirSync(directory).sort(), [
       'F-99.epub',
@@ -88,7 +112,7 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
 
   test('JSON は、2つの空白で字下げし、末尾を改行にする（日本語は、そのまま書く）', () => {
     const directory = freshDirectory();
-    writeFixtures(directory, [sample], [brokenSample]);
+    writeFixtures(directory, [sample], [brokenSample], [rejectSample, acceptedSample]);
     assert.equal(
       readFileSync(join(directory, 'F-99.expected.json'), 'utf8'),
       '{\n  "value": "あ"\n}\n',
@@ -111,6 +135,20 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
         '      "defect": "壊した見本",',
         '      "expectedErrorId": "PKG-999"',
         '    }',
+        '  ],',
+        '  "rejects": [',
+        '    {',
+        '      "id": "F-98",',
+        '      "epub": "F-98.epub",',
+        '      "defect": "拒否する見本",',
+        '      "expectedReason": "NOT_EPUB"',
+        '    },',
+        '    {',
+        '      "id": "F-97",',
+        '      "epub": "F-97.epub",',
+        '      "defect": "受理する見本",',
+        '      "expectedReason": null',
+        '    }',
         '  ]',
         '}',
         '',
@@ -118,11 +156,11 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
     );
   });
 
-  test('本を渡さなければ、buildAll の本と buildControls の壊した本を書く（各本のEPUBと期待値が、そのまま入る）', () => {
+  test('本を渡さなければ、buildAll の本、buildControls の壊した本、buildF11 の拒否用の本を書く（各本のEPUBと期待値が、そのまま入る）', () => {
     const directory = freshDirectory();
     const manifest = writeFixtures(directory);
     assert.deepEqual(manifest, {
-      fixtures: ['F-03', 'F-04', 'F-05', 'F-06', 'F-09', 'F-10'].map((id) => ({
+      fixtures: FIXTURE_IDS.map((id) => ({
         id,
         epub: `${id}.epub`,
         expected: `${id}.expected.json`,
@@ -133,9 +171,18 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
         defect,
         expectedErrorId,
       })),
+      rejects: buildF11().map(({ id, defect, expectedReason }) => ({
+        id,
+        epub: `${id}.epub`,
+        defect,
+        expectedReason,
+      })),
     });
     for (const control of buildControls()) {
       assert.ok(readFileSync(join(directory, `${control.id}.epub`)).equals(control.epub));
+    }
+    for (const reject of buildF11()) {
+      assert.ok(readFileSync(join(directory, `${reject.id}.epub`)).equals(reject.epub), reject.id);
     }
     for (const built of [book, buildF04(), buildF05(), buildF06(), buildF09(), buildF10()]) {
       assert.ok(readFileSync(join(directory, `${built.id}.epub`)).equals(built.epub), built.id);
@@ -159,6 +206,10 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
         { ...brokenSample, id: 'control-b' },
         { ...brokenSample, id: 'control-a' },
       ],
+      [
+        { ...rejectSample, id: 'F-12' },
+        { ...rejectSample, id: 'F-11' },
+      ],
     );
     assert.deepEqual(
       manifest.fixtures.map((entry) => entry.id),
@@ -168,11 +219,15 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
       manifest.controls.map((entry) => entry.id),
       ['control-b', 'control-a'],
     );
+    assert.deepEqual(
+      manifest.rejects.map((entry) => entry.id),
+      ['F-12', 'F-11'],
+    );
   });
 
   test('出力先のフォルダがなければ、親ごと作る', () => {
     const directory = join(freshDirectory(), 'a', 'b');
-    writeFixtures(directory, [sample], []);
+    writeFixtures(directory, [sample], [], []);
     assert.ok(existsSync(join(directory, 'manifest.json')));
   });
 
@@ -181,14 +236,14 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'keep.txt'), '残す');
     writeFileSync(join(directory, 'F-99.epub'), '古い');
-    writeFixtures(directory, [sample], []);
+    writeFixtures(directory, [sample], [], []);
     assert.equal(readFileSync(join(directory, 'keep.txt'), 'utf8'), '残す');
     assert.deepEqual([...readFileSync(join(directory, 'F-99.epub'))], [1, 2, 3]);
   });
 
   test('壊した本は、<ID>.epub だけを書く（期待値のJSONは書かない）。一覧の controls に、何を壊したか・想定するエラーのIDを載せる', () => {
     const directory = freshDirectory();
-    const manifest = writeFixtures(directory, [], [brokenSample]);
+    const manifest = writeFixtures(directory, [], [brokenSample], []);
     assert.deepEqual(manifest, {
       fixtures: [],
       controls: [
@@ -199,9 +254,26 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
           expectedErrorId: 'PKG-999',
         },
       ],
+      rejects: [],
     });
     assert.deepEqual(readdirSync(directory).sort(), ['control-99.epub', 'manifest.json']);
     assert.deepEqual([...readFileSync(join(directory, 'control-99.epub'))], [9, 8]);
+  });
+
+  test('拒否用の本（F-11）は、<ID>.epub だけを書く（期待値のJSONは書かない）。一覧の rejects に、意図した不正と、期待する判定（受理は null）を載せる', () => {
+    const directory = freshDirectory();
+    const manifest = writeFixtures(directory, [], [], [rejectSample, acceptedSample]);
+    assert.deepEqual(manifest, {
+      fixtures: [],
+      controls: [],
+      rejects: [
+        { id: 'F-98', epub: 'F-98.epub', defect: '拒否する見本', expectedReason: 'NOT_EPUB' },
+        { id: 'F-97', epub: 'F-97.epub', defect: '受理する見本', expectedReason: null },
+      ],
+    });
+    assert.deepEqual(readdirSync(directory).sort(), ['F-97.epub', 'F-98.epub', 'manifest.json']);
+    assert.deepEqual([...readFileSync(join(directory, 'F-98.epub'))], [7, 6, 5]);
+    assert.deepEqual([...readFileSync(join(directory, 'F-97.epub'))], [4]);
   });
 
   test('壊した本の名前も、ファイル名として危ない・重なるなら、何も書かずに例外にする（正常本の名前とも、壊した本どうしとも）', () => {
@@ -213,7 +285,26 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
     ];
     for (const [label, books, controls, message] of cases) {
       const directory = freshDirectory();
-      assert.throws(() => writeFixtures(directory, books, controls), message, label);
+      assert.throws(() => writeFixtures(directory, books, controls, []), message, label);
+      assert.ok(!existsSync(directory), `${label}：何かを書いた`);
+    }
+  });
+
+  test('拒否用の本の名前も、ファイル名として危ない・重なるなら、何も書かずに例外にする（正常本・壊した本・拒否用の本どうしの、どれとも）', () => {
+    const cases: [string, readonly RejectBook[], RegExp][] = [
+      ['危ない名前', [{ ...rejectSample, id: '../x' }], /本の名前/],
+      ['空の名前', [{ ...rejectSample, id: '' }], /本の名前/],
+      ['正常本と重なる', [{ ...rejectSample, id: 'F-99' }], /重なって/],
+      ['壊した本と重なる', [{ ...rejectSample, id: 'control-99' }], /重なって/],
+      ['拒否用の本どうしで重なる', [rejectSample, rejectSample], /重なって/],
+    ];
+    for (const [label, rejects, message] of cases) {
+      const directory = freshDirectory();
+      assert.throws(
+        () => writeFixtures(directory, [sample], [brokenSample], rejects),
+        message,
+        label,
+      );
       assert.ok(!existsSync(directory), `${label}：何かを書いた`);
     }
   });
@@ -222,7 +313,7 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
     for (const id of ['', '../x', 'a/b', 'F 03', '.hidden', 'a\\b', '-x']) {
       const directory = freshDirectory();
       assert.throws(
-        () => writeFixtures(directory, [sample, { ...sample, id }]),
+        () => writeFixtures(directory, [sample, { ...sample, id }], [], []),
         /本の名前/,
         JSON.stringify(id),
       );
@@ -235,7 +326,7 @@ describe('writeFixtures（本ごとのEPUBと期待値、一覧を書く）', ()
 
   test('本の名前が重なったら、何も書かずに例外にする（片方が、もう片方を上書きしてしまう）', () => {
     const directory = freshDirectory();
-    assert.throws(() => writeFixtures(directory, [sample, sample]), /重なって/);
+    assert.throws(() => writeFixtures(directory, [sample, sample], [], []), /重なって/);
     assert.ok(!existsSync(directory));
   });
 });
@@ -269,28 +360,13 @@ describe('コマンドとして動かす（node tests/fixtures/build/main.ts）'
     });
   }
 
-  test('--out の場所に、14のファイルを書き、終了コードは 0。何を書いたかを標準出力に出す', () => {
+  test('--out の場所に、本と一覧のファイルを書き、終了コードは 0。何を書いたかを標準出力に出す', () => {
     const directory = freshDirectory();
     const result = run(['--out', directory]);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(readdirSync(directory).sort(), [
-      'F-03.epub',
-      'F-03.expected.json',
-      'F-04.epub',
-      'F-04.expected.json',
-      'F-05.epub',
-      'F-05.expected.json',
-      'F-06.epub',
-      'F-06.expected.json',
-      'F-09.epub',
-      'F-09.expected.json',
-      'F-10.epub',
-      'F-10.expected.json',
-      'control-no-mimetype.epub',
-      'manifest.json',
-    ]);
+    assert.deepEqual(readdirSync(directory).sort(), [...ALL_FILES].sort());
     assert.deepEqual(result.stdout.split('\n'), [
-      `7 冊を書きました：${directory}`,
+      `18 冊を書きました：${directory}`,
       '  F-03：F-03.epub、F-03.expected.json',
       '  F-04：F-04.epub、F-04.expected.json',
       '  F-05：F-05.epub、F-05.expected.json',
@@ -298,6 +374,10 @@ describe('コマンドとして動かす（node tests/fixtures/build/main.ts）'
       '  F-09：F-09.epub、F-09.expected.json',
       '  F-10：F-10.epub、F-10.expected.json',
       '  control-no-mimetype（壊した本。mimetype の項目がない）：control-no-mimetype.epub',
+      ...buildF11().map(
+        ({ id, defect, expectedReason }) =>
+          `  ${id}（F-11 の本。${defect}。判定：${expectedReason ?? '受理'}）：${id}.epub`,
+      ),
       '',
     ]);
   });
@@ -326,22 +406,7 @@ describe('コマンドとして動かす（node tests/fixtures/build/main.ts）'
     });
     assert.equal(two.status, 0, two.stderr);
 
-    for (const name of [
-      'F-03.epub',
-      'F-03.expected.json',
-      'F-04.epub',
-      'F-04.expected.json',
-      'F-05.epub',
-      'F-05.expected.json',
-      'F-06.epub',
-      'F-06.expected.json',
-      'F-09.epub',
-      'F-09.expected.json',
-      'F-10.epub',
-      'F-10.expected.json',
-      'control-no-mimetype.epub',
-      'manifest.json',
-    ]) {
+    for (const name of ALL_FILES) {
       assert.ok(
         readFileSync(join(first, name)).equals(readFileSync(join(second, name))),
         `${name} が、動かし方で変わった`,
