@@ -1,0 +1,249 @@
+import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
+import type { FoliateEngine } from '../../../src/renderer/adapters/foliate/foliate-engine.ts';
+import type { TocItem } from '../../../src/renderer/application/ports/reader-engine.ts';
+import type { MountedApp } from '../../../src/renderer/ui/app.tsx';
+import { DEFAULT_SETTINGS } from '../../../src/shared/constants.ts';
+import type { Result } from '../../../src/shared/result.ts';
+import type { Book } from '../../../src/shared/types/book.ts';
+import type { AppError } from '../../../src/shared/types/errors.ts';
+import type { BookId, IsoDateTime } from '../../../src/shared/types/ids.ts';
+import type { Settings, Theme } from '../../../src/shared/types/settings.ts';
+import { repositoryRoot } from '../../engine/support/sp02-common.ts';
+
+// 読書の画面（S-02）の UI 試験の足場（テスト計画書§5.7）。
+// Vite の開発サーバーが配るアプリ（`mountApp`）を、ページの中で import() して、実物のアダプタ（FoliateEngine）と、
+// 合成EPUB（F-03）で動かす。
+//
+// あえてやらなかったこと：
+// - 試験専用の HTML を、開発サーバーに足すこと。Vite の root（src/renderer）に、試験のためだけの入口が増え、
+//   本番のビルドにも混ざりうる。エンジン契約試験（tests/engine/support/engine-harness.ts）と同じく、
+//   `page.goto('/')` のあとで、ページの中から import() する。
+// - 窓口（ReaderService）に、移動の操作を足すこと。移動は、目次のパネル（M3-11）が必要とするときに足す。
+//   試験は、窓口が作ったエンジンを、`window.readerApp.engine()` で受け取って、直接動かす。
+
+/** 試験が使う合成EPUB。 */
+const BOOK_FILE = 'F-03';
+
+/** Vite の root（src/renderer）から見た、アプリの部品の場所。 */
+const APP_URL = '/ui/app.tsx';
+const THEME_URL = '/ui/theme.ts';
+const MEMORY_URL = '/adapters/memory/memory-ports.ts';
+const ADAPTER_URL = '/adapters/foliate/foliate-engine.ts';
+
+/** 試験用のアプリを描く入れ物の `data-testid`。 */
+export const APP_UNDER_TEST = 'app-under-test';
+
+/** ページの中に置く、試験用のアプリ。 */
+export interface ReaderAppHandle {
+  mounted: MountedApp;
+  /** 本の番号（中身の SHA-256）。 */
+  bookId: BookId;
+  /** 窓口が作ったエンジン。画面が一度も開かれていなければ、まだ無い（null）。 */
+  engine: () => FoliateEngine | null;
+}
+
+declare global {
+  interface Window {
+    readerApp: ReaderAppHandle;
+  }
+}
+
+/** 期待値のJSON（F-03.expected.json）のうち、この試験が使う部分。 */
+export interface ExpectedBook {
+  title: string;
+  creators: string[];
+  toc: ExpectedTocItem[];
+}
+
+export interface ExpectedTocItem {
+  title: string;
+  href: string;
+  children: ExpectedTocItem[];
+}
+
+function generatedUrl(testInfo: TestInfo, name: string): string {
+  return `/@fs${repositoryRoot(testInfo)}/tests/fixtures/generated/${name}`;
+}
+
+/** 合成EPUBの期待値。本の書名と、目次は、ここから読む（試験の対象のコードに頼らない、独立した正解）。 */
+export async function loadExpectedBook(page: Page, testInfo: TestInfo): Promise<ExpectedBook> {
+  const response = await page.request.get(generatedUrl(testInfo, `${BOOK_FILE}.expected.json`));
+  expect(
+    response.ok(),
+    `${BOOK_FILE}.expected.json が取れる（Playwright の globalSetup が生成する）`,
+  ).toBe(true);
+  return (await response.json()) as ExpectedBook;
+}
+
+interface InstallArguments {
+  epubUrl: string;
+  settings: Settings;
+  book: { title: string; authors: string[]; originalFileName: string };
+  appUrl: string;
+  themeUrl: string;
+  memoryUrl: string;
+  adapterUrl: string;
+  containerTestId: string;
+}
+
+/**
+ * アプリを読み込み、画面いっぱいの入れ物に描く。`page.evaluate` に渡して、ブラウザの中で動かすので、外側の変数は
+ * 使えない（引数だけ）。本の番号は、取り込みと同じく、中身の SHA-256（16進64文字）。
+ */
+async function installReaderApp(args: InstallArguments): Promise<string> {
+  const app = (await import(args.appUrl)) as typeof import('../../../src/renderer/ui/app.tsx');
+  const theme = (await import(args.themeUrl)) as typeof import('../../../src/renderer/ui/theme.ts');
+  const memory = (await import(
+    args.memoryUrl
+  )) as typeof import('../../../src/renderer/adapters/memory/memory-ports.ts');
+  const adapter = (await import(
+    args.adapterUrl
+  )) as typeof import('../../../src/renderer/adapters/foliate/foliate-engine.ts');
+
+  const response = await fetch(args.epubUrl);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const id = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('') as BookId;
+  const book: Book = {
+    id,
+    title: args.book.title,
+    authors: args.book.authors,
+    language: 'ja',
+    pageProgressionDirection: 'default',
+    coverPath: null,
+    originalFileName: args.book.originalFileName,
+    fileSize: bytes.length,
+    importedAt: '2026-01-01T00:00:00.000Z' as IsoDateTime,
+    lastOpenedAt: null,
+  };
+
+  let created: FoliateEngine | null = null;
+  const ports = memory.createMemoryPorts({
+    books: [{ book, epub: bytes }],
+    createEngine: () => {
+      created = new adapter.FoliateEngine();
+      return created;
+    },
+  });
+
+  // main.tsx のアプリ（仮の表示）も、同じページにある。その上に、画面いっぱいに重ねる
+  const container = document.createElement('div');
+  container.dataset.testid = args.containerTestId;
+  container.style.position = 'fixed';
+  container.style.inset = '0';
+  container.style.zIndex = '10';
+  document.body.append(container);
+
+  const mounted = app.mountApp(container, {
+    ports,
+    settings: args.settings,
+    root: document.documentElement,
+    appearance: window.matchMedia(theme.DARK_APPEARANCE_QUERY),
+  });
+  window.readerApp = { mounted, bookId: id, engine: () => created };
+  return id;
+}
+
+export interface BootOptions {
+  /** 設定のテーマ。「システム」にしない（main.tsx のアプリと、同じ属性を取り合うため。テスト計画書§5.7）。 */
+  theme: Theme;
+  /** 設定の、テーマ以外の値の上書き。 */
+  settings?: Partial<Settings>;
+}
+
+/** ページを開き直し、F-03 を蔵書に1冊だけ持つアプリを、入れ物に描く。本の番号を返す。 */
+export async function bootReaderApp(
+  page: Page,
+  testInfo: TestInfo,
+  options: BootOptions,
+): Promise<BookId> {
+  const expected = await loadExpectedBook(page, testInfo);
+  await page.goto('/');
+  const id = await page.evaluate(installReaderApp, {
+    epubUrl: generatedUrl(testInfo, `${BOOK_FILE}.epub`),
+    settings: { ...DEFAULT_SETTINGS, ...options.settings, theme: options.theme },
+    book: {
+      title: expected.title,
+      authors: expected.creators,
+      originalFileName: `${BOOK_FILE}.epub`,
+    },
+    appUrl: APP_URL,
+    themeUrl: THEME_URL,
+    memoryUrl: MEMORY_URL,
+    adapterUrl: ADAPTER_URL,
+    containerTestId: APP_UNDER_TEST,
+  });
+  return id as BookId;
+}
+
+/** 試験用のアプリの中の、部品。ページには、main.tsx のアプリの仮の表示も残るので、入れ物の中から探す。 */
+export interface ReaderLocators {
+  root: Locator;
+  screen: Locator;
+  topBar: Locator;
+  progressBar: Locator;
+  back: Locator;
+  title: Locator;
+  view: Locator;
+  chapter: Locator;
+  progress: Locator;
+  hello: Locator;
+}
+
+export function readerLocators(page: Page): ReaderLocators {
+  const root = page.getByTestId(APP_UNDER_TEST);
+  return {
+    root,
+    screen: root.getByTestId('reader-screen'),
+    topBar: root.getByTestId('reader-top-bar'),
+    progressBar: root.getByTestId('reader-progress-bar'),
+    back: root.getByTestId('back-to-library'),
+    title: root.getByTestId('book-title'),
+    view: root.getByTestId('reader-view'),
+    chapter: root.getByTestId('chapter-title'),
+    progress: root.getByTestId('progress'),
+    hello: root.getByTestId('hello'),
+  };
+}
+
+/** 画面をまたぐ操作 `openBook`（詳細設計§11.5）。蔵書の画面（M3-03）が呼ぶのと同じ道を通る。 */
+export function openBook(page: Page): Promise<{ ok: boolean; error?: AppError }> {
+  return page.evaluate(async () => {
+    const result: Result<unknown, AppError> = await window.readerApp.mounted.actions.openBook(
+      window.readerApp.bookId,
+    );
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  });
+}
+
+/**
+ * 開いている本の目次（読書のストア）から、見出しが `label` の項目を探し、その href へ、窓口が作ったエンジンで
+ * 移動する。href は、本が開いたときにエンジンが返したものを使う（本の中のパスは、foliate-js が `EPUB/` を付けた形で
+ * 返す。期待値のJSONの href とは、前置きが違う）。見出しは、期待値のJSONから渡す。
+ */
+export function goToTocItem(page: Page, label: string): Promise<{ found: boolean; ok: boolean }> {
+  return page.evaluate(async (target) => {
+    const engine = window.readerApp.engine();
+    if (engine === null) throw new Error('エンジンが、まだ作られていない');
+    const find = (items: TocItem[]): TocItem | undefined => {
+      for (const item of items) {
+        if (item.label === target) return item;
+        const inner = find(item.children);
+        if (inner !== undefined) return inner;
+      }
+      return undefined;
+    };
+    const item = find(window.readerApp.mounted.stores.reader.getState().toc);
+    if (item === undefined) return { found: false, ok: false };
+    const result = await engine.goToHref(item.href);
+    return { found: true, ok: result.ok };
+  }, label);
+}
+
+/** 進捗の表示（「42%」）の数値。表示が「N%」の形でなければ、失敗にする。 */
+export async function progressPercent(progress: Locator): Promise<number> {
+  const text = (await progress.textContent()) ?? '';
+  const match = /^(\d+)%$/.exec(text);
+  if (match?.[1] === undefined) throw new Error(`進捗の表示が「N%」の形でない：${text}`);
+  return Number(match[1]);
+}

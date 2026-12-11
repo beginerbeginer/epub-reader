@@ -10,3 +10,17 @@ body {
   font-family: var(--font-ui);
   font-size: var(--font-size-ui);
 }
+
+/*
+ * アプリは、ウインドウいっぱいに描く（読書の画面が、高さいっぱいに、上部バー・本文・下部の進捗を並べるため）。
+ * `body` の既定の余白（8px）は、ウインドウの端に隙間を作るので、なくす。
+ */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}
