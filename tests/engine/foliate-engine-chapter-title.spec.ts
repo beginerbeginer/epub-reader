@@ -1,0 +1,575 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import type {
+  EngineOpened,
+  Relocation,
+  TocItem,
+} from '../../src/renderer/application/ports/reader-engine.ts';
+import {
+  bootEngine,
+  closeBook,
+  engineBookUrl,
+  eventCount,
+  goToHref,
+  openBook,
+  quiet,
+  recordedRelocations,
+  relocationsSince,
+  turn,
+  type EngineScreen,
+} from './support/engine-harness.ts';
+import { registerPageErrorGuard } from './support/sp02-common.ts';
+
+// アダプタ（FoliateEngine。M3-06f）の、章名（`Relocation.chapterTitle`）。詳細設計§5.4「章名」、テスト計画書§5.6。
+// 章名は、その通知の `cfi`（保存する位置）にある、目次の項目の名前になる。実物の foliate-js を、Chromium で、アダプタを
+// 通して動かす。
+//
+// 規則の確かめかたは、2つある。①実物の本（F-03）：目次の項目へ移動して、項目の場所（`jump` の `cfi`）を集め、読み進めて
+// 届く通知のすべてで、章名が「通知の `cfi` と同じか手前にある項目のうち、いちばん後ろの名前」になることを見る。規則は、
+// `compareCfi` と、項目の場所だけで書く。②作り物の文書（このファイルの後半）：画面の大きさに依らず、決まった形を作れる。
+//
+// あえてやらなかったこと：
+// - 頁の数や、頁ごとの章名の並びを、断定すること。フォントと画面の大きさで変わる。確かめるのは、「通知の位置と、章名が、
+//   食い違わないこと」と、不具合（#152）が出た大きさ（1280×800）で、章の先頭の頁が、章の名前になること。
+// - 目次の走査を、試験の中で作り直すこと。アダプタと同じ書き方になり、同じ間違いも、同じように通ってしまう。位置の
+//   先後だけで書いた規則と照らす。
+// - 画面の大きさを、タイトルに埋め込んだ1つの試験で回すこと。`pnpm check:trace` が、タイトルを、そのまま文字列として
+//   読むため。大きさごとに、別の試験にする。
+
+/** 目次の項目（F-03）。読む順。 */
+const LABELS = [
+  '第1章 港の朝',
+  '第2章 海沿いの道',
+  '2.1 砂浜',
+  '2.2 岬へ',
+  '2.3 帰りの船',
+  '第3章 夜の窓',
+] as const;
+
+type Label = (typeof LABELS)[number];
+
+/** 第2章の先頭の頁に、節（2.1）の見出しが入る大きさ（不具合 #152 が出た、UI の試験と同じ大きさ）。 */
+const WIDE: EngineScreen = { width: 1280, height: 800 };
+/** 既定の大きさ（SP-00〜SP-02 の試験と同じ）。 */
+const MIDDLE: EngineScreen = { width: 800, height: 600 };
+/** 小さい画面。頁が多く、節の見出しが、頁の途中に来る頁と、先頭に来る頁が、どちらも出る。 */
+const SMALL: EngineScreen = { width: 480, height: 360 };
+
+/** 頁を進める回数の上限。第3章へ入るまでに、これを超えたら、止まらない不具合として失敗にする。 */
+const MAX_TURNS = 80;
+
+/** 目次の見出しを、読む順に並べる。階層の中も、親のあとに続けて並べる。 */
+function labelsOf(toc: TocItem[]): string[] {
+  return toc.flatMap((item) => [item.label, ...labelsOf(item.children)]);
+}
+
+/** 目次の見出しから、移動先（href）を探す。階層の中も探す。 */
+function findHref(toc: TocItem[], label: string): string | undefined {
+  for (const item of toc) {
+    if (item.label === label) return item.href;
+    const inChildren = findHref(item.children, label);
+    if (inChildren !== undefined) return inChildren;
+  }
+  return undefined;
+}
+
+function hrefOf(toc: TocItem[], label: string): string {
+  const found = findHref(toc, label);
+  if (found === undefined) throw new Error(`目次に、${label} が無い`);
+  return found;
+}
+
+/** 本を開き、組み直しの通知が済むまで待つ。開けなかったら、試験を失敗にする。 */
+async function openAndSettle(
+  page: Page,
+  testInfo: TestInfo,
+  lastLocation?: string,
+): Promise<EngineOpened> {
+  const result = await openBook(page, engineBookUrl(testInfo, 'F-03'), lastLocation);
+  if (!result.ok) throw new Error(`開けなかった：${JSON.stringify(result.error)}`);
+  await quiet(page);
+  return result.value;
+}
+
+/** 目次の項目の場所（移動先の始点の位置）。 */
+interface Anchor {
+  label: Label;
+  cfi: string;
+}
+
+/** 目次の項目へ、読む順に移動し、`jump` の章名と、場所（`jump` の位置）を集める。 */
+async function visitEveryItem(
+  page: Page,
+  toc: TocItem[],
+): Promise<{ anchors: Anchor[]; jumpTitles: Record<string, string | null> }> {
+  expect(labelsOf(toc), 'F-03 の目次は、この試験が前提にしている項目と順').toStrictEqual([
+    ...LABELS,
+  ]);
+  const anchors: Anchor[] = [];
+  const jumpTitles: Record<string, string | null> = {};
+  for (const label of LABELS) {
+    const before = await eventCount(page);
+    const moved = await goToHref(page, hrefOf(toc, label));
+    await quiet(page);
+    expect(moved.ok, `${label} へ移動できる`).toBe(true);
+    const jumps = (await relocationsSince(page, before)).filter(
+      (relocation) => relocation.cause === 'jump',
+    );
+    const [jump] = jumps;
+    expect(jumps, `${label} へ移動した jump は1回`).toHaveLength(1);
+    if (jump === undefined) throw new Error('jump が届かなかった');
+    anchors.push({ label, cfi: jump.cfi });
+    jumpTitles[label] = jump.chapterTitle;
+  }
+  return { anchors, jumpTitles };
+}
+
+/** 項目ごとの、期待する章名。移動先は項目の見出しなので、章名は、その項目の名前になる。 */
+const EXPECTED_JUMP_TITLES: Record<Label, Label> = {
+  '第1章 港の朝': '第1章 港の朝',
+  '第2章 海沿いの道': '第2章 海沿いの道',
+  '2.1 砂浜': '2.1 砂浜',
+  '2.2 岬へ': '2.2 岬へ',
+  '2.3 帰りの船': '2.3 帰りの船',
+  '第3章 夜の窓': '第3章 夜の窓',
+};
+
+/**
+ * 通知の位置にある項目の名前（期待値）。項目の場所が、通知の位置と同じか手前のものの、いちばん後ろ。
+ * 比べるのは `compareCfi`（文書の順）。目次の走査は、ここでは作らない。
+ */
+async function expectedTitles(
+  page: Page,
+  anchors: Anchor[],
+  cfis: string[],
+): Promise<(Label | null)[]> {
+  const counts = await page.evaluate(
+    ({ places, targets }) => {
+      const { engine } = window.engineHarness;
+      return targets.map(
+        (target) =>
+          places.filter((place) => engine.compareCfi(place as never, target as never) <= 0).length,
+      );
+    },
+    { places: anchors.map((anchor) => anchor.cfi), targets: cfis },
+  );
+  return counts.map((count) => anchors[count - 1]?.label ?? null);
+}
+
+/** これまでに届いた位置の通知のすべてで、章名が、通知の位置にある項目の名前になっている。 */
+async function expectTitlesFollowPositions(page: Page, anchors: Anchor[]): Promise<Relocation[]> {
+  const relocations = await recordedRelocations(page);
+  expect(relocations.length, '通知が届いている').toBeGreaterThan(0);
+  const expected = await expectedTitles(
+    page,
+    anchors,
+    relocations.map((relocation) => relocation.cfi),
+  );
+  expect(
+    relocations.map((relocation) => relocation.chapterTitle),
+    '章名は、通知の位置（cfi）にある項目の名前',
+  ).toStrictEqual(expected);
+  return relocations;
+}
+
+/** 第2章の先頭から、頁を1つずつ進めて、第3章へ入るまで読む。 */
+async function readThroughChapterTwo(page: Page, toc: TocItem[]): Promise<number> {
+  const moved = await goToHref(page, hrefOf(toc, '第2章 海沿いの道'));
+  expect(moved.ok).toBe(true);
+  await quiet(page);
+  let turns = 0;
+  let sectionIndex = 1;
+  while (sectionIndex === 1 && turns < MAX_TURNS) {
+    const before = await eventCount(page);
+    await turn(page, 'next');
+    turns += 1;
+    await quiet(page);
+    sectionIndex = (await relocationsSince(page, before)).at(-1)?.sectionIndex ?? 1;
+  }
+  expect(sectionIndex, `${String(MAX_TURNS)}回以内に、第3章へ入る`).toBe(2);
+  return turns;
+}
+
+async function checkJumpTitles(
+  page: Page,
+  testInfo: TestInfo,
+  screen: EngineScreen,
+): Promise<void> {
+  await bootEngine(page, screen);
+  const opened = await openAndSettle(page, testInfo);
+
+  const { jumpTitles } = await visitEveryItem(page, opened.toc);
+
+  expect(jumpTitles, '目次の項目へ移動すると、章名は、その項目の名前').toStrictEqual(
+    EXPECTED_JUMP_TITLES,
+  );
+}
+
+async function checkReadingThrough(
+  page: Page,
+  testInfo: TestInfo,
+  screen: EngineScreen,
+): Promise<void> {
+  await bootEngine(page, screen);
+  const opened = await openAndSettle(page, testInfo);
+  const { anchors } = await visitEveryItem(page, opened.toc);
+
+  const turns = await readThroughChapterTwo(page, opened.toc);
+
+  const relocations = await expectTitlesFollowPositions(page, anchors);
+  const titlesWhileReading = relocations
+    .filter((relocation) => relocation.cause === 'user' && relocation.sectionIndex === 1)
+    .map((relocation) => relocation.chapterTitle);
+  expect(
+    titlesWhileReading.length,
+    `頁を ${String(turns)} 回めくって、第2章の通知が届く`,
+  ).toBeGreaterThan(0);
+  // 節の見出しを過ぎた頁の通知が、実際に届いている（読み進めた頁が、見出しの手前で終わっていない）。
+  // 章の名前が、届いた通知の中に出る順は、断定しない。章をまたぐとき、foliate-js は、いったん、その章の先頭の位置を
+  // 通知する（`user`。章の先頭なので、章の名前でよい）。順の正しさは、上の「位置にある項目」の規則が、すべての通知で見る
+  expect(
+    [...new Set(titlesWhileReading)],
+    '第2章を読み進めて、節（2.1・2.2・2.3）の見出しを過ぎた頁の通知が、届く',
+  ).toEqual(expect.arrayContaining(['2.1 砂浜', '2.2 岬へ', '2.3 帰りの船']));
+}
+
+test.describe('FoliateEngine：章名（目次の項目へ移動したとき）', () => {
+  registerPageErrorGuard();
+
+  test('800×600：目次の項目へ移動すると、jump の章名は、その項目の名前になる @AC-07', async ({
+    page,
+  }, testInfo) => {
+    await checkJumpTitles(page, testInfo, MIDDLE);
+  });
+
+  test('1280×800：目次の項目へ移動すると、jump の章名は、その項目の名前になる。第2章の先頭の頁に節の見出しが入っても、第2章の名前 @AC-07', async ({
+    page,
+  }, testInfo) => {
+    await checkJumpTitles(page, testInfo, WIDE);
+  });
+
+  test('480×360：目次の項目へ移動すると、jump の章名は、その項目の名前になる @AC-07', async ({
+    page,
+  }, testInfo) => {
+    await checkJumpTitles(page, testInfo, SMALL);
+  });
+});
+
+test.describe('FoliateEngine：章名（頁を進めて読むとき）', () => {
+  registerPageErrorGuard();
+
+  test('1280×800：第2章を頁ごとに読み進めても、届く通知のすべてで、章名は、通知の位置にある項目の名前になる @AC-07', async ({
+    page,
+  }, testInfo) => {
+    await checkReadingThrough(page, testInfo, WIDE);
+  });
+
+  test('480×360：第2章を頁ごとに読み進めても、届く通知のすべてで、章名は、通知の位置にある項目の名前になる @AC-07', async ({
+    page,
+  }, testInfo) => {
+    await checkReadingThrough(page, testInfo, SMALL);
+  });
+
+  test('1280×800：保存した位置で開き直しても、最初の通知から、章名は、通知の位置にある項目の名前になる @AC-07 @AC-29', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page, WIDE);
+    const opened = await openAndSettle(page, testInfo);
+    const { anchors } = await visitEveryItem(page, opened.toc);
+    const saved = anchors.find((anchor) => anchor.label === '2.2 岬へ');
+    if (saved === undefined) throw new Error('2.2 の場所が集まらなかった');
+
+    await closeBook(page);
+    const reopened = await openAndSettle(page, testInfo, saved.cfi);
+
+    expect(reopened.positionRestore).toBe('restored');
+    const relocations = await expectTitlesFollowPositions(page, anchors);
+    expect(
+      relocations.at(-1)?.chapterTitle,
+      '開き直して落ち着いた位置の章名は、2.2 の見出しの頁',
+    ).toMatch(/^(2\.1 砂浜|2\.2 岬へ)$/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 作り物の文書：章名を決める部品（chapter-titles.ts）を、ページの中で、直接動かす。
+// 画面の大きさに依らず、決まった形（見出しを包む要素、空白だけの文字列、空の目印）を作れる。
+// ---------------------------------------------------------------------------------------------
+
+/** 部品の置き場所。Vite の root は src/renderer。 */
+const CHAPTER_TITLES_URL = '/adapters/foliate/chapter-titles.ts';
+
+/** 作り物の目次の項目。 */
+interface FakeTocItem {
+  label: string;
+  href: string;
+  subitems?: FakeTocItem[];
+}
+
+/**
+ * 位置の指定。`element` は、その要素の中の、`offset` 番目の子の手前（要素の頭は 0）。`text` は、その要素の最初の文字列の、
+ * `offset` 文字目。範囲の終わりは、いつも本文の終わり（見えている範囲は、頁の終わりまで届く）。
+ */
+type FakePosition = { element: string; offset: number } | { text: string; offset: number };
+
+interface FakeScenario {
+  toc: FakeTocItem[];
+  /** spine の章の id（目次の `href` のファイルの部分）。 */
+  sections: string[];
+  /** 表示している章の番号。 */
+  index: number;
+  /** 表示している章の `<body>` の中身。 */
+  body: string;
+  /** 位置。`null` は、位置が無い通知。 */
+  position: FakePosition | null;
+}
+
+/** 作り物の文書の、決めた位置にある項目の名前。部品が作れないときは、`'<道具なし>'`。 */
+async function titleInFakeDocument(page: Page, scenario: FakeScenario): Promise<string | null> {
+  await page.goto('/');
+  return page.evaluate(
+    async ({ url, target }) => {
+      const { createChapterTitles } = (await import(
+        url
+      )) as typeof import('../../src/renderer/adapters/foliate/chapter-titles.ts');
+      const doc = new DOMParser().parseFromString(
+        `<!doctype html><html><body>${target.body}</body></html>`,
+        'text/html',
+      );
+      const titles = await createChapterTitles({
+        toc: target.toc,
+        sections: target.sections.map((id) => ({ id })),
+        splitTOCHref: (href) => href?.split('#') ?? [],
+        getTOCFragment: (owner, id) => (id === undefined ? null : owner.getElementById(id)),
+      });
+      if (titles === null) return '<道具なし>';
+      if (target.position === null) return titles.titleAt(target.index, undefined);
+
+      const range = doc.createRange();
+      const position = target.position;
+      if ('element' in position) {
+        const element = doc.querySelector(position.element);
+        if (element === null) throw new Error(`${position.element} が無い`);
+        range.setStart(element, position.offset);
+      } else {
+        const element = doc.querySelector(position.text);
+        const node = element?.firstChild;
+        if (node?.nodeType !== 3) throw new Error(`${position.text} の最初の子が、文字列ではない`);
+        range.setStart(node, position.offset);
+      }
+      range.setEnd(doc.body, doc.body.childNodes.length);
+      return titles.titleAt(target.index, range);
+    },
+    { url: CHAPTER_TITLES_URL, target: scenario },
+  );
+}
+
+/** 章A（節A1・節A2を持つ）と、章B の目次。 */
+const FAKE_TOC: FakeTocItem[] = [
+  {
+    label: '章A',
+    href: 'a.xhtml',
+    subitems: [
+      { label: '節A1', href: 'a.xhtml#s1' },
+      { label: '節A2', href: 'a.xhtml#s2' },
+    ],
+  },
+  { label: '章B', href: 'b.xhtml#bs' },
+];
+
+const FAKE_SECTIONS = ['a.xhtml', 'b.xhtml'];
+
+/** 平らな章（見出しと段落が、本文の直下に並ぶ）。 */
+const FLAT_BODY = [
+  '<h1 id="a">章A</h1>',
+  '<p id="p1">一つ目の段落</p>',
+  '<h2 id="s1">節A1</h2>',
+  '<p id="p2">二つ目の段落</p>',
+  '<h2 id="s2">節A2</h2>',
+  '<p id="p3">三つ目の段落</p>',
+].join('\n');
+
+test.describe('章名を決める部品（作り物の文書）', () => {
+  registerPageErrorGuard();
+
+  test('節の見出しが、見えている範囲の始点より後ろにあるあいだは、手前の項目の名前（範囲の終わりまでに、節が2つ入っていても） @AC-07', async ({
+    page,
+  }) => {
+    const title = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: FLAT_BODY,
+      position: { text: '#p1', offset: 0 },
+    });
+
+    expect(title).toBe('章A');
+  });
+
+  test('始点が、節の見出しの文字の先頭・途中・要素の頭にあるとき、その節の名前 @AC-07', async ({
+    page,
+  }) => {
+    const at = async (position: FakePosition): Promise<string | null> =>
+      titleInFakeDocument(page, {
+        toc: FAKE_TOC,
+        sections: FAKE_SECTIONS,
+        index: 0,
+        body: FLAT_BODY,
+        position,
+      });
+
+    expect(await at({ text: '#s1', offset: 0 }), '見出しの文字の先頭').toBe('節A1');
+    expect(await at({ text: '#s1', offset: 2 }), '見出しの文字の途中').toBe('節A1');
+    expect(await at({ element: '#s2', offset: 0 }), '見出しの要素の頭').toBe('節A2');
+    expect(await at({ text: '#p2', offset: 0 }), '見出しのすぐ後ろの段落').toBe('節A1');
+  });
+
+  test('見出しを包む要素の頭が、始点のとき、その見出しの名前（包む要素の頭と、見出しの頭を、別の点として数えない） @AC-07', async ({
+    page,
+  }) => {
+    const title = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: [
+        '<h1 id="a">章A</h1>',
+        '<section id="w1"><h2 id="s1">節A1</h2><p>段落</p></section>',
+        '<section id="w2"><h2 id="s2">節A2</h2><p>段落</p></section>',
+      ].join('\n'),
+      position: { element: '#w2', offset: 0 },
+    });
+
+    expect(title).toBe('節A2');
+  });
+
+  test('見出しの前に、空白だけの文字列（改行・インデント）があっても、その見出しの名前 @AC-07', async ({
+    page,
+  }) => {
+    const title = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: [
+        '<h1 id="a">章A</h1>',
+        '<section id="w1">\n    <h2 id="s1">節A1</h2>\n    <p>段落</p>\n</section>',
+        '<h2 id="s2">節A2</h2>',
+      ].join('\n'),
+      position: { element: '#w1', offset: 0 },
+    });
+
+    expect(title).toBe('節A1');
+  });
+
+  test('目次の項目が指す要素が空（目印だけ）のとき、その次の文字の場所が、項目の場所 @AC-07', async ({
+    page,
+  }) => {
+    const at = async (position: FakePosition): Promise<string | null> =>
+      titleInFakeDocument(page, {
+        toc: FAKE_TOC,
+        sections: FAKE_SECTIONS,
+        index: 0,
+        body: [
+          '<h1 id="a">章A</h1>',
+          '<p id="p1">一つ目の段落</p>',
+          '<section id="w1"><a id="s1"></a><p id="p2">二つ目の段落</p></section>',
+          '<h2 id="s2">節A2</h2>',
+        ].join('\n'),
+        position,
+      });
+
+    expect(await at({ element: '#w1', offset: 0 }), '目印を含む要素の頭').toBe('節A1');
+    expect(await at({ text: '#p1', offset: 0 }), '目印より前の段落').toBe('章A');
+  });
+
+  test('本文の中の script・style の文字を、最初の文字として数えない @AC-07', async ({ page }) => {
+    const title = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: [
+        '<h1 id="a">章A</h1>',
+        '<section id="w1"><style>p { color: red; }</style><script>var x = 1;</script><h2 id="s1">節A1</h2></section>',
+        '<h2 id="s2">節A2</h2>',
+      ].join('\n'),
+      position: { element: '#w1', offset: 0 },
+    });
+
+    expect(title).toBe('節A1');
+  });
+
+  test('章の中に、位置より前の項目が無いとき、手前の章の最後の項目を引き継ぐ。見出しに届いたら、その章の名前 @AC-07', async ({
+    page,
+  }) => {
+    const at = async (position: FakePosition): Promise<string | null> =>
+      titleInFakeDocument(page, {
+        toc: FAKE_TOC,
+        sections: FAKE_SECTIONS,
+        index: 1,
+        body: '<p id="intro">導入</p>\n<h1 id="bs">章B</h1>\n<p id="p1">段落</p>',
+        position,
+      });
+
+    expect(await at({ text: '#intro', offset: 0 }), '見出しより前').toBe('節A2');
+    expect(await at({ text: '#bs', offset: 0 }), '見出しの頭').toBe('章B');
+    expect(await at({ text: '#p1', offset: 0 }), '見出しより後').toBe('章B');
+  });
+
+  test('目次の最初の項目より前の章（項目も、引き継ぐ項目も無い）と、位置が無い通知は、null @AC-07', async ({
+    page,
+  }) => {
+    const beforeToc = await titleInFakeDocument(page, {
+      toc: [{ label: '章A', href: 'a.xhtml' }],
+      sections: ['cover.xhtml', 'a.xhtml'],
+      index: 0,
+      body: '<p id="p1">表紙</p>',
+      position: { text: '#p1', offset: 0 },
+    });
+    const noPosition = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: FLAT_BODY,
+      position: null,
+    });
+
+    expect(beforeToc, '目次の最初の項目より前の章').toBeNull();
+    expect(noPosition, '位置が無い').toBeNull();
+  });
+
+  test('目次を引く道具が足りない本（splitTOCHref・getTOCFragment・sections が無い）は、道具を作らない（章名は null になる） @AC-07', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const created = await page.evaluate(async (url) => {
+      const { createChapterTitles } = (await import(
+        url
+      )) as typeof import('../../src/renderer/adapters/foliate/chapter-titles.ts');
+      const toc = [{ label: '章A', href: 'a.xhtml' }];
+      return {
+        withoutSections: await createChapterTitles({
+          toc,
+          splitTOCHref: (href) => href?.split('#') ?? [],
+          getTOCFragment: () => null,
+        }),
+        withoutSplit: await createChapterTitles({
+          toc,
+          sections: [{ id: 'a.xhtml' }],
+          getTOCFragment: () => null,
+        }),
+        withoutFragment: await createChapterTitles({
+          toc,
+          sections: [{ id: 'a.xhtml' }],
+          splitTOCHref: (href) => href?.split('#') ?? [],
+        }),
+        noBook: await createChapterTitles(undefined),
+      };
+    }, CHAPTER_TITLES_URL);
+
+    expect(created).toStrictEqual({
+      withoutSections: null,
+      withoutSplit: null,
+      withoutFragment: null,
+      noBook: null,
+    });
+  });
+});
