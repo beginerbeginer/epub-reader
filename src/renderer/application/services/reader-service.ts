@@ -1,0 +1,183 @@
+import { err, ok } from '../../../shared/result.ts';
+import type { Result } from '../../../shared/result.ts';
+import type { Book } from '../../../shared/types/book.ts';
+import type { AppError } from '../../../shared/types/errors.ts';
+import type { AnnotationId, BookId } from '../../../shared/types/ids.ts';
+import type { BookUserData } from '../../../shared/types/user-data.ts';
+import type { Ports } from '../ports/ports.ts';
+import type {
+  EngineEvent,
+  EngineOpened,
+  PositionRestore,
+  ReaderEngine,
+  Relocation,
+  SectionInfo,
+  TocItem,
+} from '../ports/reader-engine.ts';
+
+// 読書の窓口（詳細設計§11.2。M3-07a）。本を開く・閉じる手順と、エンジンの通知を画面の状態へ運ぶ仕事を持つ。
+// エンジンのインスタンスは、ここが持つ（ストアには入れない。§11.3）。
+//
+// あえてやらなかったこと：
+// - ストア（`state/`）を直接受け取ること。`application` は `state` を import できない（D-02）。書き込み先の形
+//   （`ReaderSink`）を、ここで決め、`state/reader-sink.ts` が、ストアにつなぐ。
+// - 通知を、サービスの `subscribe` で UI に渡して、UI がストアにつなぐこと。UI が、ストアとサービスの両方を見る仕事が増える。
+// - `open` が失敗したとき、前の本を開き直すこと。エンジン（アダプタ）が、`open` の初めに、前の本を閉じるので、戻せない。
+//   代わりに、エンジンを呼ぶ前にできる失敗（蔵書にない、読書データが読めない）は、前の本を閉じる前に調べる。
+// - まだ使うタスクがない通知（選択・注釈・リンク）を、先に受けること。M4・M3-13 で足す。位置の保存（M3-12a）、
+//   最終閲覧日時の更新（M3-03）も同じ。
+
+export interface OpenedBook {
+  book: Book;
+  toc: TocItem[];
+  userData: BookUserData;
+  /** 位置不明の注釈。注釈を描く M4 まで、空。 */
+  unresolvedHighlightIds: AnnotationId[];
+  /** `ReaderEngine.open` の戻り値（§5.4）を、そのまま渡す。 */
+  positionRestore: PositionRestore;
+}
+
+/** ReaderService が、読書中の画面の状態を書き込む先。`state/reader-sink.ts` が、ストアにつなぐ。 */
+export interface ReaderSink {
+  /** 本が開いた。前の本の状態は、初期値に戻す。 */
+  opened(book: Book, toc: TocItem[]): void;
+  /** 本を閉じた。 */
+  closed(): void;
+  /** 位置の通知。`cause` に関わらず、届いたまま。 */
+  relocated(position: Relocation): void;
+  /** 表示中の文書の組み方向・ページ進行方向。 */
+  sectionChanged(section: SectionInfo): void;
+  /** エンジンの失敗の通知。 */
+  failed(error: AppError): void;
+}
+
+export interface ReaderService {
+  /** 本文を表示する要素（エンジンの入れ物）。UI が1回だけ置く。いつも同じ要素を返す。 */
+  element(): HTMLElement;
+  open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
+  close(): Promise<Result<void, AppError>>;
+}
+
+export interface ReaderServiceDeps {
+  ports: Ports;
+  sink: ReaderSink;
+}
+
+/** エンジンが出した例外を、`ENGINE` の失敗にする。`detail` は、ログ用（画面には出さない）。 */
+function engineFailure(error: unknown): AppError {
+  const kind = error instanceof Error ? error.name : 'Error';
+  const message = error instanceof Error ? error.message : String(error);
+  return { code: 'ENGINE', detail: `${kind}: ${message}` };
+}
+
+export function createReaderService({ ports, sink }: ReaderServiceDeps): ReaderService {
+  /** はじめて要るときに作る。 */
+  let engine: ReaderEngine | null = null;
+  /** いま開いている本の通知を、聞くのをやめる関数。本が開いていなければ `null`。 */
+  let stopListening: (() => void) | null = null;
+  /** `open`・`close` を、呼んだ順に1つずつ動かすための列。末尾は、最後に動いた呼び出しが終わる約束。 */
+  let queue: Promise<void> = Promise.resolve();
+
+  const engineOf = (): ReaderEngine => {
+    engine ??= ports.createEngine();
+    return engine;
+  };
+
+  /** 失敗しても、あとの呼び出しは動く。失敗は、結果を受け取った呼び出し側に、そのまま渡る。 */
+  function serialize<T>(job: () => Promise<T>): Promise<T> {
+    const result = queue.then(job);
+    queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  function forward(event: EngineEvent): void {
+    switch (event.type) {
+      case 'relocate':
+        sink.relocated(event.relocation);
+        break;
+      case 'section-change':
+        sink.sectionChanged(event.section);
+        break;
+      case 'error':
+        sink.failed(event.error);
+        break;
+      default:
+        // まだ使うタスクがない通知（選択・注釈・リンク）
+        break;
+    }
+  }
+
+  /** 聞くのをやめ、書き込み先に知らせ、エンジンを閉じる。エンジンの例外は、失敗にして返す（片付けは済んでいる）。 */
+  async function closeNow(): Promise<Result<void, AppError>> {
+    if (stopListening !== null) {
+      stopListening();
+      stopListening = null;
+      sink.closed();
+    }
+    if (engine === null) return ok(undefined);
+    try {
+      await engine.close();
+      return ok(undefined);
+    } catch (error) {
+      return err(engineFailure(error));
+    }
+  }
+
+  async function openNow(bookId: BookId): Promise<Result<OpenedBook, AppError>> {
+    // エンジンを呼ぶ前にできる失敗は、前の本を閉じる前に調べる（失敗しても、開いている本をそのままにする）
+    const library = await ports.storage.loadLibrary();
+    if (!library.ok) return library;
+    const book = library.value.find((candidate) => candidate.id === bookId);
+    if (book === undefined) return err({ code: 'NOT_FOUND', detail: '蔵書にない本' });
+    const userData = await ports.storage.loadUserData(bookId);
+    if (!userData.ok) return userData;
+
+    const target = engineOf();
+    if (stopListening !== null) {
+      // 前の本の片付けの失敗は、知らせるだけにして、次の本を開く（エンジンは、`open` の初めに、残りを片付ける）
+      const closed = await closeNow();
+      if (!closed.ok) sink.failed(closed.error);
+    }
+
+    // 開いている最中に届く通知（章の組み方向、最初の位置）は、開けたあとに、書き込み先へ渡す
+    const pending: EngineEvent[] = [];
+    let live = false;
+    const stop = target.subscribe((event) => {
+      if (live) forward(event);
+      else pending.push(event);
+    });
+
+    let opened: Result<EngineOpened, AppError>;
+    try {
+      opened = await target.open(ports.storage.bookUrl(bookId));
+    } catch (error) {
+      stop();
+      return err(engineFailure(error));
+    }
+    if (!opened.ok) {
+      stop();
+      return opened;
+    }
+
+    stopListening = stop;
+    sink.opened(book, opened.value.toc);
+    for (const event of pending) forward(event);
+    live = true;
+    return ok({
+      book,
+      toc: opened.value.toc,
+      userData: userData.value,
+      unresolvedHighlightIds: [],
+      positionRestore: opened.value.positionRestore,
+    });
+  }
+
+  return {
+    element: () => engineOf().element(),
+    open: (bookId) => serialize(() => openNow(bookId)),
+    close: () => serialize(closeNow),
+  };
+}

@@ -1,0 +1,608 @@
+import { describe, expect, it, vi } from 'vitest';
+import { FakeEngine } from '../../src/renderer/adapters/fake-engine/fake-engine.ts';
+import type { FakeEngineOptions } from '../../src/renderer/adapters/fake-engine/fake-engine.ts';
+import { createMemoryPorts } from '../../src/renderer/adapters/memory/memory-ports.ts';
+import type { MemorySeed } from '../../src/renderer/adapters/memory/memory-seed.ts';
+import type { Ports } from '../../src/renderer/application/ports/ports.ts';
+import type {
+  EngineOpened,
+  Relocation,
+  SectionInfo,
+  TocItem,
+} from '../../src/renderer/application/ports/reader-engine.ts';
+import { createReaderService } from '../../src/renderer/application/services/reader-service.ts';
+import type { ReaderSink } from '../../src/renderer/application/services/reader-service.ts';
+import { SCHEMA_VERSION } from '../../src/shared/constants.ts';
+import { err, ok } from '../../src/shared/result.ts';
+import type { Result } from '../../src/shared/result.ts';
+import type { Book } from '../../src/shared/types/book.ts';
+import type { AppError } from '../../src/shared/types/errors.ts';
+import type { AnnotationId } from '../../src/shared/types/ids.ts';
+import type { BookUserData } from '../../src/shared/types/user-data.ts';
+import {
+  bookIdOf,
+  expectCode,
+  makeBook,
+  makeBookmark,
+  makeHighlight,
+  makePosition,
+  unwrap,
+  unwrapError,
+} from './support/memory-fixtures.ts';
+import { makeRelocation, makeSection, makeSelection, makeToc } from './support/state-fixtures.ts';
+
+// 読書の窓口（ReaderService。詳細設計§11.2。M3-07a）。エンジンは偽物、保存はメモリ用のポート。
+// 画面の状態の書き込み先（ReaderSink）は、呼ばれたことを記録するだけの作り物にする。
+
+const BOOK_A = makeBook(bookIdOf('a'), '吾輩は猫である');
+const BOOK_B = makeBook(bookIdOf('b'), '坊っちゃん');
+const MISSING = bookIdOf('f');
+
+// Node には DOM がない。`element()` が返す値は、形だけ合わせた入れ物でよい。
+const ELEMENT = {} as HTMLElement;
+
+type SinkCall =
+  | { name: 'opened'; book: Book; toc: TocItem[] }
+  | { name: 'closed' }
+  | { name: 'relocated'; position: Relocation }
+  | { name: 'sectionChanged'; section: SectionInfo }
+  | { name: 'failed'; error: AppError };
+
+/** 呼ばれた書き込みを、順に記録する書き込み先。 */
+function recordingSink(): { sink: ReaderSink; calls: SinkCall[] } {
+  const calls: SinkCall[] = [];
+  const sink: ReaderSink = {
+    opened: (book, toc) => {
+      calls.push({ name: 'opened', book, toc });
+    },
+    closed: () => {
+      calls.push({ name: 'closed' });
+    },
+    relocated: (position) => {
+      calls.push({ name: 'relocated', position });
+    },
+    sectionChanged: (section) => {
+      calls.push({ name: 'sectionChanged', section });
+    },
+    failed: (error) => {
+      calls.push({ name: 'failed', error });
+    },
+  };
+  return { sink, calls };
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolveFn: ((value: T) => void) | undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolveFn = resolve;
+  });
+  return {
+    promise,
+    resolve: (value) => {
+      resolveFn?.(value);
+    },
+  };
+}
+
+interface Setup {
+  engine: FakeEngine;
+  ports: Ports;
+  service: ReturnType<typeof createReaderService>;
+  sinkCalls: SinkCall[];
+  /** `ports.createEngine` が呼ばれた回数。 */
+  created: () => number;
+}
+
+function setup(
+  options: { engine?: FakeEngineOptions; seed?: MemorySeed; patch?: (ports: Ports) => Ports } = {},
+): Setup {
+  const engine = new FakeEngine({ element: ELEMENT, ...options.engine });
+  let created = 0;
+  const base = createMemoryPorts({
+    books: [{ book: BOOK_A }, { book: BOOK_B }],
+    ...options.seed,
+    createEngine: () => {
+      created += 1;
+      return engine;
+    },
+  });
+  const ports = options.patch === undefined ? base : options.patch(base);
+  const { sink, calls } = recordingSink();
+  return {
+    engine,
+    ports,
+    service: createReaderService({ ports, sink }),
+    sinkCalls: calls,
+    created: () => created,
+  };
+}
+
+const names = (calls: readonly { name: string }[]): string[] => calls.map((call) => call.name);
+
+/**
+ * 待っている処理が、すべて進むのを待つ。この試験の処理（メモリ用のポート、偽エンジン）は、Promise だけで動き、
+ * タイマーを使わないので、タイマーを1つ挟めば、Promise の続きは、すべて終わっている。
+ * 「まだ進んでいないこと」を確かめるために使う（状態が変わるのを待つときは、`vi.waitFor`）。
+ */
+const settled = (): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+describe('ReaderService.open：成功', () => {
+  it('蔵書にある本を開くと、本・目次・読書データ・位置の復元の結果を返す（位置不明の注釈は、まだ空）', async () => {
+    const userData: BookUserData = {
+      schemaVersion: SCHEMA_VERSION,
+      bookId: BOOK_A.id,
+      position: makePosition('/6/8!/4/2/1:0'),
+      bookmarks: [makeBookmark('b1')],
+      highlights: [makeHighlight('h1')],
+    };
+    const toc = makeToc();
+    const { service } = setup({
+      engine: { toc, positionRestore: 'restored' },
+      seed: { books: [{ book: BOOK_A, userData }] },
+    });
+
+    const opened = unwrap(await service.open(BOOK_A.id));
+
+    expect(opened.book).toStrictEqual(BOOK_A);
+    expect(opened.toc).toBe(toc);
+    expect(opened.userData).toStrictEqual(userData);
+    expect(opened.unresolvedHighlightIds).toStrictEqual([]);
+    expect(opened.positionRestore).toBe('restored');
+  });
+
+  it('エンジンには、蔵書の本の URL を渡す。前回の位置は、まだ渡さない（M3-12a）', async () => {
+    const { service, engine, ports } = setup();
+
+    unwrap(await service.open(BOOK_B.id));
+
+    expect(engine.calls).toStrictEqual([
+      { name: 'open', bookUrl: ports.storage.bookUrl(BOOK_B.id), options: undefined },
+    ]);
+  });
+
+  it('開けたら、書き込み先に、本と目次を渡す', async () => {
+    const toc = makeToc();
+    const { service, sinkCalls } = setup({ engine: { toc } });
+
+    unwrap(await service.open(BOOK_A.id));
+
+    expect(sinkCalls).toStrictEqual([{ name: 'opened', book: BOOK_A, toc }]);
+  });
+
+  it('開いている最中に届いた通知は、成功のあとに、届いた順に、書き込み先へ渡す', async () => {
+    const opening = deferred<Result<EngineOpened, AppError>>();
+    const { service, engine, sinkCalls } = setup({ engine: { onOpen: () => opening.promise } });
+    const section = makeSection('vertical');
+    const first = makeRelocation(0, 'restore');
+    const second = makeRelocation(0.1, 'layout');
+
+    const opened = service.open(BOOK_A.id);
+    await vi.waitFor(() => {
+      expect(names(engine.calls)).toStrictEqual(['open']);
+    });
+    engine.emit({ type: 'section-change', section });
+    engine.emit({ type: 'relocate', relocation: first });
+    engine.emit({ type: 'relocate', relocation: second });
+
+    // 開き終わるまで、画面の状態は、閉じたまま（途中の通知で、本のない状態に、位置だけが入らない）
+    expect(sinkCalls).toStrictEqual([]);
+
+    opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+    unwrap(await opened);
+
+    expect(sinkCalls).toStrictEqual([
+      { name: 'opened', book: BOOK_A, toc: [] },
+      { name: 'sectionChanged', section },
+      { name: 'relocated', position: first },
+      { name: 'relocated', position: second },
+    ]);
+  });
+
+  it('開いたあとの通知は、すぐ書き込み先へ渡す（位置は、理由が何でも、届いたまま）', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+    const section = makeSection('horizontal');
+    const relocations = [
+      makeRelocation(0.2, 'user'),
+      makeRelocation(0.3, 'jump'),
+      makeRelocation(0.3, 'restore'),
+      makeRelocation(0.3, 'layout'),
+    ];
+
+    engine.emit({ type: 'section-change', section });
+    for (const relocation of relocations) engine.emit({ type: 'relocate', relocation });
+
+    expect(sinkCalls).toStrictEqual([
+      { name: 'sectionChanged', section },
+      ...relocations.map((position) => ({ name: 'relocated' as const, position })),
+    ]);
+  });
+
+  it('エンジンの error の通知は、書き込み先の failed へ渡す', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+
+    engine.emit({ type: 'error', error: { code: 'ENGINE', detail: '章の読み込みに失敗' } });
+
+    expect(sinkCalls).toStrictEqual([
+      { name: 'failed', error: { code: 'ENGINE', detail: '章の読み込みに失敗' } },
+    ]);
+  });
+
+  it('まだ使うタスクがない通知（選択・注釈・リンク）は、書き込み先へ渡さない', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+
+    engine.emit({ type: 'selection', selection: makeSelection() });
+    engine.emit({ type: 'selection', selection: null });
+    engine.emit({
+      type: 'annotation-click',
+      id: 'h1' as AnnotationId,
+      rect: makeSelection().rect,
+    });
+    engine.emit({ type: 'internal-link', href: 'ch2.xhtml#s1', isFootnote: false });
+    engine.emit({ type: 'external-link', url: 'https://example.com/' });
+
+    expect(sinkCalls).toStrictEqual([]);
+  });
+});
+
+describe('ReaderService：エンジンと要素', () => {
+  it('エンジンは、はじめて要るときに1つだけ作る。作る前は、作らない', async () => {
+    const { service, created } = setup();
+    expect(created()).toBe(0);
+
+    service.element();
+    expect(created()).toBe(1);
+
+    unwrap(await service.open(BOOK_A.id));
+    unwrap(await service.open(BOOK_B.id));
+    expect(created()).toBe(1);
+  });
+
+  it('element は、エンジンの要素を、いつも同じものとして返す。open が先でも、同じエンジン', async () => {
+    const { service, engine } = setup();
+
+    unwrap(await service.open(BOOK_A.id));
+
+    expect(service.element()).toBe(ELEMENT);
+    expect(service.element()).toBe(engine.element());
+  });
+});
+
+describe('ReaderService.open：失敗', () => {
+  it('蔵書にない本は NOT_FOUND。エンジンも書き込み先も、呼ばない', async () => {
+    const { service, engine, sinkCalls } = setup();
+
+    expectCode(await service.open(MISSING), 'NOT_FOUND');
+
+    expect(engine.calls).toStrictEqual([]);
+    expect(sinkCalls).toStrictEqual([]);
+  });
+
+  it('蔵書を読めなかったら、その失敗を、そのまま返す。エンジンを呼ばない', async () => {
+    const failure: AppError = { code: 'IO', detail: '蔵書の読み込みに失敗' };
+    const { service, engine } = setup({
+      patch: (ports) => ({
+        ...ports,
+        storage: { ...ports.storage, loadLibrary: () => Promise.resolve(err(failure)) },
+      }),
+    });
+
+    expect(unwrapError(await service.open(BOOK_A.id))).toStrictEqual(failure);
+    expect(engine.calls).toStrictEqual([]);
+  });
+
+  it('読書データを読めなかったら、その失敗を、そのまま返す。エンジンを呼ばない', async () => {
+    const failure: AppError = { code: 'SCHEMA_UNKNOWN' };
+    const { service, engine, sinkCalls } = setup({
+      patch: (ports) => ({
+        ...ports,
+        storage: { ...ports.storage, loadUserData: () => Promise.resolve(err(failure)) },
+      }),
+    });
+
+    expect(unwrapError(await service.open(BOOK_A.id))).toStrictEqual(failure);
+    expect(engine.calls).toStrictEqual([]);
+    expect(sinkCalls).toStrictEqual([]);
+  });
+
+  it('エンジンが開けなかったら、その失敗を、そのまま返す。書き込み先は呼ばず、通知を聞くのをやめる', async () => {
+    const failure: AppError = { code: 'ENGINE', detail: 'NotFoundError: 本がない' };
+    const { service, engine, sinkCalls } = setup({
+      engine: { onOpen: () => Promise.resolve(err(failure)) },
+    });
+
+    expect(unwrapError(await service.open(BOOK_A.id))).toStrictEqual(failure);
+
+    expect(sinkCalls).toStrictEqual([]);
+    expect(engine.subscriberCount).toBe(0);
+  });
+
+  it('エンジンが例外を出しても、ENGINE の失敗にする（例外の名前とメッセージが、detail に入る）。通知を聞くのをやめる', async () => {
+    const { service, engine, sinkCalls } = setup({
+      engine: { onOpen: () => Promise.reject(new TypeError('壊れた')) },
+    });
+
+    const error = unwrapError(await service.open(BOOK_A.id));
+
+    expect(error.code).toBe('ENGINE');
+    expect(error.detail).toContain('TypeError');
+    expect(error.detail).toContain('壊れた');
+    expect(sinkCalls).toStrictEqual([]);
+    expect(engine.subscriberCount).toBe(0);
+  });
+
+  it('エンジンを呼ぶ前にわかる失敗（蔵書にない）は、開いている本を閉じる前に返す。前の本は、開いたまま', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+
+    expectCode(await service.open(MISSING), 'NOT_FOUND');
+
+    expect(names(engine.calls)).toStrictEqual(['open']);
+    expect(sinkCalls).toStrictEqual([]);
+    expect(engine.subscriberCount).toBe(1);
+
+    // 前の本は、そのまま読み続けられる
+    engine.emit({ type: 'relocate', relocation: makeRelocation(0.7) });
+    expect(names(sinkCalls)).toStrictEqual(['relocated']);
+  });
+
+  it('読書データを読めない失敗も、開いている本を閉じる前に返す。前の本は、開いたまま', async () => {
+    let failing = false;
+    const { service, engine, sinkCalls } = setup({
+      patch: (ports) => ({
+        ...ports,
+        storage: {
+          ...ports.storage,
+          loadUserData: (bookId) =>
+            failing
+              ? Promise.resolve(err({ code: 'IO' as const }))
+              : ports.storage.loadUserData(bookId),
+        },
+      }),
+    });
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+    failing = true;
+
+    expectCode(await service.open(BOOK_B.id), 'IO');
+
+    expect(names(engine.calls)).toStrictEqual(['open']);
+    expect(sinkCalls).toStrictEqual([]);
+    expect(engine.subscriberCount).toBe(1);
+  });
+
+  it('Error のインスタンスでない値が投げられても、ENGINE の失敗にする（detail に、その値の文字列が入る）', async () => {
+    // Error のインスタンスではない値（型の検査をすり抜けて、まれに投げられる文字列やオブジェクトの代役）
+    const thrown = { toString: () => '変な値' } as unknown as Error;
+    const { service } = setup({ engine: { onOpen: () => Promise.reject(thrown) } });
+
+    const error = unwrapError(await service.open(BOOK_A.id));
+
+    expect(error.code).toBe('ENGINE');
+    expect(error.detail).toContain('変な値');
+  });
+
+  it('失敗のあとも、次の open は動く', async () => {
+    let attempt = 0;
+    const { service, sinkCalls } = setup({
+      engine: {
+        onOpen: () => {
+          attempt += 1;
+          return Promise.resolve(
+            attempt === 1
+              ? err({ code: 'ENGINE' as const })
+              : ok({ toc: [], positionRestore: 'start' as const }),
+          );
+        },
+      },
+    });
+
+    expectCode(await service.open(BOOK_A.id), 'ENGINE');
+    unwrap(await service.open(BOOK_A.id));
+
+    expect(names(sinkCalls)).toStrictEqual(['opened']);
+  });
+});
+
+describe('ReaderService.close', () => {
+  it('閉じると、書き込み先の closed を呼び、エンジンを閉じ、通知を聞くのをやめる', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+
+    unwrap(await service.close());
+
+    expect(sinkCalls).toStrictEqual([{ name: 'closed' }]);
+    expect(names(engine.calls)).toStrictEqual(['open', 'close']);
+    expect(engine.subscriberCount).toBe(0);
+
+    // 閉じたあとに届く通知は、書き込み先へ渡さない
+    engine.emit({ type: 'relocate', relocation: makeRelocation(0.5) });
+    expect(sinkCalls).toStrictEqual([{ name: 'closed' }]);
+  });
+
+  it('一度もエンジンを作っていなければ、何もせず成功（エンジンを作らない）', async () => {
+    const { service, sinkCalls, created } = setup();
+
+    unwrap(await service.close());
+
+    expect(created()).toBe(0);
+    expect(sinkCalls).toStrictEqual([]);
+  });
+
+  it('エンジンが例外を出したら、ENGINE の失敗を返す。それでも、書き込み先の closed と、聞くのをやめることは済んでいる', async () => {
+    const { service, engine, sinkCalls } = setup({
+      engine: { onClose: () => Promise.reject(new Error('片付けに失敗')) },
+    });
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+
+    const error = unwrapError(await service.close());
+
+    expect(error.code).toBe('ENGINE');
+    expect(error.detail).toContain('片付けに失敗');
+    expect(sinkCalls).toStrictEqual([{ name: 'closed' }]);
+    expect(engine.subscriberCount).toBe(0);
+  });
+
+  it('閉じたあとにもう一度閉じても、成功する。書き込み先の closed は、1回だけ', async () => {
+    const { service, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+
+    unwrap(await service.close());
+    unwrap(await service.close());
+
+    expect(names(sinkCalls)).toStrictEqual(['opened', 'closed']);
+  });
+});
+
+describe('ReaderService：前の本と、呼ぶ順序', () => {
+  it('本が開いているときに別の本を開くと、先に閉じてから開く（書き込み先も、閉じる→開くの順）', async () => {
+    const { service, engine, sinkCalls, ports } = setup();
+    unwrap(await service.open(BOOK_A.id));
+
+    unwrap(await service.open(BOOK_B.id));
+
+    expect(engine.calls).toStrictEqual([
+      { name: 'open', bookUrl: ports.storage.bookUrl(BOOK_A.id), options: undefined },
+      { name: 'close' },
+      { name: 'open', bookUrl: ports.storage.bookUrl(BOOK_B.id), options: undefined },
+    ]);
+    expect(sinkCalls).toStrictEqual([
+      { name: 'opened', book: BOOK_A, toc: [] },
+      { name: 'closed' },
+      { name: 'opened', book: BOOK_B, toc: [] },
+    ]);
+  });
+
+  it('前の本の通知は、次の本を開いたあと、書き込み先へ渡さない', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    unwrap(await service.open(BOOK_B.id));
+    sinkCalls.length = 0;
+
+    // エンジンは1つ。聞いているのは、いまの本の分だけ
+    expect(engine.subscriberCount).toBe(1);
+    engine.emit({ type: 'relocate', relocation: makeRelocation(0.4) });
+
+    expect(names(sinkCalls)).toStrictEqual(['relocated']);
+  });
+
+  it('続けて呼んだ open は、呼んだ順に、1つずつ処理する（前の open が終わるまで、次はエンジンを呼ばない）', async () => {
+    const opening = deferred<Result<EngineOpened, AppError>>();
+    let attempt = 0;
+    const { service, engine } = setup({
+      engine: {
+        onOpen: () => {
+          attempt += 1;
+          return attempt === 1
+            ? opening.promise
+            : Promise.resolve(ok({ toc: [], positionRestore: 'start' as const }));
+        },
+      },
+    });
+
+    const first = service.open(BOOK_A.id);
+    const second = service.open(BOOK_B.id);
+    await vi.waitFor(() => {
+      expect(names(engine.calls)).toStrictEqual(['open']);
+    });
+    // 1つ目が終わっていないので、2つ目は、まだエンジンを呼んでいない
+    await settled();
+    expect(names(engine.calls)).toStrictEqual(['open']);
+
+    opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+    unwrap(await first);
+    unwrap(await second);
+
+    expect(names(engine.calls)).toStrictEqual(['open', 'close', 'open']);
+  });
+
+  it('open の途中で close を呼ぶと、open が終わってから閉じる（open の結果は、成功のまま）', async () => {
+    const opening = deferred<Result<EngineOpened, AppError>>();
+    const { service, engine, sinkCalls } = setup({ engine: { onOpen: () => opening.promise } });
+
+    const opened = service.open(BOOK_A.id);
+    await vi.waitFor(() => {
+      expect(names(engine.calls)).toStrictEqual(['open']);
+    });
+    const closed = service.close();
+    await settled();
+    expect(names(engine.calls)).toStrictEqual(['open']);
+
+    opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+    unwrap(await opened);
+    unwrap(await closed);
+
+    expect(names(engine.calls)).toStrictEqual(['open', 'close']);
+    expect(names(sinkCalls)).toStrictEqual(['opened', 'closed']);
+  });
+
+  it('別の本を開くとき、前の本の片付けが失敗しても、次の本は開く。失敗は、書き込み先の failed で知らせる', async () => {
+    let closing = 0;
+    const { service, sinkCalls } = setup({
+      engine: {
+        onClose: () => {
+          closing += 1;
+          return Promise.reject(new Error('片付けに失敗'));
+        },
+      },
+    });
+    unwrap(await service.open(BOOK_A.id));
+
+    unwrap(await service.open(BOOK_B.id));
+
+    expect(closing).toBe(1);
+    expect(names(sinkCalls)).toStrictEqual(['opened', 'closed', 'failed', 'opened']);
+    const failed = sinkCalls.find((call) => call.name === 'failed');
+    expect(failed?.name === 'failed' && failed.error.code).toBe('ENGINE');
+  });
+
+  it('書き込み先が例外を出して、open が拒否されても、あとの呼び出しは動く（呼び出しの列が、止まらない）', async () => {
+    const { ports, sinkCalls } = setup();
+    const { sink } = recordingSink();
+    let broken = true;
+    const service = createReaderService({
+      ports,
+      sink: {
+        ...sink,
+        opened: (book, toc) => {
+          if (broken) throw new Error('書き込み先の不具合');
+          sinkCalls.push({ name: 'opened', book, toc });
+        },
+      },
+    });
+
+    await expect(service.open(BOOK_A.id)).rejects.toThrow('書き込み先の不具合');
+    broken = false;
+    unwrap(await service.open(BOOK_B.id));
+
+    expect(names(sinkCalls)).toStrictEqual(['opened']);
+  });
+
+  it('前の呼び出しが失敗しても、あとの呼び出しは動く', async () => {
+    const { service, sinkCalls } = setup({
+      engine: { onClose: () => Promise.reject(new Error('片付けに失敗')) },
+    });
+    unwrap(await service.open(BOOK_A.id));
+
+    expectCode(await service.close(), 'ENGINE');
+    unwrap(await service.open(BOOK_B.id));
+
+    expect(names(sinkCalls)).toStrictEqual(['opened', 'closed', 'opened']);
+  });
+});

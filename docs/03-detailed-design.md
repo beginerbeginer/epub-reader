@@ -1091,9 +1091,11 @@ interface LibraryService {
 }
 
 interface ReaderService {
+  /** 本文を表示する要素（エンジンの入れ物）。UI が1回だけ置く。いつも同じ要素を返す（M3-07a） */
+  element(): HTMLElement;
   open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
-  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる
-  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える
+  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる（保存は M3-12a。それまでは、閉じるだけ）
+  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える（M3-12a で足す）
 }
 
 interface OpenedBook {
@@ -1127,6 +1129,40 @@ interface ExportService {
 }
 ```
 
+**ReaderService の作り（M3-07a。場所：`src/renderer/application/services/reader-service.ts`）**：
+
+```ts
+/** ReaderService が、読書中の画面の状態を書き込む先。`state/reader-sink.ts` の `createReaderSink` が、readerStore と uiStore につなぐ */
+interface ReaderSink {
+  opened(book: Book, toc: TocItem[]): void;       // 本が開いた（前の本の状態は、初期値に戻す）
+  closed(): void;                                 // 本を閉じた
+  relocated(position: Relocation): void;          // 位置の通知（`cause` に関わらず、届いたまま）
+  sectionChanged(section: SectionInfo): void;     // 表示中の文書の組み方向・ページ進行方向
+  failed(error: AppError): void;                  // エンジンの `error` の通知
+}
+
+declare function createReaderService(deps: { ports: Ports; sink: ReaderSink }): ReaderService;
+```
+
+- **層の決まり（D-02）：** `application` は `state` を import できない。サービスは、ストアを直接触らず、自分で定義した書き込み先の形（`ReaderSink`）に書く。つなぎ（`createReaderSink(stores)`。場所：`state/reader-sink.ts`）は、`state` に置く（`state` は `application` を import してよい）。`opened` は `readerStore.open`、`closed` は `readerStore.close`、`relocated` は `setPosition`、`sectionChanged` は `setSection`。`failed` は、`uiStore` の通知にする：`{ id: 'engine-error', code: error.code, detail: error.detail（あれば）, retryable: false, dismissible: true }`（通知の表示は M3-15）。
+- **エンジンは、`ports.createEngine()` で、はじめて要るとき（`element()` か `open`）に1つだけ作る。** 以後、同じものを使う（アダプタの入れ物は、本を開くたびに作り直さないので、`element()` は、いつも同じ要素を返す。UI は、1回だけ置けばよい。§5.4）。エンジンを作れない組み立て（`MemorySeed.createEngine` がない）は、組み立ての誤りなので、例外のまま通す。
+- **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始めてから、`engine.open(storage.bookUrl(bookId))` を呼ぶ（`lastLocation` は、M3-12a で足す）。⑤ 成功したら、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す。そのあとの通知は、そのまま渡す。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
+- **`close()`：** 聞くのをやめ、`sink.closed()` を呼び、`engine.close()` を呼ぶ。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめることと `sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。
+- **`open` と `close` は、呼んだ順に、1つずつ処理する。** `open` の途中で `close` を呼ぶと、`open` が終わってから閉じる。操作が重なっても、表示と状態が食い違わないため。アダプタの列（§5.4）と同じ考え方を、サービスの側にも持つ（アダプタを差し替えても、状態が重ならない）。
+- **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。位置の保存（`PositionSaver`）と `flush`、`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。
+
+**偽エンジン（M3-07a。場所：`src/renderer/adapters/fake-engine/fake-engine.ts`）**：アプリケーション層の単体試験で使う、`ReaderEngine` の作り物。
+
+- `new FakeEngine(options?)`：`options.element`（`element()` が返す要素。単体試験は DOM を持たないので、渡されなければ、`element()` は例外）、`options.toc`・`options.positionRestore`（`open` が成功で返す値。既定は、空の目次と `'start'`）、`options.onOpen`（`open` の結果を、試験が決める。失敗を返す、終わる時機を決める、など。既定は成功）、`options.onClose`（`close` の中身を、試験が決める。例外を出す、など。既定は何もしない）。
+- `calls`：呼ばれた操作を、呼ばれた順に記録する（操作の名前と引数）。`emit(event)`：購読者へ、通知を、同期的に届ける。`subscriberCount`：いま聞いている数。
+- 移動・頁めくり・`applySettings` は、呼ばれたことを記録して、成功を返す。使わない操作（注釈・検索・`compareCfi`）は、呼ばれたら例外（黙って空を返すと、作り忘れに気づけない。アダプタと同じ決まり）。
+
+あえてやらなかったこと：
+- サービスが、`Stores` を直接受け取ること。`application` から `state` への import になり、D-02 に反する（型だけの import でも、依存の向きが逆になる）。
+- 通知を、サービスの `subscribe` で UI に渡して、UI がストアにつなぐこと。UI が、ストアとサービスの両方を見る仕事が増える。書き込み先を1つ決めて、サービスが書くほうが、つなぐ場所が1か所になる。
+- 偽エンジンの `element()` が、DOM を使って要素を作ること。単体試験は Node 環境で、DOM を置かない。要素が要る試験は、実際のアダプタを使う UI 試験の仕事。
+- `open` が失敗したとき、前の本を開き直すこと。アダプタが、`open` の初めに、前の本を閉じるので、戻せない。代わりに、エンジンを呼ぶ前にわかる失敗（蔵書にない・読書データが読めない）は、前の本を閉じる前に調べて、前の本をそのまま残す。
+
 **PositionSaver の規則（Q9。SP-02 ④⑦）**：保存の対象は、`Relocation.cause` が `user`（見えている範囲の始点）と `jump`（移動先の始点）の通知だけ（§5.4「通知の種類と、保存の対象」）。保存する値は、その `Relocation.cfi`。`restore` と `layout` の通知は、保存せず、保存済みの位置を保つ。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）に届いた通知は、`cause` に関わらず捨てる（復元中は画面の操作を受け付けないので、起きないはずの取りこぼしの保険）。ただし、復元の終わりを `view.init` の完了で区切るだけでは足りない（そのあとにも `anchor` が届く）ので、保存の対象は、`cause` で決める。位置の解決に失敗して開いた本も、復元の通知（`restore`）は保存しないので、利用者が移動する（`user`・`jump`）まで、元のCFIを保つ。
 
 **注釈の保存の規則**：保存が成功してから描画と一覧に反映する（基本設計§7.3）。失敗したら入力を保持し、再試行できる。再試行は同じIDで送る。
@@ -1147,7 +1183,7 @@ interface ExportService {
 
 **作り方**（場所：`src/renderer/state/`。M3-01b。ライブラリは Zustand 5系。版は基本設計§9）：
 
-- ストアごとに、作る関数を1つ持つ（`createLibraryStore`・`createReaderStore`・`createAnnotationStore`・`createSearchStore`・`createSettingsStore`・`createUiStore`）。`zustand/vanilla` の `createStore` で作り、`StoreApi` を返す。`createStores(initial?)` が、6つをまとめて作る（`Stores`）。`initial` は、起動時に読んだ設定（`settings`）、OS の外観（`appearance`）、最初の画面（`screen`）を渡す。モジュールの中には、ストアのインスタンスを持たない。`main.tsx` が起動時に1組を作って、UI に渡す（React への渡し方は M3-07）。
+- ストアごとに、作る関数を1つ持つ（`createLibraryStore`・`createReaderStore`・`createAnnotationStore`・`createSearchStore`・`createSettingsStore`・`createUiStore`）。`zustand/vanilla` の `createStore` で作り、`StoreApi` を返す。`createStores(initial?)` が、6つをまとめて作る（`Stores`）。`initial` は、起動時に読んだ設定（`settings`）、OS の外観（`appearance`）、最初の画面（`screen`）を渡す。モジュールの中には、ストアのインスタンスを持たない。`main.tsx` が起動時に1組を作って、UI に渡す（React への渡し方は M3-07）。サービスが書く先（`ReaderSink`。§11.2）へのつなぎは、`state/reader-sink.ts` の `createReaderSink(stores)`（M3-07a）。
 - 状態と操作を、1つの型（`<名前>State`）に入れる。操作は、取り出して単独で呼べるように、プロパティの形（`open: (book, toc) => void`）で宣言する（メソッドの形にすると、`useStore(store, (state) => state.open)` が、lint の `unbound-method` に止められる）。
 - 操作は、状態を置き換えるだけにする。保存・通信・エンジンの呼び出しは、サービスの仕事（§11.2）。値は、受け取った参照のまま持ち、複製しない。配列は、書き換えずに、新しい配列で置き換える。
 - 採らなかった方式：(1) モジュールの中に、ストアを1つだけ持つ書き方。試験が、前の試験の状態を引きずり、並べる順で結果が変わる。(2) immer などの更新用の依存。置き換えるのは、小さい配列と値だけで、依存を増やす理由がない。
