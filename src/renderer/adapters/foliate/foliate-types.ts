@@ -56,8 +56,26 @@ export interface FoliateContent {
   doc: Document;
 }
 
+/** 本の章（spine の1項目。`renderer.sections` の要素）。 */
+export interface FoliateSection {
+  /** `no` は、本の流れに入らない章（OPF の `linear="no"`）。頁めくりの行き先にならない。それ以外（指定なし・`yes`）は、入る。 */
+  linear?: string;
+}
+
 /** `view.renderer`（paginator）。 */
 export interface FoliateRenderer extends HTMLElement {
+  /** 表示方式がスクロールか（`flow` 属性が `scrolled`）。縦書きの本は、アダプタが、常にスクロールにする。 */
+  readonly scrolled: boolean;
+  /**
+   * 表示している範囲の始まりと終わり（px）。スクロール表示では、章の中の位置（横書きは縦、縦書きは横）。`end` は、`start` に、
+   * 画面の大きさを足した値。本文がまだ無いときも、読める。
+   */
+  readonly start: number;
+  readonly end: number;
+  /** 章全体の長さ（px）。本文がまだ無い（読み込む前・閉じたあと）ときは、読むと例外になる。 */
+  readonly viewSize: number;
+  /** 本の章（spine）の並び。`open` で、本から渡される。 */
+  readonly sections: readonly FoliateSection[];
   /** 表示中の章。何も表示していない（閉じたあと、読み込む前）ときは、空。 */
   getContents(): readonly FoliateContent[];
   /** 次の章の先頭へ。最後の章のときは、何も起きない。 */
