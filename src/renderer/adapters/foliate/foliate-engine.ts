@@ -43,6 +43,7 @@ import type {
   FoliateViewElement,
   RendererRelocateDetail,
 } from './foliate-types.ts';
+import { forwardKeydown } from './key-forward.ts';
 import { readThemeTokens } from './theme-tokens.ts';
 import { turnWouldJam } from './turn-guard.ts';
 import type { TurnDirection } from './turn-guard.ts';
@@ -52,7 +53,8 @@ import type { TurnDirection } from './turn-guard.ts';
 //
 // このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）と、移動・位置の復元・操作の順序
 // （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）、表示方式（flow）と縦書きのスクロール固定（M3-06c-2）、
-// 章名の決めかた（M3-06f。決める部品は chapter-titles.ts）、本の端での頁めくりの防御（#107。見分ける部品は turn-guard.ts）。
+// 章名の決めかた（M3-06f。決める部品は chapter-titles.ts）、本の端での頁めくりの防御（#107。見分ける部品は turn-guard.ts）、
+// 本の中で押されたキーの転送（M3-10e。部品は key-forward.ts）。
 // 本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。黙って何もしない
 // 実装にすると、作り忘れに気づけない。
 
@@ -193,6 +195,8 @@ export class FoliateEngine implements ReaderEngine {
    * `view` が捨てられれば、ともに捨てられる（閉じたあとに、前の本の目次が残らない）。目次を引く道具が足りない本には、無い。
    */
   readonly #titles = new WeakMap<FoliateViewElement, ChapterTitles>();
+  /** キーの転送を付けた、本の文書。同じ文書に、重ねて付けない（`load` が重ねて届いても、キーは1回だけ届く）。 */
+  readonly #keyDocs = new WeakSet<Document>();
   /**
    * いま動いている操作。位置の通知の `cause` を決める手がかり（`causeOfReason`）。操作は、1つずつ動く（`#serialize`）ので、
    * 1つだけ持てばよい。本を開く操作と、頁めくり・章の移動の操作だけが、これを変える。移動（`goTo*`）は、変えない（`idle`）。
@@ -621,6 +625,7 @@ export class FoliateEngine implements ReaderEngine {
    */
   #onLoad(view: FoliateViewElement, detail: FoliateLoadDetail): void {
     if (view !== this.#view) return;
+    this.#forwardKeys(detail.doc);
     const axis = axisOfDocument(detail.doc);
     this.#emit({
       type: 'section-change',
@@ -633,6 +638,20 @@ export class FoliateEngine implements ReaderEngine {
     requestAnimationFrame(() => {
       if (!displayedContents(view).some((content) => content.doc === detail.doc)) return;
       this.#setFlow(view, this.#flowFor(axis));
+    });
+  }
+
+  /**
+   * 本の文書（iframe）の `keydown` を、入れ物へ転送し始める（詳細設計§5.4「本の中で押されたキー」）。本の文書にフォーカスが
+   * あるとき、キーは、ホストの文書へは届かない。文書ごとに1回だけ付け、受けるのをやめる処理は持たない（文書といっしょに
+   * 無くなる）。ホストの文書そのものを渡す作り物の `load`（試験）には、付けない（転送先が、同じ文書になり、転送が止まらなくなる）。
+   * あえてやらなかったこと：閉じるときに、聞き手を外すこと。文書は、`view` が取り除かれるとき、ともに捨てられる。
+   */
+  #forwardKeys(doc: Document): void {
+    if (doc === this.#host.ownerDocument || this.#keyDocs.has(doc)) return;
+    this.#keyDocs.add(doc);
+    doc.addEventListener('keydown', (event) => {
+      forwardKeydown(event, this.#host);
     });
   }
 
