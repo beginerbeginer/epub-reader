@@ -1104,10 +1104,10 @@ interface ReaderService {
   /** 本文を表示する要素（エンジンの入れ物）。UI が1回だけ置く。いつも同じ要素を返す（M3-07a） */
   element(): HTMLElement;
   open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
-  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる（保存は M3-12a。それまでは、閉じるだけ）
+  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる（保存に失敗しても閉じる。M3-12a-1）
   /** いまの設定を、エンジンへ渡す（設定や OS の外観が変わったとき。M3-07b-1）。エンジンがまだなければ、何もしない */
   applySettings(): Promise<Result<void, AppError>>;
-  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える（M3-12a で足す）
+  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える。保留中の位置を保存して、結果を返す（M3-12a-1）
 }
 
 interface OpenedBook {
@@ -1124,6 +1124,15 @@ interface PositionSaver {
   setRestoring(restoring: boolean): void;
   flush(): Promise<Result<void, AppError>>;
 }
+
+// src/renderer/application/services/position-saver.ts（M3-12a-1）。本を開くたびに、その本のために1つ作る
+declare function createPositionSaver(deps: {
+  bookId: BookId;
+  storage: Pick<StoragePort, 'savePosition'>;
+  clock: () => IsoDateTime;               // `ReadingPosition.updatedAt` に入れる日時（`ports.clock`）
+  onSaved: () => void;                    // 保存に成功するたび
+  onFailure: (error: AppError) => void;   // 保存に失敗するたび
+}): PositionSaver;
 
 interface AnnotationService {
   addHighlight(input: { cfi: Cfi; text: string; color: HighlightColor; note: string }): Promise<Result<Highlight, AppError>>;
@@ -1151,6 +1160,9 @@ interface ReaderSink {
   relocated(position: Relocation): void;          // 位置の通知（`cause` に関わらず、届いたまま）
   sectionChanged(section: SectionInfo): void;     // 表示中の文書の組み方向・ページ進行方向
   failed(error: AppError): void;                  // エンジンの `error` の通知
+  restoreFailed(): void;                          // 保存した位置が使えず、本文の先頭で開いた（M3-12a-1）
+  saveFailed(error: AppError): void;              // 位置の保存に失敗した（M3-12a-1）
+  saved(): void;                                  // 位置の保存に成功した。保存の失敗の通知が残っていれば消す（M3-12a-1）
 }
 
 declare function createReaderService(deps: {
@@ -1161,12 +1173,13 @@ declare function createReaderService(deps: {
 }): ReaderService;
 ```
 
-- **層の決まり（D-02）：** `application` は `state` を import できない。サービスは、ストアを直接触らず、自分で定義した書き込み先の形（`ReaderSink`）に書く。つなぎ（`createReaderSink(stores)`。場所：`state/reader-sink.ts`）は、`state` に置く（`state` は `application` を import してよい）。`opened` は `readerStore.open`、`closed` は `readerStore.close`、`relocated` は `setPosition`、`sectionChanged` は `setSection`。`failed` は、`uiStore` の通知にする：`{ id: 'engine-error', code: error.code, detail: error.detail（あれば）, retryable: false, dismissible: true }`（通知の表示は M3-15）。
+- **層の決まり（D-02）：** `application` は `state` を import できない。サービスは、ストアを直接触らず、自分で定義した書き込み先の形（`ReaderSink`）に書く。つなぎ（`createReaderSink(stores)`。場所：`state/reader-sink.ts`）は、`state` に置く（`state` は `application` を import してよい）。`opened` は `readerStore.open`、`closed` は `readerStore.close`、`relocated` は `setPosition`、`sectionChanged` は `setSection`。`failed` は、`uiStore` の通知にする：`{ id: 'engine-error', code: error.code, detail: error.detail（あれば）, retryable: false, dismissible: true }`（通知の表示は M3-15）。位置の保存・復元の通知（M3-12a-1）：`restoreFailed()` は `{ id: 'position-restore-failed', code: 'POSITION_RESTORE_FAILED', retryable: false, dismissible: true }`、`saveFailed(error)` は `{ id: 'position-save-failed', code: error.code, detail: error.detail（あれば）, retryable: true, dismissible: false }`（UI設計書§3.2：消えるのは保存が成功したときだけ）、`saved()` は `id: 'position-save-failed'` の通知を消す。
 - **エンジンは、`ports.createEngine()` で、はじめて要るとき（`element()` か `open`）に1つだけ作る。** 以後、同じものを使う（アダプタの入れ物は、本を開くたびに作り直さないので、`element()` は、いつも同じ要素を返す。UI は、1回だけ置けばよい。§5.4）。エンジンを作れない組み立て（`MemorySeed.createEngine` がない）は、組み立ての誤りなので、例外のまま通す。
-- **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始め、`engine.applySettings(renderSettings())` で、いまの設定を渡してから、`engine.open(storage.bookUrl(bookId))` を呼ぶ（最初の表示から、設定どおりに出る。`lastLocation` は、M3-12a で足す）。`applySettings` が例外を出したときも、`open` の失敗と同じに扱う（`ENGINE`）。⑤ 成功したら、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す。そのあとの通知は、そのまま渡す。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
-- **`close()`：** 聞くのをやめ、`sink.closed()` を呼び、`engine.close()` を呼ぶ。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめることと `sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。
+- **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始め、`engine.applySettings(renderSettings())` で、いまの設定を渡してから、`engine.open(storage.bookUrl(bookId), options)` を呼ぶ（最初の表示から、設定どおりに出る）。保存した位置があれば（`userData.position` が `null` でない）、その `cfi` を `options.lastLocation` に渡し、なければ `options` を渡さない。`applySettings` が例外を出したときも、`open` の失敗と同じに扱う（`ENGINE`）。⑤ 成功したら、この本の `PositionSaver` を作り、`setRestoring(true)` にして、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す（位置の通知〔`relocate`〕は、`PositionSaver.onRelocate` にも渡すが、復元中なので、保存されない）。渡し終えたら、`setRestoring(false)` にする。そのあとの通知は、そのまま渡す（位置の通知は、`PositionSaver.onRelocate` にも渡す）。`positionRestore` が `'failed'` なら、`sink.restoreFailed()` を呼ぶ。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
+- **`close()`：** 聞くのをやめ、`PositionSaver.flush()` で保留中の位置を保存し、`sink.closed()` を呼び、`engine.close()` を呼ぶ。保存の失敗は、`PositionSaver` が `sink.saveFailed` で知らせるので、`close` の戻り値には入れず、閉じる手順は先へ進める。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめること、位置の保存、`sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。前の本を閉じるとき（`open` の③）も、同じ手順で、位置を保存する。
+- **`flush()`：** 本が開いていれば、`PositionSaver.flush()` を呼んで、その結果を返す（保存に失敗したら、その `AppError`。同じ失敗は、`sink.saveFailed` でも知らせている）。本が開いていなければ、何もせず成功。`open`・`close` と同じ列に並べる（開いている最中の本の保存は、開き終わってから）。終了の依頼（M3-12b が、main の終了の通知から呼ぶ）と、通知帯の［再試行］（M3-15）が使う。
 - **`open` と `close` は、呼んだ順に、1つずつ処理する。** `open` の途中で `close` を呼ぶと、`open` が終わってから閉じる。操作が重なっても、表示と状態が食い違わないため。アダプタの列（§5.4）と同じ考え方を、サービスの側にも持つ（アダプタを差し替えても、状態が重ならない）。
-- **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。位置の保存（`PositionSaver`）と `flush`、`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。
+- **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。`relocate` は、`PositionSaver.onRelocate` にも渡す（M3-12a-1）。
 - **`applySettings()`（M3-07b-1）：** エンジンがまだなければ、何もせず成功（エンジンを作らない。開くときに、そのときの設定を渡す）。あれば、`engine.applySettings(renderSettings())` を、すぐ呼ぶ（呼び出しの列には並べない。アダプタが、自分の列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。§5.4）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す。
 - **UI が守る順序：** アダプタは、本文の色・文字を、入れ物（`element()` の要素）が置かれた場所の CSS の変数から読むので、UI は、`element()` を `reader-view` に置いてから `open` を呼ぶ（置く前だと、`ENGINE` の `error`〔テーマの変数が読めなかった〕が届き、本文の色が当たらない）。蔵書の画面から本を開く手順（M3-03）は、画面を切り替え、置かれるのを待ってから、`open` を呼ぶ。
 
@@ -1208,7 +1221,19 @@ declare function startSettingsEffects(deps: {
 - 偽エンジンの `element()` が、DOM を使って要素を作ること。単体試験は Node 環境で、DOM を置かない。要素が要る試験は、実際のアダプタを使う UI 試験の仕事。
 - `open` が失敗したとき、前の本を開き直すこと。アダプタが、`open` の初めに、前の本を閉じるので、戻せない。代わりに、エンジンを呼ぶ前にわかる失敗（蔵書にない・読書データが読めない）は、前の本を閉じる前に調べて、前の本をそのまま残す。
 
-**PositionSaver の規則（Q9。SP-02 ④⑦）**：保存の対象は、`Relocation.cause` が `user`（見えている範囲の始点）と `jump`（移動先の始点）の通知だけ（§5.4「通知の種類と、保存の対象」）。保存する値は、その `Relocation.cfi`。`restore` と `layout` の通知は、保存せず、保存済みの位置を保つ。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）に届いた通知は、`cause` に関わらず捨てる（復元中は画面の操作を受け付けないので、起きないはずの取りこぼしの保険）。ただし、復元の終わりを `view.init` の完了で区切るだけでは足りない（そのあとにも `anchor` が届く）ので、保存の対象は、`cause` で決める。位置の解決に失敗して開いた本も、復元の通知（`restore`）は保存しないので、利用者が移動する（`user`・`jump`）まで、元のCFIを保つ。
+**PositionSaver の規則（Q9。SP-02 ④⑦）**：保存の対象は、`Relocation.cause` が `user`（見えている範囲の始点）と `jump`（移動先の始点）の通知だけ（§5.4「通知の種類と、保存の対象」）。保存する値は、その `Relocation` の `cfi`・`progress`・`chapterTitle` と、保存を始める時刻（`clock()`）を `updatedAt` にした `ReadingPosition`。`restore` と `layout` の通知は、保存せず、保存済みの位置を保つ。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する（変わるたびに、待ち直す）。変わり続けても、最初の未保存の変更から `POSITION_MAX_INTERVAL_MS` を超えては待たない（FR-NAV-04：強制終了で戻る位置は、最大5秒前まで。待ち時間の2つは、別々のタイマーで数える）。復元中（`setRestoring(true)` の間）に届いた通知は、`cause` に関わらず捨てる（復元中は画面の操作を受け付けないので、起きないはずの取りこぼしの保険）。保留中の位置には、触れない。ただし、復元の終わりを `view.init` の完了で区切るだけでは足りない（そのあとにも `anchor` が届く）ので、保存の対象は、`cause` で決める。位置の解決に失敗して開いた本も、復元の通知（`restore`）は保存しないので、利用者が移動する（`user`・`jump`）まで、元のCFIを保つ。
+
+保存の手順（M3-12a-1）：
+- 書き込みは1つずつ、位置が変わった順に行う（前の書き込みの終わりを待つ。古い位置が、新しい位置を上書きしない）。成功のたびに `onSaved()` を呼ぶ。
+- 失敗したら、その位置を保留に戻す。ただし、それより新しい位置を受けていたら（保留にあっても、待ち時間が過ぎて書き込みの列に入っていても、すでに書けていても）、戻さずに捨てる（古い位置を戻すと、新しい位置のあとに書き直して、最新の位置を上書きする）。位置には、受けた順の番号をつけて、失敗した位置が、いちばん新しいかを調べる。`onFailure(error)` を呼ぶ。待ち時間を延ばす再試行はしない。次の位置の変更か、`flush()` で、もう一度書く。`savePosition` が例外を出したときも（ポートの契約違反）、`IO`（`detail`：例外の名前とメッセージ）の失敗として同じに扱う。
+- `flush()`：2つの待ち時間をやめ、進行中の書き込みの終わりを待ち、保留中の位置があれば書いて、その結果を返す（失敗なら、その `AppError`）。保留中の位置がなければ、成功を返す。失敗のとき、`onFailure` も呼ぶ（呼ぶ側は、結果と `onFailure` のどちらか1つで知ればよい）。
+
+あえてやらなかったこと：
+- 保存の失敗が続くときの、待ち時間を延ばす再試行（バックオフ）。利用者の操作（位置の変更）と終了（`flush`）が、再試行の機会として十分で、タイマーを増やすと、試験が時間に頼る。
+- 直前に保存した位置と同じなら、書かないこと。同じ位置が続けて来るのは、利用者が行き来したときだけで、書き込みは数秒に1回に収まる。比べる仕事のほうが多い。
+- `updatedAt` を、位置が変わった時刻にすること。保存を始める時刻にしておけば、書き込みの順序と時刻の順が一致する。
+- 閉じた（`flush` を終えた）あとの通知を、受け付けない仕組み。`ReaderService` が、閉じる前に聞くのをやめるので、届かない。
+- 同じ本を開いたまま `open` し直すとき、前の本を閉じて保存したあとで、読書データを読み直すこと。読むのは、前の本を閉じる前（読めなかったときに、いまの本を開いたままにするため）。画面の遷移（蔵書 → 読書）は、先に `close` するので、保存したばかりの位置より古い位置で開くことは、ない。
 
 **注釈の保存の規則**：保存が成功してから描画と一覧に反映する（基本設計§7.3）。失敗したら入力を保持し、再試行できる。再試行は同じIDで送る。
 

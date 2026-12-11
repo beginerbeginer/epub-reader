@@ -99,3 +99,69 @@ describe('createReaderSink：通知へのつなぎ', () => {
     ]);
   });
 });
+
+describe('createReaderSink：位置の保存・復元の通知へのつなぎ（M3-12a-1）', () => {
+  it('restoreFailed は、位置の復元の失敗を、通知にする（再試行はなし、閉じられる）', () => {
+    const { stores, sink } = setup();
+
+    sink.restoreFailed();
+
+    expect(stores.ui.getState().notices).toStrictEqual([
+      {
+        id: 'position-restore-failed',
+        code: 'POSITION_RESTORE_FAILED',
+        retryable: false,
+        dismissible: true,
+      },
+    ]);
+  });
+
+  it('saveFailed は、保存の失敗を、通知にする（再試行あり、保存が成功するまで閉じられない）', () => {
+    const { stores, sink } = setup();
+
+    sink.saveFailed({ code: 'DISK_FULL', detail: '空きがない' });
+
+    expect(stores.ui.getState().notices).toStrictEqual([
+      {
+        id: 'position-save-failed',
+        code: 'DISK_FULL',
+        detail: '空きがない',
+        retryable: true,
+        dismissible: false,
+      },
+    ]);
+  });
+
+  it('saveFailed は、detail がなければ、detail のない通知にする。続けて呼んでも、通知は1件', () => {
+    const { stores, sink } = setup();
+
+    sink.saveFailed({ code: 'IO', detail: '1回目' });
+    sink.saveFailed({ code: 'PERMISSION_DENIED' });
+
+    expect(stores.ui.getState().notices).toStrictEqual([
+      {
+        id: 'position-save-failed',
+        code: 'PERMISSION_DENIED',
+        retryable: true,
+        dismissible: false,
+      },
+    ]);
+  });
+
+  it('saved は、保存の失敗の通知を消す。ほかの通知は、残す。通知がなくても、何も起きない', () => {
+    const { stores, sink } = setup();
+    sink.saved(); // 通知がないとき
+    expect(stores.ui.getState().notices).toStrictEqual([]);
+
+    sink.failed({ code: 'ENGINE' });
+    sink.saveFailed({ code: 'IO' });
+    sink.restoreFailed();
+
+    sink.saved();
+
+    expect(stores.ui.getState().notices.map((notice) => notice.id)).toStrictEqual([
+      'engine-error',
+      'position-restore-failed',
+    ]);
+  });
+});

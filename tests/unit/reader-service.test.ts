@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeEngine } from '../../src/renderer/adapters/fake-engine/fake-engine.ts';
 import type {
   FakeEngineCall,
@@ -16,16 +16,21 @@ import type {
 } from '../../src/renderer/application/ports/reader-engine.ts';
 import { createReaderService } from '../../src/renderer/application/services/reader-service.ts';
 import type { ReaderSink } from '../../src/renderer/application/services/reader-service.ts';
-import { SCHEMA_VERSION } from '../../src/shared/constants.ts';
+import {
+  POSITION_DEBOUNCE_MS,
+  POSITION_MAX_INTERVAL_MS,
+  SCHEMA_VERSION,
+} from '../../src/shared/constants.ts';
 import { err, ok } from '../../src/shared/result.ts';
 import type { Result } from '../../src/shared/result.ts';
 import type { Book } from '../../src/shared/types/book.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
-import type { AnnotationId } from '../../src/shared/types/ids.ts';
-import type { BookUserData } from '../../src/shared/types/user-data.ts';
+import type { AnnotationId, BookId } from '../../src/shared/types/ids.ts';
+import type { BookUserData, ReadingPosition } from '../../src/shared/types/user-data.ts';
 import {
   bookIdOf,
   expectCode,
+  isoOf,
   makeBook,
   makeBookmark,
   makeHighlight,
@@ -50,26 +55,45 @@ type SinkCall =
   | { name: 'closed' }
   | { name: 'relocated'; position: Relocation }
   | { name: 'sectionChanged'; section: SectionInfo }
-  | { name: 'failed'; error: AppError };
+  | { name: 'failed'; error: AppError }
+  | { name: 'restoreFailed' }
+  | { name: 'saveFailed'; error: AppError }
+  | { name: 'saved' };
 
-/** 呼ばれた書き込みを、順に記録する書き込み先。 */
-function recordingSink(): { sink: ReaderSink; calls: SinkCall[] } {
+/**
+ * 呼ばれた書き込みを、順に記録する書き込み先。`log` を渡すと、`sink.<名前>` を、そこにも書く
+ * （保存・エンジンなど、ほかの呼び出しと、前後を比べる試験のため）。
+ */
+function recordingSink(log?: string[]): { sink: ReaderSink; calls: SinkCall[] } {
   const calls: SinkCall[] = [];
+  const record = (call: SinkCall): void => {
+    calls.push(call);
+    log?.push(`sink.${call.name}`);
+  };
   const sink: ReaderSink = {
     opened: (book, toc) => {
-      calls.push({ name: 'opened', book, toc });
+      record({ name: 'opened', book, toc });
     },
     closed: () => {
-      calls.push({ name: 'closed' });
+      record({ name: 'closed' });
     },
     relocated: (position) => {
-      calls.push({ name: 'relocated', position });
+      record({ name: 'relocated', position });
     },
     sectionChanged: (section) => {
-      calls.push({ name: 'sectionChanged', section });
+      record({ name: 'sectionChanged', section });
     },
     failed: (error) => {
-      calls.push({ name: 'failed', error });
+      record({ name: 'failed', error });
+    },
+    restoreFailed: () => {
+      record({ name: 'restoreFailed' });
+    },
+    saveFailed: (error) => {
+      record({ name: 'saveFailed', error });
+    },
+    saved: () => {
+      record({ name: 'saved' });
     },
   };
   return { sink, calls };
@@ -123,7 +147,13 @@ interface Setup {
 }
 
 function setup(
-  options: { engine?: FakeEngineOptions; seed?: MemorySeed; patch?: (ports: Ports) => Ports } = {},
+  options: {
+    engine?: FakeEngineOptions;
+    seed?: MemorySeed;
+    patch?: (ports: Ports) => Ports;
+    /** 書き込み先の呼び出し（`sink.<名前>`）を、順に書く先。 */
+    log?: string[];
+  } = {},
 ): Setup {
   const engine = new FakeEngine({ element: ELEMENT, ...options.engine });
   let created = 0;
@@ -136,7 +166,7 @@ function setup(
     },
   });
   const ports = options.patch === undefined ? base : options.patch(base);
-  const { sink, calls } = recordingSink();
+  const { sink, calls } = recordingSink(options.log);
   const render = { current: RENDER_A };
   return {
     engine,
@@ -189,7 +219,7 @@ describe('ReaderService.open：成功', () => {
     expect(opened.positionRestore).toBe('restored');
   });
 
-  it('エンジンには、蔵書の本の URL を渡す。前回の位置は、まだ渡さない（M3-12a）', async () => {
+  it('エンジンには、蔵書の本の URL を渡す。保存した位置がなければ（初回）、位置は渡さない', async () => {
     const { service, engine, ports } = setup();
 
     unwrap(await service.open(BOOK_B.id));
@@ -766,5 +796,289 @@ describe('ReaderService：設定をエンジンへ渡す（M3-07b-1）', () => {
     expect(error.code).toBe('ENGINE');
     expect(error.detail).toContain('RangeError');
     expect(error.detail).toContain('範囲の外');
+  });
+});
+
+describe('ReaderService：読書位置の保存と復元（M3-12a-1）', () => {
+  // 保存の待ち時間（POSITION_*）は、偽のタイマーで進める。保存先は、メモリ用のポート（読み戻して確かめる）。
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** エンジンの `lastLocation` を確かめるときに、見分けやすいよう、通知の見本（`makeRelocation`）と違う位置にする。 */
+  const SAVED = makePosition('/6/2!/4/2/1:5', 0.25);
+
+  const userDataWith = (bookId: BookId, position: ReadingPosition | null): BookUserData => ({
+    schemaVersion: SCHEMA_VERSION,
+    bookId,
+    position,
+    bookmarks: [],
+    highlights: [],
+  });
+  /** BOOK_A が、保存した位置を持っている蔵書。 */
+  const savedSeed = (): MemorySeed => ({
+    books: [{ book: BOOK_A, userData: userDataWith(BOOK_A.id, SAVED) }, { book: BOOK_B }],
+  });
+  const savedPosition = async (ports: Ports, bookId: BookId): Promise<ReadingPosition | null> =>
+    unwrap(await ports.storage.loadUserData(bookId)).position;
+  /** 保存が失敗する保存先に差し替える。 */
+  const failingSave =
+    (error: AppError) =>
+    (ports: Ports): Ports => ({
+      ...ports,
+      storage: { ...ports.storage, savePosition: () => Promise.resolve(err(error)) },
+    });
+
+  describe('復元', () => {
+    it('保存した位置があれば、その CFI を、エンジンの open に、前回の位置として渡す', async () => {
+      const { service, engine, ports } = setup({ seed: savedSeed() });
+
+      unwrap(await service.open(BOOK_A.id));
+
+      expect(withoutSettings(engine)).toStrictEqual([
+        {
+          name: 'open',
+          bookUrl: ports.storage.bookUrl(BOOK_A.id),
+          options: { lastLocation: SAVED.cfi },
+        },
+      ]);
+    });
+
+    it('位置の復元ができなかったとき（failed）だけ、本が開いたあとで、書き込み先の restoreFailed を呼ぶ', async () => {
+      const failed = setup({ engine: { positionRestore: 'failed' }, seed: savedSeed() });
+      unwrap(await failed.service.open(BOOK_A.id));
+      expect(names(failed.sinkCalls)).toStrictEqual(['opened', 'restoreFailed']);
+
+      for (const positionRestore of ['restored', 'start'] as const) {
+        const other = setup({ engine: { positionRestore }, seed: savedSeed() });
+        unwrap(await other.service.open(BOOK_A.id));
+        expect(names(other.sinkCalls), positionRestore).toStrictEqual(['opened']);
+      }
+    });
+
+    it('復元できなかった本でも、復元の通知（restore）は保存しない。利用者が動かす（user）まで、保存した位置を保つ', async () => {
+      const { service, engine, ports } = setup({
+        engine: { positionRestore: 'failed' },
+        seed: savedSeed(),
+      });
+      unwrap(await service.open(BOOK_A.id));
+
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0, 'restore') }); // 本の先頭で開いた
+      await vi.advanceTimersByTimeAsync(POSITION_MAX_INTERVAL_MS * 2);
+      expect(await savedPosition(ports, BOOK_A.id)).toStrictEqual(SAVED);
+
+      const moved = makeRelocation(0.4, 'user');
+      engine.emit({ type: 'relocate', relocation: moved });
+      await vi.advanceTimersByTimeAsync(POSITION_DEBOUNCE_MS);
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({
+        cfi: moved.cfi,
+        progress: 0.4,
+      });
+    });
+
+    it('開いている最中に届いた user の通知は、復元中なので保存しない。開いたあとの user の通知は、保存する', async () => {
+      const opening = deferred<Result<EngineOpened, AppError>>();
+      const { service, engine, ports } = setup({ engine: { onOpen: () => opening.promise } });
+
+      const opened = service.open(BOOK_A.id);
+      await vi.waitFor(() => {
+        expect(operations(engine)).toStrictEqual(['open']);
+      });
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.7, 'user') });
+      opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+      unwrap(await opened);
+      await vi.advanceTimersByTimeAsync(POSITION_MAX_INTERVAL_MS * 2);
+      expect(await savedPosition(ports, BOOK_A.id)).toBeNull();
+
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.8, 'user') });
+      await vi.advanceTimersByTimeAsync(POSITION_DEBOUNCE_MS);
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({ progress: 0.8 });
+    });
+  });
+
+  describe('保存', () => {
+    it('位置の通知（user）は、書き込み先へ渡すとともに、待ち時間のあとで、読書データの位置として保存する', async () => {
+      const now = isoOf('2026-12-11T10:00:00+09:00');
+      const { service, engine, ports, sinkCalls } = setup({ seed: { now } });
+      unwrap(await service.open(BOOK_A.id));
+      const relocation = makeRelocation(0.6, 'user');
+
+      engine.emit({ type: 'relocate', relocation });
+      await vi.advanceTimersByTimeAsync(POSITION_DEBOUNCE_MS - 1);
+      expect(await savedPosition(ports, BOOK_A.id)).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({
+        cfi: relocation.cfi,
+        progress: 0.6,
+        chapterTitle: '第三章',
+        updatedAt: now,
+      });
+      expect(names(sinkCalls)).toStrictEqual(['opened', 'relocated', 'saved']);
+    });
+
+    it('jump の通知も保存する。restore・layout の通知は、書き込み先へは渡すが、保存しない', async () => {
+      const { service, engine, ports } = setup();
+      unwrap(await service.open(BOOK_A.id));
+
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.2, 'restore') });
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.3, 'layout') });
+      await vi.advanceTimersByTimeAsync(POSITION_MAX_INTERVAL_MS * 2);
+      expect(await savedPosition(ports, BOOK_A.id)).toBeNull();
+
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.5, 'jump') });
+      await vi.advanceTimersByTimeAsync(POSITION_DEBOUNCE_MS);
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({ progress: 0.5 });
+    });
+
+    it('保存に失敗したら、書き込み先の saveFailed に、その失敗を渡す（成功の saved は呼ばない）', async () => {
+      const error: AppError = { code: 'DISK_FULL' };
+      const { service, engine, sinkCalls } = setup({ patch: failingSave(error) });
+      unwrap(await service.open(BOOK_A.id));
+      sinkCalls.length = 0;
+
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.6, 'user') });
+      await vi.advanceTimersByTimeAsync(POSITION_DEBOUNCE_MS);
+
+      expect(sinkCalls).toStrictEqual([
+        { name: 'relocated', position: makeRelocation(0.6, 'user') },
+        { name: 'saveFailed', error },
+      ]);
+    });
+
+    it('本ごとに、別の保存として扱う。別の本を開くとき、前の本の位置は、前の本のものとして保存する', async () => {
+      const { service, engine, ports } = setup();
+      unwrap(await service.open(BOOK_A.id));
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.3, 'user') });
+
+      unwrap(await service.open(BOOK_B.id)); // 待ち時間の前に、本が切り替わる
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({ progress: 0.3 });
+      expect(await savedPosition(ports, BOOK_B.id)).toBeNull();
+
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.9, 'user') });
+      await vi.advanceTimersByTimeAsync(POSITION_DEBOUNCE_MS);
+      expect(await savedPosition(ports, BOOK_B.id)).toMatchObject({ progress: 0.9 });
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({ progress: 0.3 });
+    });
+  });
+
+  describe('close と flush', () => {
+    it('close は、保留中の位置を保存してから、書き込み先の closed と、エンジンの close を行う', async () => {
+      const log: string[] = [];
+      const { service, engine, ports } = setup({
+        log,
+        engine: {
+          onClose: () => {
+            log.push('engine.close');
+            return Promise.resolve();
+          },
+        },
+        patch: (base) => ({
+          ...base,
+          storage: {
+            ...base.storage,
+            savePosition: (bookId, position) => {
+              log.push('storage.savePosition');
+              return base.storage.savePosition(bookId, position);
+            },
+          },
+        }),
+      });
+      unwrap(await service.open(BOOK_A.id));
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.5, 'user') });
+      log.length = 0;
+
+      unwrap(await service.close()); // 待ち時間は、まだ来ていない
+
+      expect(log).toStrictEqual([
+        'storage.savePosition',
+        'sink.saved',
+        'sink.closed',
+        'engine.close',
+      ]);
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({ progress: 0.5 });
+    });
+
+    it('close は、位置の保存に失敗しても、閉じる。結果は成功で、失敗は saveFailed で知らせる', async () => {
+      const error: AppError = { code: 'PERMISSION_DENIED' };
+      const { service, engine, sinkCalls } = setup({ patch: failingSave(error) });
+      unwrap(await service.open(BOOK_A.id));
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.5, 'user') });
+      sinkCalls.length = 0;
+
+      unwrap(await service.close());
+
+      expect(names(sinkCalls)).toStrictEqual(['saveFailed', 'closed']);
+      expect(operations(engine)).toStrictEqual(['open', 'close']);
+    });
+
+    it('閉じたあとは、待ち時間が来ても、書かない（閉じるときに、保存済み）', async () => {
+      const { service, engine, ports } = setup();
+      unwrap(await service.open(BOOK_A.id));
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.5, 'user') });
+      unwrap(await service.close());
+      const afterClose = await savedPosition(ports, BOOK_A.id);
+
+      await vi.advanceTimersByTimeAsync(POSITION_MAX_INTERVAL_MS * 2);
+
+      expect(await savedPosition(ports, BOOK_A.id)).toStrictEqual(afterClose);
+    });
+
+    it('flush は、待ち時間を待たずに、保留中の位置を保存して、成功を返す（本は開いたまま）', async () => {
+      const { service, engine, ports } = setup();
+      unwrap(await service.open(BOOK_A.id));
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.5, 'user') });
+
+      unwrap(await service.flush());
+
+      expect(await savedPosition(ports, BOOK_A.id)).toMatchObject({ progress: 0.5 });
+      expect(operations(engine)).toStrictEqual(['open']);
+    });
+
+    it('flush は、保存に失敗したら、その失敗を返す（saveFailed でも知らせる）', async () => {
+      const error: AppError = { code: 'DISK_FULL' };
+      const { service, engine, sinkCalls } = setup({ patch: failingSave(error) });
+      unwrap(await service.open(BOOK_A.id));
+      engine.emit({ type: 'relocate', relocation: makeRelocation(0.5, 'user') });
+      sinkCalls.length = 0;
+
+      expect(unwrapError(await service.flush())).toStrictEqual(error);
+      expect(sinkCalls).toStrictEqual([{ name: 'saveFailed', error }]);
+    });
+
+    it('flush は、本が開いていなければ（一度も開いていない・閉じたあと）、何もせず成功する', async () => {
+      const { service, created } = setup();
+      unwrap(await service.flush());
+      expect(created()).toBe(0);
+
+      unwrap(await service.open(BOOK_A.id));
+      unwrap(await service.close());
+      unwrap(await service.flush());
+    });
+
+    it('flush は、open の最中なら、open が終わってから動く（open・close と同じ列に並ぶ）', async () => {
+      const opening = deferred<Result<EngineOpened, AppError>>();
+      const { service, engine } = setup({ engine: { onOpen: () => opening.promise } });
+      const opened = service.open(BOOK_A.id);
+      await vi.waitFor(() => {
+        expect(operations(engine)).toStrictEqual(['open']);
+      });
+
+      let flushed = false;
+      const flushing = service.flush().then((result) => {
+        flushed = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(flushed).toBe(false);
+
+      opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+      unwrap(await opened);
+      unwrap(await flushing);
+      expect(flushed).toBe(true);
+    });
   });
 });
