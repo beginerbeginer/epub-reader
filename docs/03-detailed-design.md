@@ -59,7 +59,7 @@ epub-reader/
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
 │  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）。起動時に開いた結果を持つ部品（data-folder-holder.ts。§7.1）
-│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
+│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、取り込みの流れ（import-books.ts。§9.4.3）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
 │  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
@@ -1371,7 +1371,7 @@ M2-07c2。判定が見るのは、ファイルの有無、暗号化の方式の�
 
 ### 9.4 登録
 
-基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。作る順に、次の節に決まりを書く（9.4.1：コピー〔M2-08a〕、9.4.2：蔵書への登録〔M2-08c〕）。
+基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。作る順に、次の節に決まりを書く（9.4.1：コピー〔M2-08a〕、9.4.2：蔵書への登録〔M2-08c〕、9.4.3：取り込みの流れ〔M2-08d〕）。
 
 #### 9.4.1 作業領域へのコピーと SHA-256（M2-08a）
 
@@ -1490,6 +1490,70 @@ interface PlaceFs extends AtomicFs {                // §8.2 の 4 つの操作�
 - 削除の回収が保留中の、同じ `id` の再登録：登録の前に、保留中の回収を終えるのは、M2-09（基本設計§6.4 の削除の行）。ここでは、同じ名前のファイルがあれば、置き換えるだけ。
 - `duplicate` のときの、既存の本の更新（`lastOpenedAt`・書誌の差し替え）：既存の本と注釈は、変えない（FR-LIB-07）。
 - 地点 `import:after-copy` を、M2-08d の流れの、コピーの直後に置くこと：登録の入口でも、「作業コピーがあり、索引が変わっていない」状態は同じで、実 Electron の試験（M2-08e）から見える状態も、変わらない。地点の呼びかたを、登録の 1 か所に集める。
+
+#### 9.4.3 取り込みの流れ（M2-08d）
+
+場所：`src/main/import/import-books.ts`。§9.2 の全体を、1 冊ずつつなぐ：コピー（9.4.1）→ 判定（§9.7）→ 表紙・書誌（§9.8）→ 登録（9.4.2）。選ぶ操作（ダイアログ・ドロップ）、token、IPC は、ここでは扱わない（M2-08e）。渡されるのは、main が持つ、元のファイルのパス（renderer からは来ない。§6.1）。
+
+```ts
+interface ImportContext {
+  workDir: string;               // 作業領域のフォルダ（`ReaderData/work`。§8.1）
+  generationRoot: string;        // 有効世代のフォルダ
+  store: LibraryStore;           // §8.3.1
+  crashPoint?: CrashPoint;       // 既定は `noCrashPoint`（§7.1「強制終了の地点」）。登録（9.4.2）に渡す
+  now?: () => Date;              // `Book.importedAt` の時計。既定は `() => new Date()`
+  steps?: Partial<ImportSteps>;  // 各段階。既定は本物。試験が、段階ごとに、結果と例外を作るために差し替える
+}
+
+interface ImportSteps {
+  readonly copy: (sourcePath: string, workDir: string) => Promise<Result<CopiedEpub, CopyFailure>>;                    // 9.4.1
+  readonly inspect: (workPath: string) => Promise<Result<InspectedEpub, ImportRejectReason>>;                           // §9.7
+  readonly extractCover: (workPath: string, packagePath: string, item: ManifestItem | null) => Promise<CoverImage | null>; // 9.8.2
+  readonly register: (input: BookToRegister, context: RegisterContext) => Promise<Result<RegisterOutcome, RegisterFailure>>; // 9.4.2
+  readonly removeWorkFile: (path: string) => Promise<void>;                                                             // 作業コピーを消す。なくても失敗しない
+}
+
+declare const nodeImportSteps: ImportSteps;  // 本物の各段階（上の 4 つの実装と、`rm(path, { force: true })`）。試験は、これを包んで、差し替える
+
+declare function importBooks(sourcePaths: readonly string[], context: ImportContext): Promise<ImportOutcome[]>;
+```
+
+各段階は、メソッドでなく、関数の型の項目として宣言する（`unbound-method` の規則に触れずに、`nodeImportSteps` の段階を取り出して、包める）。
+
+**手順（1 冊ずつ。`sourcePaths` の順に。前の本を終えてから、次の本に進む）：**
+
+1. `fileName` を、`basename(sourcePath)`（フォルダの部分を含まない名前）にする。結果の `fileName` と `Book.originalFileName` は、これ（正規化も、切り詰めもしない）。
+2. コピー：`copy(sourcePath, workDir)`。失敗 → `rejected`（理由は、そのまま。9.4.1 の 5 つ）。
+3. 判定：`inspect(workPath)`。失敗 → `rejected`（理由は、そのまま。§9.1 の 8 つ）。
+4. 表紙：`extractCover(workPath, packagePath, bibliography.cover)`。
+5. 書誌：`tidyBibliography(bibliography, fileName)`（§9.8.3）。
+6. 本：`{ id: bookId, 書誌の 4 項目, originalFileName: fileName, fileSize: コピーの大きさ, importedAt: now().toISOString(), lastOpenedAt: null }`（`coverPath` は、登録が、表紙から決める）。
+7. 登録：`register({ book, workPath, cover }, { generationRoot, store, crashPoint })`。`imported` → `imported`（`book` は、登録が返した本）。`duplicate` → `duplicate`（`bookId`）。`DISK_FULL`・`PERMISSION_DENIED` → `rejected`（その理由）。
+
+**結果：** 入力と同じ件数・同じ順（`結果[i]` が、`sourcePaths[i]` の結果）。入力が空なら `[]`（何も変えない。ダイアログの取消は、M2-08e が、ここへ来る前に止める）。1 冊の拒否・重複は、ほかの本を止めない。同じ呼び出しの中の、同じ中身の 2 冊目は、1 冊目が登録済みなので、`duplicate`。
+
+**後始末：** その本の作業コピー（`copy` が返した `workPath`）は、結果が何であっても（`imported` も。登録が `rename` で移していれば、消すものはない）、その本を終える前に、消す。消すのは、そのコピー 1 つだけ（作業領域の、ほかのファイルには、触らない）。消せなくても、その本の結果は変わらない（残ったものは、起動時の回収〔§8.5〕が消す）。`copy` が失敗したときは、`copy` が、途中のコピーを消している。
+
+**例外：** 段階が例外を投げたとき（作業コピーを読めない、データフォルダの異常など。9.4.1・9.4.2 の「例外のまま」）は、その本の作業コピーを消してから、**その例外を、そのまま投げる**。呼び出し全体の失敗で、呼ぶ側（M2-08e）が `IO` にする。あとの本は、処理しない。それまでに登録した本は、確定している（そのまま）。後始末の失敗は、元の例外を隠さない。
+
+| どの段階が | 結果 | 作業コピー | あとの本 |
+|---|---|---|---|
+| `copy` が、理由を返す | その本は `rejected` | なし（`copy` が消す） | 続ける |
+| `inspect` が、理由を返す | `rejected` | 消す | 続ける |
+| `register` が `duplicate` | `duplicate` | 消す | 続ける |
+| `register` が `DISK_FULL`・`PERMISSION_DENIED` | `rejected` | 消す | 続ける |
+| `register` が `imported` | `imported` | 消すものがない（移った） | 続ける |
+| どの段階でも、例外 | 全体が、その例外で失敗 | 消す（`copy` の例外では、なし） | 処理しない |
+
+**あえてやらなかったこと：**
+
+- 複数冊の並列処理：作業領域と、索引のキュー（§8.3）を、単純に保つ。200 MB 級の本の、コピーと展開を並べても、ディスクの帯域は、増えない。
+- 重複を、判定の前に、索引で確かめて飛ばすこと：基本設計§7.1 の順序は、判定が先で、重複の確認は、排他の中（9.4.2）。飛ばすと、規則を変えた版で、前に受理した本が、判定を通らないのに、重複として出る。判定の時間は、重複のたびに払うが、結果の意味は、変わらない。
+- 例外のあとも、ほかの本を続けること：データフォルダの異常は、続く。続けると、同じ異常が、本の数だけ起きる。
+- 例外に、それまでの結果を持たせること：呼び出し全体が失敗したとき、画面は、蔵書を読み直す（`library:load`）。確定した本は、そこに出る。結果が、「戻り値」と「例外」の 2 つの経路になるほうが、重い。
+- `Book.originalFileName` の正規化（NFC など）：表示のための、元の名前。macOS が返した名前のまま。書名の整え（§9.8.3）は、書名だけ。
+- コピーの進み具合の通知・取消（9.4.1）。R1 の画面（M3-04）は、1 冊ごとの結果だけを出す。
+- 判定で拒否した本の、作業コピーを残すこと：残す理由がない。
 
 ### 9.5 ZIP の読み出し（main/import）
 
