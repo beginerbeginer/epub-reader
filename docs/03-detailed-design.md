@@ -1095,6 +1095,8 @@ interface ReaderService {
   element(): HTMLElement;
   open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
   close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる（保存は M3-12a。それまでは、閉じるだけ）
+  /** いまの設定を、エンジンへ渡す（設定や OS の外観が変わったとき。M3-07b-1）。エンジンがまだなければ、何もしない */
+  applySettings(): Promise<Result<void, AppError>>;
   flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える（M3-12a で足す）
 }
 
@@ -1141,15 +1143,48 @@ interface ReaderSink {
   failed(error: AppError): void;                  // エンジンの `error` の通知
 }
 
-declare function createReaderService(deps: { ports: Ports; sink: ReaderSink }): ReaderService;
+declare function createReaderService(deps: {
+  ports: Ports;
+  sink: ReaderSink;
+  /** エンジンへ渡す、いまの設定。本を開く前と、`applySettings()` のたびに呼ぶ（M3-07b-1） */
+  renderSettings: () => RenderSettings;
+}): ReaderService;
 ```
 
 - **層の決まり（D-02）：** `application` は `state` を import できない。サービスは、ストアを直接触らず、自分で定義した書き込み先の形（`ReaderSink`）に書く。つなぎ（`createReaderSink(stores)`。場所：`state/reader-sink.ts`）は、`state` に置く（`state` は `application` を import してよい）。`opened` は `readerStore.open`、`closed` は `readerStore.close`、`relocated` は `setPosition`、`sectionChanged` は `setSection`。`failed` は、`uiStore` の通知にする：`{ id: 'engine-error', code: error.code, detail: error.detail（あれば）, retryable: false, dismissible: true }`（通知の表示は M3-15）。
 - **エンジンは、`ports.createEngine()` で、はじめて要るとき（`element()` か `open`）に1つだけ作る。** 以後、同じものを使う（アダプタの入れ物は、本を開くたびに作り直さないので、`element()` は、いつも同じ要素を返す。UI は、1回だけ置けばよい。§5.4）。エンジンを作れない組み立て（`MemorySeed.createEngine` がない）は、組み立ての誤りなので、例外のまま通す。
-- **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始めてから、`engine.open(storage.bookUrl(bookId))` を呼ぶ（`lastLocation` は、M3-12a で足す）。⑤ 成功したら、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す。そのあとの通知は、そのまま渡す。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
+- **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始め、`engine.applySettings(renderSettings())` で、いまの設定を渡してから、`engine.open(storage.bookUrl(bookId))` を呼ぶ（最初の表示から、設定どおりに出る。`lastLocation` は、M3-12a で足す）。`applySettings` が例外を出したときも、`open` の失敗と同じに扱う（`ENGINE`）。⑤ 成功したら、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す。そのあとの通知は、そのまま渡す。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
 - **`close()`：** 聞くのをやめ、`sink.closed()` を呼び、`engine.close()` を呼ぶ。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめることと `sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。
 - **`open` と `close` は、呼んだ順に、1つずつ処理する。** `open` の途中で `close` を呼ぶと、`open` が終わってから閉じる。操作が重なっても、表示と状態が食い違わないため。アダプタの列（§5.4）と同じ考え方を、サービスの側にも持つ（アダプタを差し替えても、状態が重ならない）。
 - **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。位置の保存（`PositionSaver`）と `flush`、`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。
+- **`applySettings()`（M3-07b-1）：** エンジンがまだなければ、何もせず成功（エンジンを作らない。開くときに、そのときの設定を渡す）。あれば、`engine.applySettings(renderSettings())` を、すぐ呼ぶ（呼び出しの列には並べない。アダプタが、自分の列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。§5.4）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す。
+- **UI が守る順序：** アダプタは、本文の色・文字を、入れ物（`element()` の要素）が置かれた場所の CSS の変数から読むので、UI は、`element()` を `reader-view` に置いてから `open` を呼ぶ（置く前だと、`ENGINE` の `error`〔テーマの変数が読めなかった〕が届き、本文の色が当たらない）。蔵書の画面から本を開く手順（M3-03）は、画面を切り替え、置かれるのを待ってから、`open` を呼ぶ。
+
+**設定のつなぎ（M3-07b-1）**：
+
+```ts
+// src/renderer/application/render-settings.ts
+declare function toRenderSettings(settings: Settings, systemIsDark: boolean): RenderSettings;
+
+// src/renderer/ui/settings-effects.ts
+declare function startSettingsEffects(deps: {
+  stores: Pick<Stores, 'settings'>;
+  readerService: Pick<ReaderService, 'applySettings'>;
+  root: Pick<HTMLElement, 'dataset'>;       // `<html>`
+  appearance: SystemAppearance;             // `matchMedia(DARK_APPEARANCE_QUERY)`
+  onFailure: (error: AppError) => void;     // `applySettings` の失敗の知らせ先（`createReaderSink(stores).failed`）
+}): () => void;                             // 返す関数で、すべての購読をやめる
+```
+
+- **`toRenderSettings`：** `theme` は `resolveTheme(settings.theme, systemIsDark)`（§11.4。`system` のときだけ、OS の外観で決まる）。`fontFamily`・`fontScale`・`lineHeight`・`margin` は、そのまま。`flow` は `settings.horizontalFlow`（縦書きの固定は、アダプタの仕事。§5.4）。
+- **`startSettingsEffects`：** ① 起動時に、OS の外観を `settingsStore.appearance` に入れ（`matches` が真なら `dark`）、設定のテーマを `<html data-theme>` に当てる（`applyThemePreference`）。② OS の外観が変わるたびに、`settingsStore.appearance` を入れ直す（設定が `system` でなくても聞く。エンジンへ渡す `RenderSettings` が、`appearance` から決まるため）。③ `settingsStore` の `settings` か `appearance` が変わるたび（同じ値を入れ直しただけのときは、呼ばない）、`settings.theme` が変わっていれば、前の `applyThemePreference` の返り値を呼んでから、つけ直し、`readerService.applySettings()` を呼ぶ。失敗（`Result` の失敗）は、`onFailure` に渡す。④ 返す関数は、③の購読と、②の聞き手と、最後の `applyThemePreference` の返り値を解く。`<html data-theme>` は、そのまま残す。
+- **`renderSettings` の組み立て（`mountApp`。M3-07b-2）：** `() => toRenderSettings(settings.getState().settings, settings.getState().appearance === 'dark')`。
+
+あえてやらなかったこと：
+- `ReaderService` が `settingsStore` を読むこと。`application` は `state` を import できない（D-02）。読み取りの関数（`renderSettings`）を、組み立てる側から渡す。
+- 設定が変わるたびに、エンジンへ渡す前に、まとめる（遅らせる）こと。連続する変更（スライダーなど）の扱いは、設定の画面を作る M3-14 で、必要なら足す。ここで遅らせると、試験が時間に頼る。
+- 設定のテーマが固定のとき、OS の外観の変化では、エンジンへ渡す値が変わらないなら、渡さないこと。渡す値を、ここでも組み立てて比べる仕事が増える。OS の外観が変わるのは日に数回で、同じ内容を当て直しても、位置は動かない（アダプタが戻す）。
+- `applySettings` の失敗を、サービスが `sink.failed` へ流すこと。呼んだ側が、結果を持っている（失敗を握りつぶす呼び出しは、この組み立てだけ）。サービスが流すと、呼び出し側の処理と二重になる。
 
 **偽エンジン（M3-07a。場所：`src/renderer/adapters/fake-engine/fake-engine.ts`）**：アプリケーション層の単体試験で使う、`ReaderEngine` の作り物。
 

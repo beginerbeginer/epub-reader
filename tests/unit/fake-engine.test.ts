@@ -72,6 +72,31 @@ describe('FakeEngine：本を開く', () => {
     expect(seen).toStrictEqual([{ bookUrl: 'blob:book', options: { lastLocation } }]);
   });
 
+  it('applySettings は、何も指定しなければ、記録して、すぐ終わる。onApplySettings を渡すと、それを待つ（例外も、そのまま出す）', async () => {
+    const settings = {
+      theme: 'dark',
+      fontFamily: 'mincho',
+      fontScale: 1.2,
+      lineHeight: 1.8,
+      margin: 3,
+      flow: 'scrolled',
+    } as const;
+    const seen: unknown[] = [];
+    const engine = new FakeEngine({
+      onApplySettings: (received) => {
+        seen.push(received);
+        return Promise.reject(new Error('設定を当てられない'));
+      },
+    });
+
+    await expect(engine.applySettings(settings)).rejects.toThrow('設定を当てられない');
+    expect(seen).toStrictEqual([settings]);
+    // 失敗しても、呼ばれたことは記録に残る
+    expect(engine.calls).toStrictEqual([{ name: 'applySettings', settings }]);
+
+    await new FakeEngine().applySettings(settings);
+  });
+
   it('close は、何も指定しなければ、すぐ終わる。onClose を渡すと、それを待つ（例外も、そのまま出す）', async () => {
     await new FakeEngine().close();
 

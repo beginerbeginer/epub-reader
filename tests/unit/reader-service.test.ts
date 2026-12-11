@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FakeEngine } from '../../src/renderer/adapters/fake-engine/fake-engine.ts';
-import type { FakeEngineOptions } from '../../src/renderer/adapters/fake-engine/fake-engine.ts';
+import type {
+  FakeEngineCall,
+  FakeEngineOptions,
+} from '../../src/renderer/adapters/fake-engine/fake-engine.ts';
 import { createMemoryPorts } from '../../src/renderer/adapters/memory/memory-ports.ts';
 import type { MemorySeed } from '../../src/renderer/adapters/memory/memory-seed.ts';
 import type { Ports } from '../../src/renderer/application/ports/ports.ts';
 import type {
   EngineOpened,
   Relocation,
+  RenderSettings,
   SectionInfo,
   TocItem,
 } from '../../src/renderer/application/ports/reader-engine.ts';
@@ -89,6 +93,24 @@ function deferred<T>(): Deferred<T> {
   };
 }
 
+/** エンジンへ渡す設定の見本。項目ごとに、ちがう値にする。 */
+const RENDER_A: RenderSettings = {
+  theme: 'light',
+  fontFamily: 'book',
+  fontScale: 1,
+  lineHeight: 1.7,
+  margin: 2,
+  flow: 'paginated',
+};
+const RENDER_B: RenderSettings = {
+  theme: 'dark',
+  fontFamily: 'mincho',
+  fontScale: 1.4,
+  lineHeight: 2,
+  margin: 4,
+  flow: 'scrolled',
+};
+
 interface Setup {
   engine: FakeEngine;
   ports: Ports;
@@ -96,6 +118,8 @@ interface Setup {
   sinkCalls: SinkCall[];
   /** `ports.createEngine` が呼ばれた回数。 */
   created: () => number;
+  /** サービスが、エンジンへ渡す設定を読む先。書き換えると、次に読むときから変わる。 */
+  render: { current: RenderSettings };
 }
 
 function setup(
@@ -113,16 +137,23 @@ function setup(
   });
   const ports = options.patch === undefined ? base : options.patch(base);
   const { sink, calls } = recordingSink();
+  const render = { current: RENDER_A };
   return {
     engine,
     ports,
-    service: createReaderService({ ports, sink }),
+    service: createReaderService({ ports, sink, renderSettings: () => render.current }),
     sinkCalls: calls,
     created: () => created,
+    render,
   };
 }
 
 const names = (calls: readonly { name: string }[]): string[] => calls.map((call) => call.name);
+
+/** 設定を渡す呼び出し（`applySettings`）を除いた、エンジンへの呼び出し。開く・閉じるの順序を見る試験が使う。 */
+const withoutSettings = (engine: FakeEngine): FakeEngineCall[] =>
+  engine.calls.filter((call) => call.name !== 'applySettings');
+const operations = (engine: FakeEngine): string[] => names(withoutSettings(engine));
 
 /**
  * 待っている処理が、すべて進むのを待つ。この試験の処理（メモリ用のポート、偽エンジン）は、Promise だけで動き、
@@ -163,7 +194,7 @@ describe('ReaderService.open：成功', () => {
 
     unwrap(await service.open(BOOK_B.id));
 
-    expect(engine.calls).toStrictEqual([
+    expect(withoutSettings(engine)).toStrictEqual([
       { name: 'open', bookUrl: ports.storage.bookUrl(BOOK_B.id), options: undefined },
     ]);
   });
@@ -186,7 +217,7 @@ describe('ReaderService.open：成功', () => {
 
     const opened = service.open(BOOK_A.id);
     await vi.waitFor(() => {
-      expect(names(engine.calls)).toStrictEqual(['open']);
+      expect(operations(engine)).toStrictEqual(['open']);
     });
     engine.emit({ type: 'section-change', section });
     engine.emit({ type: 'relocate', relocation: first });
@@ -351,7 +382,7 @@ describe('ReaderService.open：失敗', () => {
 
     expectCode(await service.open(MISSING), 'NOT_FOUND');
 
-    expect(names(engine.calls)).toStrictEqual(['open']);
+    expect(operations(engine)).toStrictEqual(['open']);
     expect(sinkCalls).toStrictEqual([]);
     expect(engine.subscriberCount).toBe(1);
 
@@ -380,7 +411,7 @@ describe('ReaderService.open：失敗', () => {
 
     expectCode(await service.open(BOOK_B.id), 'IO');
 
-    expect(names(engine.calls)).toStrictEqual(['open']);
+    expect(operations(engine)).toStrictEqual(['open']);
     expect(sinkCalls).toStrictEqual([]);
     expect(engine.subscriberCount).toBe(1);
   });
@@ -427,7 +458,7 @@ describe('ReaderService.close', () => {
     unwrap(await service.close());
 
     expect(sinkCalls).toStrictEqual([{ name: 'closed' }]);
-    expect(names(engine.calls)).toStrictEqual(['open', 'close']);
+    expect(operations(engine)).toStrictEqual(['open', 'close']);
     expect(engine.subscriberCount).toBe(0);
 
     // 閉じたあとに届く通知は、書き込み先へ渡さない
@@ -477,7 +508,7 @@ describe('ReaderService：前の本と、呼ぶ順序', () => {
 
     unwrap(await service.open(BOOK_B.id));
 
-    expect(engine.calls).toStrictEqual([
+    expect(withoutSettings(engine)).toStrictEqual([
       { name: 'open', bookUrl: ports.storage.bookUrl(BOOK_A.id), options: undefined },
       { name: 'close' },
       { name: 'open', bookUrl: ports.storage.bookUrl(BOOK_B.id), options: undefined },
@@ -519,17 +550,17 @@ describe('ReaderService：前の本と、呼ぶ順序', () => {
     const first = service.open(BOOK_A.id);
     const second = service.open(BOOK_B.id);
     await vi.waitFor(() => {
-      expect(names(engine.calls)).toStrictEqual(['open']);
+      expect(operations(engine)).toStrictEqual(['open']);
     });
     // 1つ目が終わっていないので、2つ目は、まだエンジンを呼んでいない
     await settled();
-    expect(names(engine.calls)).toStrictEqual(['open']);
+    expect(operations(engine)).toStrictEqual(['open']);
 
     opening.resolve(ok({ toc: [], positionRestore: 'start' }));
     unwrap(await first);
     unwrap(await second);
 
-    expect(names(engine.calls)).toStrictEqual(['open', 'close', 'open']);
+    expect(operations(engine)).toStrictEqual(['open', 'close', 'open']);
   });
 
   it('open の途中で close を呼ぶと、open が終わってから閉じる（open の結果は、成功のまま）', async () => {
@@ -538,17 +569,17 @@ describe('ReaderService：前の本と、呼ぶ順序', () => {
 
     const opened = service.open(BOOK_A.id);
     await vi.waitFor(() => {
-      expect(names(engine.calls)).toStrictEqual(['open']);
+      expect(operations(engine)).toStrictEqual(['open']);
     });
     const closed = service.close();
     await settled();
-    expect(names(engine.calls)).toStrictEqual(['open']);
+    expect(operations(engine)).toStrictEqual(['open']);
 
     opening.resolve(ok({ toc: [], positionRestore: 'start' }));
     unwrap(await opened);
     unwrap(await closed);
 
-    expect(names(engine.calls)).toStrictEqual(['open', 'close']);
+    expect(operations(engine)).toStrictEqual(['open', 'close']);
     expect(names(sinkCalls)).toStrictEqual(['opened', 'closed']);
   });
 
@@ -578,6 +609,7 @@ describe('ReaderService：前の本と、呼ぶ順序', () => {
     let broken = true;
     const service = createReaderService({
       ports,
+      renderSettings: () => RENDER_A,
       sink: {
         ...sink,
         opened: (book, toc) => {
@@ -604,5 +636,135 @@ describe('ReaderService：前の本と、呼ぶ順序', () => {
     unwrap(await service.open(BOOK_B.id));
 
     expect(names(sinkCalls)).toStrictEqual(['opened', 'closed', 'opened']);
+  });
+});
+
+describe('ReaderService：設定をエンジンへ渡す（M3-07b-1）', () => {
+  it('open は、エンジンを開く前に、いまの設定を渡す（最初の表示から、設定どおりに出る）', async () => {
+    const { service, engine } = setup();
+
+    unwrap(await service.open(BOOK_A.id));
+
+    expect(names(engine.calls)).toStrictEqual(['applySettings', 'open']);
+    expect(engine.calls[0]).toStrictEqual({ name: 'applySettings', settings: RENDER_A });
+  });
+
+  it('open は、開く直前の設定を渡す（サービスを作ったときの値ではない）', async () => {
+    const { service, engine, render } = setup();
+    render.current = RENDER_B;
+
+    unwrap(await service.open(BOOK_A.id));
+
+    expect(engine.calls[0]).toStrictEqual({ name: 'applySettings', settings: RENDER_B });
+  });
+
+  it('本を開くたびに、そのときの設定を渡す', async () => {
+    const { service, engine, render } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    render.current = RENDER_B;
+
+    unwrap(await service.open(BOOK_B.id));
+
+    const settings = engine.calls.flatMap((call) =>
+      call.name === 'applySettings' ? [call.settings] : [],
+    );
+    expect(settings).toStrictEqual([RENDER_A, RENDER_B]);
+  });
+
+  it('別の本を開くときは、前の本を閉じてから、設定を渡して、開く', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+
+    unwrap(await service.open(BOOK_B.id));
+
+    expect(names(engine.calls)).toStrictEqual([
+      'applySettings',
+      'open',
+      'close',
+      'applySettings',
+      'open',
+    ]);
+  });
+
+  it('エンジンを呼ぶ前にわかる失敗（蔵書にない）のときは、設定を渡さない', async () => {
+    const { service, engine } = setup();
+
+    expectCode(await service.open(MISSING), 'NOT_FOUND');
+
+    expect(engine.calls).toStrictEqual([]);
+  });
+
+  it('設定を渡すのに失敗したら、ENGINE の失敗にする。エンジンは開かず、書き込み先は呼ばず、通知を聞くのをやめる', async () => {
+    const { service, engine, sinkCalls } = setup({
+      engine: { onApplySettings: () => Promise.reject(new TypeError('設定を当てられない')) },
+    });
+
+    const error = unwrapError(await service.open(BOOK_A.id));
+
+    expect(error.code).toBe('ENGINE');
+    expect(error.detail).toContain('TypeError');
+    expect(error.detail).toContain('設定を当てられない');
+    expect(names(engine.calls)).toStrictEqual(['applySettings']);
+    expect(sinkCalls).toStrictEqual([]);
+    expect(engine.subscriberCount).toBe(0);
+  });
+
+  it('applySettings は、エンジンがまだなければ、何もせず成功する（エンジンを作らない）', async () => {
+    const { service, created } = setup();
+
+    unwrap(await service.applySettings());
+
+    expect(created()).toBe(0);
+  });
+
+  it('applySettings は、本を開いているとき、いまの設定を、エンジンへ渡す', async () => {
+    const { service, engine, render } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    render.current = RENDER_B;
+
+    unwrap(await service.applySettings());
+
+    expect(engine.calls.at(-1)).toStrictEqual({ name: 'applySettings', settings: RENDER_B });
+  });
+
+  it('applySettings は、エンジンがあれば、本が開いていなくても渡す（アダプタが、次に開く本のために覚える）', async () => {
+    const { service, engine } = setup();
+    service.element();
+
+    unwrap(await service.applySettings());
+
+    expect(engine.calls).toStrictEqual([{ name: 'applySettings', settings: RENDER_A }]);
+  });
+
+  it('applySettings は、open の最中でも、列に並べず、すぐエンジンへ渡す（並べるのは、アダプタの仕事）', async () => {
+    const opening = deferred<Result<EngineOpened, AppError>>();
+    const { service, engine, render } = setup({ engine: { onOpen: () => opening.promise } });
+
+    const opened = service.open(BOOK_A.id);
+    await vi.waitFor(() => {
+      expect(names(engine.calls)).toStrictEqual(['applySettings', 'open']);
+    });
+    render.current = RENDER_B;
+    // open がまだ終わっていないのに、この呼び出しは、先に終わる
+    unwrap(await service.applySettings());
+
+    expect(names(engine.calls)).toStrictEqual(['applySettings', 'open', 'applySettings']);
+    expect(engine.calls.at(-1)).toStrictEqual({ name: 'applySettings', settings: RENDER_B });
+
+    opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+    unwrap(await opened);
+  });
+
+  it('applySettings で、エンジンが例外を出したら、ENGINE の失敗を返す（detail：例外の名前とメッセージ）', async () => {
+    const { service } = setup({
+      engine: { onApplySettings: () => Promise.reject(new RangeError('範囲の外')) },
+    });
+    service.element();
+
+    const error = unwrapError(await service.applySettings());
+
+    expect(error.code).toBe('ENGINE');
+    expect(error.detail).toContain('RangeError');
+    expect(error.detail).toContain('範囲の外');
   });
 });
