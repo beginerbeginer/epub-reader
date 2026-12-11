@@ -1000,6 +1000,25 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - `readBibliography`：書名・著者（複数。順序と重複を保つ）・言語・ページ進行方向（`ltr`・`rtl`・`default`。ない・ほかの値は `default`）・表紙（`cover-image` の項目。なければ EPUB 2 の `meta name="cover"`。指す先がなければ `null`）が読める。欠落は、書名と言語が `null`、著者が空、方向が `default`、表紙が `null`。複数の書名は、空でない最初のもの。空白は、前後を除いて、中の連続を 1 つにする（全角の空白・U+00A0 は、そのまま）。`metadata` が複数あれば、出てきた順に、すべて見る。`metadata` の外の `dc:title` は見ない。`meta name="cover"` が複数あれば、最初のものだけを見る。
 - **ここでは確かめないこと：** ZIP から項目を取り出すこと（M2-07b）。保護の判定と、判定の順序の組み立て（M2-07c2）。`href` の解決と、表紙の取り出し（M2-08）。ライブラリ（saxes）の内部の細かい動き（上の「実体」「整形式でない文書」の試験が、取り込みに必要な性質を、まとめて確かめる）。
 
+### 5.24 保護の判定と、判定の組み立ての試験（M2-07c2）
+
+取り込みの判定（詳細設計§9.2）の、保護の判定（§9.3）と、判定の組み立て（§9.7）。コンポーネントテスト（MT。Electron を使わない）。AC-03 の、判定表の全行を、ここで確かめる（E2E の代表 3 件は、取り込みの画面ができてから。M3-04 以降）。
+
+- **試験データ：** 拒否用の本 F-11（§3.10。`tests/fixtures/build/f11.ts` の `buildF11()`）の 11 冊と、その土台（`f11Base()`）。判定表の、F-11 にない行は、土台の項目を、その場で書き換えて作る（OPF の版、`container.xml`、spine、`encryption.xml` など）。ZIP は、`memorySource`（M2-07b の補助。読み出しの依頼と閉じた回数を記録し、決めた依頼を失敗させられる偽の入力）で渡す。ファイルで渡す試験は、一時フォルダに書く。
+- **`readXmlEntry`（`import-xml-entry.test.ts`）：** 項目があれば木になる。ない項目は `ok(null)`。XML として読めない項目は `CORRUPT`。深さ・数の上限を超えれば `TOO_LARGE`。ZIP が項目を読めない理由（`CORRUPT`・`TOO_LARGE`）は、そのまま返る。読む上限は `IMPORT_MAX_XML_BYTES`。ZIP が投げた例外は、そのまま投げる。
+- **`checkProtection`（`import-protection.test.ts`）：** 項目を持つだけの偽の ZIP（`has`・`readBytes` だけ）で、判定表（§9.3）の行ごとに確かめる。
+  - 1・2：`license.lcpl` があれば `DRM`（`encryption.xml` が壊れていても、先に決まり、ほかの項目は読まない）。`encryption.xml` がなければ保護なし（`rights.xml` だけの本も）。
+  - 4（フォントの難読化）：IDPF・Adobe のどちらの方式でも、拡張子が `ttf`・`otf`・`ttc`・`woff`・`woff2`（大文字小文字は区別しない）なら保護なし。`EncryptedData` が 0 個、`EncryptedKey` だけ、でも保護なし。名前空間が違う `EncryptedData` は、見ない。ほかの要素の中に入った `EncryptedData`、`EncryptedData` の中に入った `EncryptedData`、ルート要素そのものが `EncryptedData` の文書も見つける。ルート要素の名前は見ない。最初の `EncryptionMethod`・`CipherReference` だけを見る。
+  - 5・6：方式が別（`aes128-cbc` など）、方式が正しくても対象がフォントでない（拡張子がない、`.xhtml`、ディレクトリの名前にだけ `.` がある）、`Algorithm`・`EncryptionMethod`・`CipherReference`・`URI` の欠落、方式の値の大文字小文字・前後の空白の違い、フォントと章の混在、は、`UNKNOWN_PROTECTION`。そのうえで、`rights.xml` のルート要素が ADEPT の名前空間なら `DRM`。名前空間が別・なし、ADEPT が子の要素だけ、`rights.xml` がない・XML でない・上限を超える、は、`UNKNOWN_PROTECTION`。`rights.xml` は、5 の判定のときだけ、`encryption.xml` のあとに、上限 `IMPORT_MAX_XML_BYTES` で 1 回だけ読む（読んだ項目の記録で確かめる）。
+  - 3：`encryption.xml` が XML として読めなければ `CORRUPT`、上限（大きさ・深さ・数）を超えたら `TOO_LARGE`、ZIP が読めなければ `CORRUPT`。項目の名前は、完全一致で探す（`Encryption.xml` は、別の項目）。`encryption.xml`・`rights.xml` の読み出しの例外は、そのまま投げる。
+- **`inspectEpubSource`・`inspectEpub`（`import-inspect.test.ts`）：**
+  - F-11 の 11 冊（`buildF11()`。`manifest.json` の `rejects` と同じ一覧）を、偽の入力とファイルの両方で渡して、`expectedReason` と同じ理由（`null` の本は受理）。偽の入力では、入力を 1 回だけ閉じることも確かめる。受理する本（土台）では、書誌（書名・著者・言語・ページ進行方向・表紙）と、OPF の名前が、土台のとおり。
+  - 判定表の、F-11 にない行：`container.xml` がない・XML でない・ルートが違う・OPF を指す `rootfile` がない、OPF の項目がない（名前の大文字小文字が違うだけでも）・XML でない・ルートが `package` でない、版 `3.0`・`3.1` は受理、`encryption.xml` が読めない、spine が空・`itemref` の指す先がない（`CORRUPT`）、固定レイアウトの `itemref` の `properties`、XML の深さの上限（OPF・`container.xml`・`encryption.xml`）、`full-path` の書き方が項目の名前と違う（先頭の `/`・`./`、大文字小文字、`%` の符号）ときは、直さず `CORRUPT`、フォントの難読化だけの本（IDPF・Adobe。AC-03。ADEPT の `rights.xml` が一緒でも）は受理。
+  - 判定の順序：複数の不正があるとき、表の順で最初のものが理由になる（ZIP の層〔`NOT_EPUB`〕が、保護より先、版が、保護より先、保護が、spine・固定レイアウトより先、spine が、固定レイアウトより先、`container.xml` が、保護より先）。
+  - 読む項目：本文・目次の項目の CRC-32 が中身と合わなくても、判定は通る（読まない）。`container.xml`・OPF・`encryption.xml` の CRC-32 が合わなければ `CORRUPT`（読んでいる）。
+  - 閉じること：成功・理由を返す失敗のどちらでも、偽の入力を、1 回だけ閉じる（ZIP を開けない理由でも、二重に閉じない）。入力の読み出しが失敗する依頼を、1 つずつ変えて（すべての依頼で）、元の例外がそのまま投げられ、入力が 1 回閉じられる。ZIP を開いたあとの依頼の失敗では、閉じるときも失敗する入力でも、元の例外が優先される。成功したあと・理由を返したあとの、閉じるときの失敗は、そのまま投げられる。ファイルで渡す試験は、成功・理由を返す失敗・例外を繰り返しても、開いたままの記述子が増えない。ファイルがなければ `ENOENT`、ディレクトリなら `EISDIR` の例外。
+- **ここでは確かめないこと：** ファイルのコピーと SHA-256、登録・重複（M2-08）。E2E の代表 3 件（取り込みの画面ができてから）。`href` の解決、表紙の取り出し（M2-08）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |

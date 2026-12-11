@@ -1220,6 +1220,14 @@ type ImportOutcome =
   | { status: 'duplicate'; bookId: BookId; fileName: string }
   | { status: 'rejected'; reason: ImportRejectReason; fileName: string };
 
+/** 判定を通った本から取り出す値（登録の入力。M2-08）。`src/main/import/inspect.ts`（§9.7） */
+interface InspectedEpub {
+  /** container.xml が指す、OPF の ZIP の中の名前（`full-path` のまま）。表紙の取り出し（M2-08）が、href の解決に使う */
+  readonly packagePath: string;
+  /** 書誌（§9.6.7）。欠落は正常（`title` は null、`authors` は空、`language` は null、方向は `default`、`cover` は null） */
+  readonly bibliography: Bibliography;
+}
+
 declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedEpub, ImportRejectReason>>;
 ```
 
@@ -1231,9 +1239,9 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 | 2 | 作業領域へコピーしながら SHA-256 を計算する（ストリーム） | `DISK_FULL`・`PERMISSION_DENIED` |
 | 3 | ZIPとして開ける。最初のエントリが無圧縮の `mimetype` で、内容が `application/epub+zip` | `NOT_EPUB` |
 | 4 | エントリ数・展開後サイズが上限以内（§13） | `TOO_LARGE` |
-| 5 | `META-INF/container.xml` から、OPF を指す最初の `rootfile`（§9.6.3）の OPF を読める（XML として読めて、ルートが OPF の `package`） | `CORRUPT`。XML が §13 の上限（大きさ・深さ・数）を超えたら `TOO_LARGE` |
+| 5 | `META-INF/container.xml` から、OPF を指す最初の `rootfile`（§9.6.3）の OPF を読める（`container.xml` と OPF の項目が、ZIP にある。XML として読めて、ルートが OPF の `package`） | `CORRUPT`。XML が §13 の上限（大きさ・深さ・数）を超えたら `TOO_LARGE` |
 | 6 | OPF の `package/@version`（§9.6.4） | `3.0`・`3.1` は次へ。`数字.数字` の形で、ほかの値（`2.0`、`3.2` など）は `UNSUPPORTED_VERSION`。形が合わない値（`30`、空、属性がない）は `INVALID_VERSION` |
-| 7 | 保護の判定（§9.3） | `DRM`・`UNKNOWN_PROTECTION` |
+| 7 | 保護の判定（§9.3） | `DRM`・`UNKNOWN_PROTECTION`。`encryption.xml` が XML として読めないときは `CORRUPT`、XML の上限を超えたら `TOO_LARGE` |
 | 8 | spine が1項目以上あり、各 `itemref` が manifest を参照している（§9.6.5） | `CORRUPT` |
 | 9 | レイアウト：`rendition:layout` が package で `pre-paginated`、または spine の `itemref` の `properties` に `rendition:layout-pre-paginated` が1つでもある（§9.6.6） | `FIXED_LAYOUT` |
 | 10 | 書誌（タイトル、著者、言語、ページ進行方向、表紙）を読む（§9.6.7）。表紙は `properties="cover-image"` の項目（なければ、EPUB 2 の `meta name="cover"` が指す項目） | 欠落は正常として扱う |
@@ -1242,16 +1250,44 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 
 ### 9.3 保護の判定
 
-| 条件 | 判定 |
-|---|---|
-| `META-INF/license.lcpl` がある | `DRM`（Readium LCP） |
-| `META-INF/encryption.xml` がない | 保護なし |
-| `encryption.xml` のすべての `EncryptedData` の `EncryptionMethod/@Algorithm` が `http://www.idpf.org/2008/embedding`（IDPFのフォント難読化）か `http://ns.adobe.com/pdf/enc#RC`（Adobeのフォント難読化）で、対象がフォントの資源である | 保護なし（フォント難読化だけ） |
-| 上以外の暗号化があり、`META-INF/rights.xml` に Adobe ADEPT の名前空間がある | `DRM`（Adobe） |
-| 上以外の暗号化がある | `UNKNOWN_PROTECTION` |
-| `rights.xml` だけがあり、暗号化がない | 保護なし（権利情報だけでは拒否しない） |
+M2-07c2。判定が見るのは、ファイルの有無、暗号化の方式の値（`Algorithm`）、暗号化された資源の名前（`CipherReference` の `URI`）、`rights.xml` のルート要素の名前空間だけ。復号はしない（取り込みで、暗号化された資源の中身を読むことはない）。
 
-アルゴリズムの値と名前空間は、W3C EPUB 3.3 の該当節と Readium LCP の仕様で実装前に確認する【要確認】。
+| 順 | 条件 | 判定 |
+|---|---|---|
+| 1 | `META-INF/license.lcpl` がある | `DRM`（Readium LCP） |
+| 2 | `META-INF/encryption.xml` がない | 保護なし |
+| 3 | `encryption.xml` が、XML として読めない | `CORRUPT`。XML が §13 の上限（大きさ・深さ・数）を超えたら `TOO_LARGE` |
+| 4 | すべての `EncryptedData` が、フォントの難読化（下）である。`EncryptedData` が 1 つもないときも、この行 | 保護なし（フォント難読化だけ） |
+| 5 | 4 でない（上以外の暗号化がある）うえで、`META-INF/rights.xml` のルート要素の名前空間が、Adobe ADEPT の `http://ns.adobe.com/adept` | `DRM`（Adobe） |
+| 6 | 4 でない（上以外の暗号化がある） | `UNKNOWN_PROTECTION` |
+
+**フォントの難読化**とは、1 つの `EncryptedData` が、次の両方を満たすこと。
+
+- `EncryptionMethod` の `Algorithm` が、`http://www.idpf.org/2008/embedding`（IDPF）か `http://ns.adobe.com/pdf/enc#RC`（Adobe）。完全一致で、前後の空白や大文字小文字を補正しない。
+- 対象（`CipherReference` の `URI`）が、フォントの資源。`URI` の、最後の `.` より後ろ（拡張子）が、`ttf`・`otf`・`ttc`・`woff`・`woff2` のどれか。大文字小文字は区別しない。`.` がなければ、フォントではない。ディレクトリの名前にだけ `.` がある（`EPUB/fonts.ttf/regular`）ときは、`.` の後ろに `/` が続くので、どれにも当たらず、フォントではない。
+
+`rights.xml` は、5 の判定のときだけ読む。読めない（XML でない、上限を超える）ときは、ADEPT とは決められないので、6 にする（断ることは同じで、理由の表示だけが違う）。`rights.xml` だけがあって、暗号化がない本は、保護なし（権利情報だけでは拒否しない。基本設計§7.1）。そのとき `rights.xml` は読まない。
+
+**`encryption.xml` の読み方。** 名前空間 `http://www.w3.org/2001/04/xmlenc#` の `EncryptedData` を、ルート要素から、どの深さでも、文書の順に探す（ルート要素の名前は見ない）。それぞれについて、最初の `EncryptionMethod`（同じ名前空間）の `Algorithm`（名前空間のない属性）と、最初の `CipherReference` の `URI` を見る。なければ、その値は「ない」として、上の条件を満たさない扱い。本を開く側（foliate-js の `Encryption`）が、同じ探し方をする。
+
+**確かめたこと（2026-12-12）。** 実装の前に、次の仕様と実装で確かめた。
+
+| 値・規則 | 確かめた先 |
+|---|---|
+| 暗号化した資源があるなら、`encryption.xml` が要る。`mimetype`・`container.xml`・`encryption.xml`・`manifest.xml`・`metadata.xml`・`rights.xml`・`signatures.xml`・package document は、暗号化しない。したがって、保護された本でも、OPF は読める（判定表の順序「OPF を読む、版、保護」の前提） | W3C EPUB 3.3（Recommendation、2023-05-25）§4.2.6.3.2。LCP の仕様も、OPF を暗号化しないと書く |
+| 難読化の方式 `http://www.idpf.org/2008/embedding`。対象の `URI` は、フォントの Core Media Type の資源 | EPUB 3.3 §4.4.5。foliate-js（`vendor/foliate-js/epub.js`）も、この値で戻す |
+| Adobe の難読化 `http://ns.adobe.com/pdf/enc#RC` | EPUB の仕様にはない（Adobe の古い方式）。foliate-js と、DeDRM_tools（`ineptepub.py`）の実装で、値を確かめた |
+| `META-INF/license.lcpl`：LCP のライセンス文書の置き場所（must）。LCP の検出は、このファイルの有無か、`encryption.xml` の `RetrievalMethod`（`license.lcpl#/encryption/content_key`）のどちらか。LCP は、OPF・ナビゲーション文書・NCX・表紙画像を暗号化しない | Readium LCP 仕様（`readium.org/lcp-specs/releases/lcp/latest`）§7.1・Example 1 |
+| Adobe ADEPT の `rights.xml` の名前空間 `http://ns.adobe.com/adept`。暗号化の方式は、`http://www.w3.org/2001/04/xmlenc#aes128-cbc` | Adobe は、仕様を公開していない。DeDRM_tools（`ineptepub.py`）と、Readium 系の実装（`r2-shared-swift` の DRM の名前）で、値を確かめた |
+| `rights.xml` は任意。ないなら、コンテナ全体の権利の管理はない | EPUB 3.3 §4.2.6.3.5 |
+
+**あえてやらなかったこと：**
+
+- LCP を、`encryption.xml` の `RetrievalMethod`（`license.lcpl#/encryption/content_key`）でも見つけること：LCP の仕様は、どちらの方法でもよいと言う。`license.lcpl` がない本は、`encryption.xml` の暗号化として、`UNKNOWN_PROTECTION` で断る。どちらも断ることは同じで、理由の表示が少し違うだけ。
+- `EncryptedKey` を見ること：どの資源が暗号化されているかは、`EncryptedData` と `CipherReference` だけが示す。`EncryptedKey` は、鍵の運び方で、資源を指さない。
+- manifest の `media-type` で、フォントかどうかを決めること：EPUB 3.3 は、こちらを求める（EPUBCheck は、Core Media Type でない書き方を誤りにする）。ただし、(1) 名前の解決（OPF からの相対、`%` の復号、`..`）が要り、それは、表紙の取り出し（M2-08）が作る。(2) 実在の本には、`application/x-font-ttf` のように、Core Media Type でない書き方をした本が多い。manifest で決めると、読める本を、保護された本として断ってしまう。拡張子なら、どちらも通る。本を開く側は、型を見ずに、`URI` の値で戻すので、通した本は読める。
+- 暗号化された資源が、ZIP にあるか、本当に暗号化されているかを調べること：判定が見るのは、宣言だけ。
+- `rights.xml` の中身（権利の記述）を読むこと：使うのは、ルート要素の名前空間だけ。
 
 ### 9.4 登録
 
@@ -1263,7 +1299,7 @@ M2-07b。§9.2 の 3・4（ZIP として開ける、`mimetype`、項目数と展
 
 **ライブラリ：** `@zip.js/zip.js`（版は基本設計§3.3.1。BSD-3）。入口は `@zip.js/zip.js/lib/zip-core-native.js`（ZIPの読み書きと入出力の部品だけ。Web Worker と WebAssembly を含まない）。選んだ理由は、位置を指定して、必要な項目だけを読めること（基本設計§3.3）と、main で Worker と WebAssembly を動かさずに済むこと。展開は、実行環境の `DecompressionStream`、なければ同梱の JavaScript の実装が行う。
 
-**根拠にした仕様：** EPUB の ZIP の容器（OCF）の条件は、EPUB 3.2 の仕様で確かめた。EPUB 3.3 の仕様は、直接は確かめていない（§9.3 の【要確認】を仕様で確かめる M2-07c2 で、あわせて確かめる）。
+**根拠にした仕様：** EPUB の ZIP の容器（OCF）の条件は、EPUB 3.2 の仕様と、EPUB 3.3 の仕様（W3C Recommendation、2023-05-25。§4.3.2・§4.3.3。M2-07c2 で確かめた）の、どちらでも確かめた。同じ内容：ZIP の項目は、無圧縮（0）と Deflate（8）だけ。複数のディスクにまたがる ZIP と、ZIP の暗号化は、使わない（ZIP64 は、使ってよい）。`mimetype` は、先頭の項目で、無圧縮で、中身が `application/epub+zip` だけ（前後に、空白も BOM もない）で、ヘッダーに追加の欄がない。取り込みは、このうち、最後の「追加の欄がない」を、検査しない（下の「あえてやらなかったこと」）。
 
 **型（`src/main/import/`）：**
 
@@ -1327,7 +1363,7 @@ declare function openEpubZipFile(path: string, limits?: ZipLimits): Promise<Resu
 
 ### 9.6 XML の読み取りと、container.xml・OPF の読み取り（main/import）
 
-M2-07c1。§9.2 の 5・6・8・9・10 の、XML を読む部分。ZIP から項目を取り出すこと（§9.5）と、保護の判定・判定の組み立て（§9.3、M2-07c2）は、ここではしない。ここの部品は、バイト列（XML）か、読んだ木を受け取る関数で、ファイルにも ZIP にも触らない。
+M2-07c1。§9.2 の 5・6・8・9・10 の、XML を読む部分。ZIP から項目を取り出すこと（§9.5）と、保護の判定（§9.3）と、判定の組み立て（§9.7）は、ここではしない。ここの部品は、バイト列（XML）か、読んだ木を受け取る関数で、ファイルにも ZIP にも触らない。
 
 #### 9.6.1 ライブラリ
 
@@ -1462,6 +1498,54 @@ declare function readBibliography(root: XmlElement, structure: OpfStructure): Bi
 - `manifest`・`spine` が複数あるとき、すべてを見ること：本を開く側（foliate-js）は、最初のものだけを見る。判定する構造と、開く構造を、そろえる。`metadata` は、固定レイアウトの見落としを避け、書誌の欠落を減らすため、すべて見る。
 - 書誌の文字列の長さの制限：保存の前に、取り込み（M2-08）が決める。
 - `dc:language` の形の検査、`dc:creator` の `role` による絞り込み、`title-type` による書名の選び分け：書誌は、表示のための情報で、判定に使わない。
+### 9.7 判定の組み立て（main/import）
+
+M2-07c2。§9.2 の 3〜10 を、表の順に行って、取り込みの判定（`inspectEpub`）にする。ZIP を開く部分は §9.5、XML・OPF を読む部分は §9.6、保護の判定は §9.3。ファイルのコピーと SHA-256（§9.2 の 1・2）、登録（§9.4）は、M2-08。
+
+**型と関数（`src/main/import/`）：**
+
+```ts
+/** ZIP の項目を、XML の木にして返す。項目がなければ ok(null)（xml-entry.ts）。読む上限は IMPORT_MAX_XML_BYTES */
+declare function readXmlEntry(
+  zip: Pick<EpubZip, 'readBytes'>,
+  name: string,
+): Promise<Result<XmlElement | null, 'CORRUPT' | 'TOO_LARGE'>>;
+
+/** 保護の判定（§9.3。protection.ts）。保護がなければ ok(null)。あれば、拒否の理由 */
+declare function checkProtection(
+  zip: Pick<EpubZip, 'has' | 'readBytes'>,
+): Promise<Result<null, 'DRM' | 'UNKNOWN_PROTECTION' | 'CORRUPT' | 'TOO_LARGE'>>;
+
+/** inspect.ts。`inspectEpub` は、ファイルを開いて、`inspectEpubSource` に渡す */
+declare function inspectEpubSource(source: ZipSource): Promise<Result<InspectedEpub, ImportRejectReason>>;
+declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedEpub, ImportRejectReason>>;
+```
+
+**手順：** 次の順に確かめ、どれかに当たれば、その理由で返す。
+
+1. `openEpubZip(source)`（§9.5）。失敗は、その理由（`NOT_EPUB`・`CORRUPT`・`TOO_LARGE`）。
+2. `META-INF/container.xml` を `readXmlEntry` で読む。ない → `CORRUPT`。`readRootfilePath`（§9.6.3）で、OPF の名前を得る。
+3. OPF を、その名前と完全一致する項目として、`readXmlEntry` で読む。ない → `CORRUPT`。
+4. 版（§9.6.4）：`UNSUPPORTED_VERSION`・`INVALID_VERSION`・`CORRUPT`。
+5. 保護（§9.3）：`DRM`・`UNKNOWN_PROTECTION`・`CORRUPT`・`TOO_LARGE`。
+6. manifest と spine（§9.6.5）：`CORRUPT`。
+7. 固定レイアウト（§9.6.6）：1 か所でもあれば `FIXED_LAYOUT`。
+8. 書誌（§9.6.7）を読み、`{ packagePath, bibliography }` を返す。
+
+XML を読むときの上限は、どれも `IMPORT_MAX_XML_BYTES`（項目の大きさ）、`IMPORT_MAX_XML_DEPTH`・`IMPORT_MAX_XML_NODES`（木の深さと数。§9.6.2）。超えれば `TOO_LARGE`。
+
+**閉じること：** 入力（`source`）は、成功・失敗（理由を返す）・例外の、どの場合も、返す前に閉じる（`inspectEpubSource` は、`source` の持ち主になる）。ZIP を開けなかったときは、`openEpubZip`（§9.5）が閉じるので、もう一度は閉じない。ZIP を開いたあとの、判定の途中で例外が出たときは、閉じるときの失敗より、元の例外を優先して投げる。成功したあと・理由を返したあとの、閉じるときの失敗は、そのまま投げる（ファイルを解放できないことを、隠さない）。
+
+**ファイルを読めないとき：** ファイルを開けない・読めない（権限、入出力の失敗）は、判定の理由にせず、例外のまま呼ぶ側へ投げる（§9.5）。権限・ディスクの理由への対応づけは、取り込みの登録（M2-08）が行う。
+
+**あえてやらなかったこと：**
+
+- `inspectEpub` が、ZIP を開いたまま返すこと：登録（M2-08）は、表紙を取り出すとき、もう一度開く。判定と登録の間に、ファイルを開いたままにすると、閉じる責任が、呼ぶ側に移る。
+- 判定の途中の項目（`container.xml`・OPF・`encryption.xml`・`rights.xml`）以外を読むこと：本文・画像・字体は、読まない。
+- OPF の名前（`full-path`）を、正規化して探すこと：本を開く側（foliate-js）は、完全一致で探す（§9.5）。
+- 検査を、並べて行うこと：表の順序が、理由の優先順位になる（版が不正な DRM の本は、`INVALID_VERSION`）。
+- `inspectEpub` に、判定の部品を差し替える引数を足すこと：ZIP の入力（`ZipSource`）を差し替えられる `inspectEpubSource` で、試験に足りる。
+
 
 ## 10. 検索（renderer/domain/search）
 
