@@ -200,19 +200,28 @@ export interface Sp02Harness {
   mark(name: string): void;
   /**
    * foliate-js のスクロールの間引き（動きが止まってから 250ms 置いて動く `debounce`。`setTimeout` の遅延が、ちょうど
-   * 250）を、`releaseScrollThrottle` まで止める。止めているあいだは、間引きが終わらないので、そのあいだに始めたスクロール
+   * 250）を、`releaseScrollThrottle` まで止める。止めているあいだは、間引きが動かないので、そのあいだに始めたスクロール
    * は、実際の時間に関わらず、間引きの時間の内になる（遅い環境で、窓を外れない）。
    * 止めるのは、遅延がちょうど 250 の `setTimeout` だけ。ほかのタイマー・フレームは、そのまま動く。
    * foliate-js を上げて、間引きの遅延が変わったら、`THROTTLE_MS` も合わせる（合わないと、止められず、これを使う試験が落ちる）。
    */
   holdScrollThrottle(): void;
   /**
-   * 止めていた間引きを、いま始める（250ms 後に動く）。止めているあいだに `clearTimeout` されたものは、動かさない
-   * （`debounce` が、前のタイマーを消して、最後の1つだけを残すのと同じ）。
-   * あえてやらなかったこと：放したあとに、止めていたときの番号で `clearTimeout` が呼ばれても、放したタイマーを消すこと。
-   * 使う側は、放したあと、250ms 以上の静かな時間を置いてから動くので、要らない。
+   * 止めていた間引きを、いま動かす（250ms 待たない）。止めているあいだに `clearTimeout` されたものは、動かさない
+   * （`debounce` が、前のタイマーを消して、最後の1つだけを残すのと同じ）。動かしたあと、記録に印
+   * （`throttle-released`）を入れるので、`quiet` の静かな時間は、ここから測る（動かした結果の通知が、遅れて届いても、
+   * 見逃さない）。
+   * 放す前に、利用者の操作のスクロールが、すべて届いていること（`scrollCount` と `scrollsIdle`）。放したあとに届いた
+   * スクロールは、間引きの時間の内でなく、普通に扱われる。
    */
   releaseScrollThrottle(): void;
+  /** `record: true` で開いてから、描画部（paginator）が中継した `scroll` の数。 */
+  scrollCount(): number;
+  /**
+   * `scroll` が届かないまま、`frames` 回のフレームが続くまで待つ。フレーム単位なので、遅い環境でも、スクロールの
+   * 動きが続いているあいだは、終わらない（時間では測らない）。
+   */
+  scrollsIdle(frames: number): Promise<void>;
 }
 
 declare global {
@@ -250,20 +259,26 @@ export async function installSp02Harness(root: string): Promise<void> {
    * 組みが落ち着くのを待つ仕組みが動かなくなる）。待ち時間を足して、間引きの窓に入れること（遅い環境では、いつか外れる）。
    */
   const THROTTLE_MS = 250;
-  interface HeldTimer {
-    callback: () => void;
-    args: unknown[];
-  }
-  /** 止めている間引きのタイマー。番号は、本物のタイマーの番号（正の数）と重ならないように、負の数にする。 */
-  const heldTimers = new Map<number, HeldTimer>();
+  /**
+   * 止めている間引きのタイマー（番号 → 動かす処理）。番号は、本物のタイマーの番号（正の数）と重ならないよう、負の数にする。
+   * 放す前に `clearTimeout` された番号は、ここから消える。放したあとに、その番号で `clearTimeout` が呼ばれても、
+   * 何も起きない（動かし終わったタイマーを消すのと同じ）。
+   */
+  const heldTimers = new Map<number, () => void>();
   let holdingThrottle = false;
   let lastHeldId = 0;
   const originalSetTimeout = window.setTimeout.bind(window);
   const originalClearTimeout = window.clearTimeout.bind(window);
-  window.setTimeout = ((handler: () => void, delay?: number, ...args: unknown[]) => {
+  window.setTimeout = ((
+    handler: (...handlerArgs: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
     if (holdingThrottle && delay === THROTTLE_MS) {
       lastHeldId -= 1;
-      heldTimers.set(lastHeldId, { callback: handler, args });
+      heldTimers.set(lastHeldId, () => {
+        handler(...args);
+      });
       return lastHeldId;
     }
     return originalSetTimeout(handler, delay, ...args);
@@ -272,6 +287,8 @@ export async function installSp02Harness(root: string): Promise<void> {
     if (id !== undefined && heldTimers.delete(id)) return;
     originalClearTimeout(id);
   }) as typeof window.clearTimeout;
+  /** 描画部が中継した `scroll` の数（`attachRecorder` が数える）。 */
+  let scrollEvents = 0;
   /** 記録に最後に加えた時刻（`performance.now()`）。`quiet` が、静かな時間を測る。 */
   let lastRecordedAt = performance.now();
   const pushRecord = (event: RecordedEvent): void => {
@@ -307,6 +324,11 @@ export async function installSp02Harness(root: string): Promise<void> {
     view.addEventListener('load', (event) => {
       const detail = (event as CustomEvent<{ index: number }>).detail;
       pushRecord({ source: 'load', index: detail.index });
+    });
+    // paginator は、コンテナのスクロールを、そのまま `scroll` として中継する（間引きは、その次の聞き手）。
+    // 数だけ残し、通知の記録には混ぜない（`quiet` の静かな時間を、変えないため）
+    view.renderer.addEventListener('scroll', () => {
+      scrollEvents += 1;
     });
   };
 
@@ -497,6 +519,7 @@ export async function installSp02Harness(root: string): Promise<void> {
       opened = null;
     }
     outcome = null;
+    scrollEvents = 0;
     const view = document.createElement('foliate-view') as Sp02View;
     // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
     view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
@@ -694,10 +717,26 @@ export async function installSp02Harness(root: string): Promise<void> {
     },
     releaseScrollThrottle() {
       holdingThrottle = false;
-      for (const { callback, args } of heldTimers.values()) {
-        originalSetTimeout(callback, THROTTLE_MS, ...args);
-      }
+      const pending = [...heldTimers.values()];
       heldTimers.clear();
+      for (const run of pending) run();
+      harness.mark('throttle-released');
+    },
+    scrollCount() {
+      return scrollEvents;
+    },
+    async scrollsIdle(frames) {
+      let last = scrollEvents;
+      let quietFrames = 0;
+      for (let frame = 0; frame < MAX_FRAMES && quietFrames < frames; frame += 1) {
+        await nextFrame();
+        if (scrollEvents === last) {
+          quietFrames += 1;
+        } else {
+          last = scrollEvents;
+          quietFrames = 0;
+        }
+      }
     },
   };
   window.sp02 = harness;

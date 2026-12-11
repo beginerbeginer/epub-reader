@@ -334,6 +334,10 @@ const visibleStartOf = (page: Page): Promise<string> =>
 const startOf = (page: Page): Promise<number> =>
   page.evaluate(() => window.sp02.view.renderer.start);
 
+/** 描画部が中継した `scroll` の数（本を開いてから）。 */
+const scrollCountOf = (page: Page): Promise<number> =>
+  page.evaluate(() => window.sp02.scrollCount());
+
 type TryOpenOptions = Pick<
   Sp02OpenOptions,
   'restore' | 'lastLocation' | 'settle' | 'breakSections'
@@ -688,17 +692,21 @@ test.describe('SP-02 復元の途中の通知と、無効な位置（固定し�
       const saved = (await savePoints(page, testInfo, F03_SCROLLED)).target;
       await page.mouse.move(BASE.width / 2, BASE.height / 2);
       // 捨てられるのは、間引きの時間（動きが止まってから250ms）の内に始めたスクロールだけ。実際の時間では、遅い環境で、
-      // 復元（組みが落ち着くまでの待ち）とホイールの命令の往復に、250ms を超えて、窓を外れる。そこで、間引きのタイマーを、
-      // ホイールの動きが届くまで止めておき、窓の内を、時間に頼らず作る
+      // 復元（組みが落ち着くまでの待ち）とホイールの命令の往復に、250ms を超えて、窓を外れる。そこで、間引きを、
+      // ホイールの動きがすべて届くまで止めておき、窓の内を、時間に頼らず作る。放すときに、止めていた間引きを動かして、
+      // 印を入れるので、静かな時間は、そこから測る
       await page.evaluate(() => {
         window.sp02.holdScrollThrottle();
       });
       await restoreRecorded(page, testInfo, F03_SCROLLED, BASE, saved);
       const before = await startOf(page);
+      const scrollsBefore = await scrollCountOf(page);
       await page.mouse.wheel(0, WHEEL_DELTA);
       await expect
-        .poll(() => startOf(page), { message: 'ホイールで、実際には動いた' })
-        .toBeGreaterThan(before);
+        .poll(() => scrollCountOf(page), { message: 'ホイールの scroll が、描画部に届いた' })
+        .toBeGreaterThan(scrollsBefore);
+      await page.evaluate((frames) => window.sp02.scrollsIdle(frames), SILENCE_FRAMES);
+      expect(await startOf(page), 'ホイールで、実際には動いた').toBeGreaterThan(before);
       await page.evaluate(() => {
         window.sp02.releaseScrollThrottle();
       });
