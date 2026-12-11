@@ -1,7 +1,11 @@
 // 書籍の型（詳細設計§4.2）。
+import type { COVER_EXTENSIONS } from '../constants.ts';
 import type { BookId, IsoDateTime } from './ids.ts';
 
 export type PageProgressionDirection = 'ltr' | 'rtl' | 'default';
+
+/** 表紙の保存名（`cover.<拡張子>`）の拡張子（詳細設計§7.3）。 */
+export type CoverExtension = (typeof COVER_EXTENSIONS)[number];
 
 export interface Book {
   id: BookId;
