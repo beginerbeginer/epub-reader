@@ -1224,6 +1224,19 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
 - **既存の試験の直し（新しい試験は足さない）：** 画面が起動していることの目印を、`hello` の見出しから、`library-screen` に替える。UI 試験は `hello.spec.ts`・`reader-*.spec.ts` と足場 `support/reader-app.ts`（`hello` の部品を `library` にする）、実 Electron の試験は `sp05-*`・`sp07a-*`・`data-folder-startup`。画面が出る（`toBeVisible`）ことだけを確かめ、蔵書の中身は確かめない（M3-04c の E2E が確かめる）。
 - **ここでは確かめないこと：** カードを押して本を開く（M3-03d）。取り込み・ドロップ（M3-04）。削除（M3-05）。絞り込み（M4-08）。実 Electron で、表紙の画像が出ること（`app://cover/…` の配信は、M2-08・M1-05c の試験が確かめている。蔵書の画面から見えることは、M3-04c の E2E）。
 
+### 5.35 取り込みの窓口の試験（M3-04a）
+
+詳細設計§11.2「`import(sources)` の規則」「`pick()`・`dropped(files)` の規則」と、§11.3（libraryStore の取り込みの状態）の試験。画面（M3-04b）と、実 Electron の通し（M3-04c）は、このタスクの外。
+
+- **`tests/unit/library-service.test.ts`（足す、UT。`createLibraryService`）：** 偽の保存先（`importBooks` を、識別子ごとの結果〔と、投げる例外〕にする）、偽のファイルの選択（`pickEpubs`・`fromDroppedFiles`）、呼ばれた順を記録する書き込み先（`LibrarySink`）。保存先・ファイルの選択・書き込み先の呼び出しは、1 つの記録に順に残す（「次の本を始める前に、進み具合を知らせた」のような、順序を確かめるため）。27 件。
+  - `import`・成功（7 件）：`importStarted`（全部の冊数）→ 1 冊ずつ `importBooks` →（追加があれば）蔵書の読み直し → `importFinished` の順。`importBooks` には、識別子を 1 つずつ渡し、前の返事を待ってから次を呼ぶ（返事を保留にして確かめる）。2 冊目からは、始める前に `importProgress`（何冊目か）。成功は、試した本の結果を、試した順に返す（追加・重複・拒否が混ざっても。`importFinished` にも同じ結果）。追加された本が 1 冊でもあれば、蔵書を読み直す（`loaded` に、読み直した本が入る）。追加がなければ（重複・拒否だけ）、読み直さない。読み直しが失敗しても、取り込みの結果は変わらず、成功を返す（失敗は `loadFailed`）。識別子が空なら、何も呼ばず、空の成功を返す。
+  - `import`・途中の失敗（4 件）：失敗した本で止め、残りは試さない。それまでの結果を `importFinished` に渡し、`importFailed` を呼び、同じ失敗を返す（止まる前に追加があれば、読み直す。順は、読み直し → `importFinished` → `importFailed`）。1 冊目の失敗・止まる前が重複・拒否だけのときは、読み直さない。保存先が例外を投げたら、`importFinished` で取り込み中の表示は終わらせ、例外はそのまま出す。そのあとも、取り込みを始められる（取り込み中のまま止まらない）。
+  - 取り込み中の、もう 1 つの取り込み（8 件）：`import` の途中で `import`・`pick`・`dropped` を呼ぶと、何も始めず（保存先・ダイアログ・`fromDroppedFiles` を呼ばない）、`BUSY`（理由 `IMPORT_IN_PROGRESS`）を `importFailed` に出し、同じ失敗を返す。最初の取り込みは、そのまま終わる。`pick` のダイアログを開いている間も、別の取り込みは `BUSY`（ダイアログが閉じれば、また始められる）。取り込みが終わったあと・失敗で止まったあとは、次の取り込みを始められる。`load` は、取り込み中でも呼べる。
+  - `pick`（5 件）：選んだ識別子を、選んだ順に取り込む。取り消し（`CANCELLED`）は、何も変えない（書き込み先も保存先も呼ばず、同じ失敗を返す）。取り消し以外の失敗は、`importFailed` に出し（`importStarted` は呼ばない）、同じ失敗を返す。何も選ばれなければ（空の成功）、何も始めず、空の結果を返す。取り消しのあとも、次の取り込みを始められる。
+  - `dropped`（3 件）：渡した `File` の並びを、そのまま `fromDroppedFiles` に渡し、返った識別子を取り込む。`fromDroppedFiles` の失敗は、`importFailed` に出す。取り消し（`CANCELLED`）は、通知にしない。
+- **`tests/unit/state-library-store.test.ts`（足す、UT）：** `libraryStore` の取り込みの状態（初期値。`importing: false`・`importProgress: null`・`lastImport: null`）と、`startImport`（取り込み中にして、1 冊目にし、前の結果を消す）・`advanceImport`（`current` だけを替える。取り込み中でなければ、何もしない）・`finishImport`（終わらせて、結果を入れる。0 件なら `lastImport` は `null`）。取り込みの操作は、本・進捗・読み込みの状態・失敗・絞り込みに触れない。読み込みの操作が、取り込みの状態に触れないこと（既存の試験に、`importProgress` を足す）。`createLibrarySink` が、`importStarted`・`importProgress`・`importFinished` を、この 3 つの操作につなぐこと。`importFailed` は、通知帯に、`id: 'import-failed'`・失敗の種類と理由（理由がなければ、`detail` の欄を入れない）・再試行なし・閉じられる、で出し、続けて呼んでも 1 件に置き換わり、`libraryStore` は変えないこと。ほかの取り込みの書き込みは、通知帯に出さないこと。
+- **ここでは確かめないこと：** 画面（［取り込む］・ドロップ・進行表示・D-01。M3-04b）。実 Electron の通し（M3-04c の E2E）。`importBooks`・`pickEpubs` の実装（M2-08e1・M3-01c の試験）。識別子の有効期間（60 秒）を超える取り込みの扱い（イシュー #243 で決める。詳細設計§11.2「既知の限界」）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |

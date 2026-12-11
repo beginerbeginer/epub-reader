@@ -1,13 +1,18 @@
 import type { LibrarySink } from '../application/services/library-service.ts';
 import type { Stores } from './stores.ts';
 
-// LibraryService が書く先（LibrarySink）を、libraryStore につなぐ部品（詳細設計§11.2、§11.3。M3-03b）。
+// LibraryService が書く先（LibrarySink）を、ストアにつなぐ部品（詳細設計§11.2、§11.3。読み込みは M3-03b、取り込みは M3-04a）。
 //
 // あえてやらなかったこと：
 // - 読み込みの失敗を、通知帯（uiStore の通知）に出すこと。失敗は、蔵書の画面の中の表示と［再試行］で伝える（UI設計書§3.1）。
-//   通知帯にも出すと、同じ失敗が 2 か所に出る。書くのは libraryStore だけ。
+//   通知帯にも出すと、同じ失敗が 2 か所に出る。`loadFailed` が書くのは libraryStore だけ。
+// - 取り込みの失敗を、libraryStore に置くこと。取り込みの失敗には、蔵書の画面の中に出す場所がない（一覧は、読み込めている）。
+//   通知帯（uiStore）に出す。
 
-export function createLibrarySink(stores: Pick<Stores, 'library'>): LibrarySink {
+/** 取り込みの失敗の通知の id。続けて失敗しても、通知は 1 件に置き換わる（uiStore の `pushNotice`）。 */
+const IMPORT_FAILED_NOTICE_ID = 'import-failed';
+
+export function createLibrarySink(stores: Pick<Stores, 'library' | 'ui'>): LibrarySink {
   return {
     loading: () => {
       stores.library.getState().startLoading();
@@ -17,6 +22,24 @@ export function createLibrarySink(stores: Pick<Stores, 'library'>): LibrarySink 
     },
     loadFailed: (error) => {
       stores.library.getState().failLoading(error);
+    },
+    importStarted: (total) => {
+      stores.library.getState().startImport(total);
+    },
+    importProgress: (current) => {
+      stores.library.getState().advanceImport(current);
+    },
+    importFinished: (outcomes) => {
+      stores.library.getState().finishImport(outcomes);
+    },
+    importFailed: (error) => {
+      stores.ui.getState().pushNotice({
+        id: IMPORT_FAILED_NOTICE_ID,
+        code: error.code,
+        ...(error.detail === undefined ? {} : { detail: error.detail }),
+        retryable: false,
+        dismissible: true,
+      });
     },
   };
 }

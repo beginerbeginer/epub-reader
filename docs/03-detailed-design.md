@@ -2212,7 +2212,7 @@ interface ExportService {
 }
 ```
 
-**LibraryService の作り（M3-03b。場所：`src/renderer/application/services/library-service.ts`）**：いまは `load` だけ。`import`（M3-04a）・`delete`（M3-05）は、使うタスクで足す。
+**LibraryService の作り（M3-03b・M3-04a。場所：`src/renderer/application/services/library-service.ts`）**：いまは `load`（M3-03b）と、取り込み（`import`・`pick`・`dropped`。M3-04a）。`delete`（M3-05）は、使うタスクで足す。
 
 ```ts
 /** LibraryService が、蔵書の画面の状態を書き込む先。`state/library-sink.ts` の `createLibrarySink` が、libraryStore につなぐ */
@@ -2220,16 +2220,27 @@ interface LibrarySink {
   loading(): void;                                                   // 読み込みを始めた
   loaded(books: Book[], progress: ReadonlyMap<BookId, number>): void; // 読み込めた。progress は、読書位置のある本だけ（0〜1）
   loadFailed(error: AppError): void;                                  // 蔵書を読み込めなかった
+  importStarted(total: number): void;                                 // 取り込みを始めた。全部で total 冊。1 冊目から始める（M3-04a）
+  importProgress(current: number): void;                              // current 冊目（1 から数える）を始めた。2 冊目から
+  importFinished(outcomes: ImportOutcome[]): void;                    // 取り込みが終わった（途中で止まったときも）。試した本の結果（試した順）
+  importFailed(error: AppError): void;                                // 取り込みの呼び出し全体が失敗した。取り消し（CANCELLED）では呼ばない
 }
 
 declare function createLibraryService(deps: {
-  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData'>;
+  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData' | 'importBooks'>;
+  file: Pick<FilePort, 'pickEpubs' | 'fromDroppedFiles'>;
   sink: LibrarySink;
 }): LibraryService;
 
 interface LibraryService {
   /** 蔵書と、各本の進捗を読み込んで、`sink` に渡す。成功は、本（`loadLibrary` が返した順）を返す。 */
   load(): Promise<Result<Book[], AppError>>;
+  /** 取り込み元（識別子）の本を、1 冊ずつ取り込む。成功は、試した本の結果（試した順）を返す（M3-04a） */
+  import(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
+  /** ［取り込む］：ダイアログで EPUB を選び、`import` する。取り消しは、何も変えず、`CANCELLED` を返す（M3-04a） */
+  pick(): Promise<Result<ImportOutcome[], AppError>>;
+  /** ドロップされたファイルを、`import` する（M3-04a） */
+  dropped(files: File[]): Promise<Result<ImportOutcome[], AppError>>;
 }
 ```
 
@@ -2241,7 +2252,21 @@ interface LibraryService {
 4. `sink.loaded(books, progress)` を呼び、`ok(books)` を返す。`books` は、`loadLibrary` が返した順のまま（並べるのは画面。§11.7）。
 5. **最後に始めた `load()` だけが、`sink` を呼ぶ。** 先に始めた `load()` が、あとから終わっても、`sink` は呼ばない（新しい読み込みの結果を、古い結果で上書きしない）。その `load()` は、自分の結果を、そのまま返す。
 
+**`import(sources)` の規則（M3-04a）：**
+
+1. 取り込み中（`import`・`pick`・`dropped` のどれかが、動いている間。`pick`・`dropped` は、ダイアログを開いている間やドロップを受け取る間も）に呼ばれたら、何も始めない。`sink.importFailed({ code: 'BUSY', detail: 'IMPORT_IN_PROGRESS' })` を呼び、同じ失敗を返す。`load` は、取り込み中でも呼べる。
+2. `sources` が空なら、何もしない（`sink` も呼ばない）。`ok([])` を返す。
+3. `sink.importStarted(sources.length)`。続けて、`sources` を先頭から 1 冊ずつ、`storage.importBooks([source])` で取り込む。1 冊の取り込みが終わるのを待ってから、次の本へ進む（全部を 1 回の `importBooks` に渡すと、main は、全部が終わるまで返さず、途中の進み具合を知らせる経路もない〔§6.5〕。1 冊ずつ呼べば、呼び出しの単位で、進み具合が分かる）。2 冊目からは、始める前に `sink.importProgress(n)`（n は、これから始める本の番号。1 から数える）。1 冊ごとの結果は、試した順に貯める。
+4. 1 冊の呼び出しが失敗（`err`）なら、そこで止める（残りは、試さない）。それまでの結果は残す。失敗の例：識別子の期限切れ（`VALIDATION`）、データフォルダを開けない、main の例外（`IO`）。
+5. 結果に `imported` が 1 冊でもあれば（途中で止まったときも）、`load()`（上の規則）を呼んで、蔵書と進捗を読み直す。`load` が失敗しても、`load` の規則どおり `sink.loadFailed` に出るだけで、取り込みの結果は変えない。
+6. `sink.importFinished(outcomes)`。取り込み中の表示を終わらせる呼び出しで、ポートが例外を投げたときも、呼ぶ（例外は、捕まえず、そのまま呼び出し元へ出す）。
+7. 4 で止めたなら、`sink.importFailed(error)` を呼び、同じ失敗を返す。そうでなければ、`ok(outcomes)`（`imported`・`duplicate`・`rejected` の、試した順）を返す。
+
+**`pick()`・`dropped(files)` の規則（M3-04a）：** 1 の取り込み中の確認を、ダイアログを開く前（`dropped` は、`fromDroppedFiles` を呼ぶ前）にする。そのあと、`file.pickEpubs()`（`dropped` は `file.fromDroppedFiles(files)`）を呼ぶ。失敗のうち、取り消し（`CANCELLED`）は、`sink` を呼ばず、その失敗を返す（件数は変わらない）。ほかの失敗は、`sink.importFailed(error)` を呼んで返す。成功なら、その識別子で、`import` の 2 以降を行う。
+
 **libraryStore の状態（M3-03b。§11.3）：** `status`（`'idle'`〔まだ読み込んでいない〕→ `'loading'` → `'ready'` か `'failed'`）、`error`（`'failed'` のときの失敗。ほかは `null`）、`progress`（`ReadonlyMap<BookId, number>`）。`startLoading()`・`finishLoading(books, progress)`・`failLoading(error)`。`createLibrarySink(stores)` が、`loading`・`loaded`・`loadFailed` を、この 3 つの操作につなぐ。`'failed'` のときも、前に読み込んだ `books`・`progress` は、消さない（表示するかどうかは、画面が `status` で決める）。
+
+**取り込みの状態（M3-04a）：** `importing`（取り込み中）、`importProgress`（`{ current, total } | null`。UI設計書§3.1 の「3冊中2冊目」の、2 と 3）、`lastImport`（直近の取り込みの結果。D-01 に出す。結果が 0 件なら `null`）。`startImport(total)`（`importing` を真、`importProgress` を `{ current: 1, total }`、`lastImport` を `null` にする）・`advanceImport(current)`（`importProgress` の `current` だけを替える。取り込み中でなければ、何もしない）・`finishImport(outcomes)`（`importing` を偽、`importProgress` を `null`、`lastImport` を `outcomes`〔空なら `null`〕にする）。`createLibrarySink(stores)` は、`importStarted`・`importProgress`・`importFinished` を、この 3 つの操作につなぎ、`importFailed` を、通知帯に出す（`uiStore.pushNotice({ id: 'import-failed', code: error.code, detail?, retryable: false, dismissible: true })`。同じ `id` なので、続けて失敗しても、1 件に置き換わる）。引数は `Pick<Stores, 'library' | 'ui'>`。
 
 **あえてやらなかったこと：**
 
@@ -2249,9 +2274,19 @@ interface LibraryService {
 - 進捗を、蔵書の索引（`library.json`）に持たせること。位置を保存するたびに、索引も書くことになり、2 つのファイルの書き込みが、そろわなくなる（NFR-09）。
 - 同時に呼ばれた `load()` を、1 つにまとめること。取り込みのあとの読み込み（M3-04）が、始まったばかりの読み込みの結果（取り込む前の蔵書）を、受け取ってしまう。
 - 失敗の自動の再試行。［再試行］は、利用者が押す（UI設計書§3.1）。
-- 読み込みの失敗を、通知帯（`uiStore.notices`）に出すこと。失敗は、蔵書の画面の中の表示と［再試行］（UI設計書§3.1）で伝える。通知帯にも出すと、同じ失敗が 2 か所に出る。`createLibrarySink` は、`libraryStore` だけに書く。
+- 読み込みの失敗を、通知帯（`uiStore.notices`）に出すこと。失敗は、蔵書の画面の中の表示と［再試行］（UI設計書§3.1）で伝える。通知帯にも出すと、同じ失敗が 2 か所に出る。`createLibrarySink` の `loadFailed` は、`libraryStore` だけに書く（取り込みの失敗〔`importFailed`〕だけが通知帯に出る。取り込みの失敗には、画面の中の表示場所がない）。
 - 保存先（`StoragePort`）が投げる例外を、`load()` の中で捕まえること。ポートは、失敗を例外でなく `Result` で返す約束（§5）で、例外は、アダプタの不具合。捕まえると、本物の不具合が「読み込み失敗」の表示に隠れる。起動時の呼び出しは、待たずに、例外をそのまま外へ出す。
 - 1 冊の読書データの失敗を、画面に出すこと。蔵書の一覧を読めたことが先で、その本の失敗は、開いたときに分かる。
+
+**取り込みで、あえてやらなかったこと（M3-04a）：**
+
+- 取り込み中の、もう 1 つの取り込みを、順番待ちにすること。進行表示（「3冊中2冊目」）と結果（D-01）が、どの取り込みのものか、分からなくなる。`BUSY` で断る。画面（M3-04b）は、取り込み中、［取り込む］を押せなくし、ドロップを受けない。
+- 1 冊ごとに、`imported` の本を、ストアに足すこと。そのとき `load()`（起動時・［再試行］）が、足したあとに、古い結果（その本が入る前の蔵書）で上書きしうる。取り込みのあとに `load()` を 1 回呼べば、「最後に始めた読み込みだけが書く」規則（`load` の 5）で守られる。代わりに、取り込みの途中は、新しい本が一覧に出ない（進行表示の件数だけが進む）。
+- 識別子を、まとめて 1 回の `importBooks` に渡すこと。進行表示ができない（main が、進み具合を知らせる経路は、要件にない。§6.5）。
+- 1 冊が失敗（`err`）したあとも、続けること。失敗の原因（識別子の期限切れ、データフォルダの不具合）は、あとの本にも、同じように効く。
+- 1 冊の失敗を、`rejected` の結果にすること。`rejected` は、取り込めない本の理由（§9.2）で、呼び出しの失敗は、その本の理由ではない。
+- ポートが投げる例外を、捕まえること（`load` と同じ）。取り込み中の表示だけは、終わらせる。
+- **既知の限界：** 識別子（token）の有効期間は 60 秒（`TOKEN_TTL_MS`）。1 冊ずつ順に取り込むので、全部で 60 秒を超える数の本（数十冊以上）を一度に選ぶと、後ろの本の識別子が切れる。切れた時点で止まり（4）、通知（`VALIDATION`）が出て、それまでの結果は残る。選び直せば、取り込み済みの本は `duplicate` になり、残りが取り込まれる。期限の扱いは、イシュー #243 で決める（有効期間はセキュリティの設定なので、このタスクでは変えない）。
 
 **ReaderService の作り（M3-07a。場所：`src/renderer/application/services/reader-service.ts`）**：
 
@@ -2372,7 +2407,7 @@ declare function startSettingsEffects(deps: {
 | `readerStore` | `book: Book \| null`（`null`）、`toc: TocItem[]`（`[]`）、`position: Relocation \| null`（`null`。最後に届いた位置の通知。保存の対象かどうかは `cause`。§5.4）、`section: SectionInfo \| null`（`null`。表示中の文書の組み方向とページ進行方向）、`selection: EngineSelection \| null`（`null`）、`panel: ReaderPanel \| null`（`null`）、`unresolvedHighlightIds: AnnotationId[]`（`[]`） | `open(book, toc)`：本と目次を入れ、ほかを初期値に戻す。`close()`：すべて初期値に戻す。`setPosition`・`setSection`・`setSelection`・`setUnresolvedHighlightIds`：値を置き換える。`openPanel(panel)`：別のパネルが開いていれば、置き換える（同時に開くのは1つ。UI設計書§3.2）。`closePanel()`。`togglePanel(panel)`：開いているパネルと同じなら閉じ、違えば開く |
 | `settingsStore` | `settings: Settings`（`DEFAULT_SETTINGS` の複製）、`appearance: 'light' \| 'dark'`（`'light'`。OS の外観） | `setSettings(settings)`・`setAppearance(appearance)`：置き換える |
 | `uiStore` | `screen: 'library' \| 'reader' \| 'data'`（`'library'`）、`notices: Notice[]`（`[]`） | `showScreen(screen)`。`pushNotice(notice)`：同じ `id` があれば、同じ位置で置き換える。なければ、末尾に足す。`dismissNotice(id)`：消す。`id` がなければ、何もしない |
-| `libraryStore` | `books: Book[]`（`[]`。読み込んだ順）、`progress: ReadonlyMap<BookId, number>`（空。読書位置のある本の進捗。M3-03b）、`status: 'idle' \| 'loading' \| 'ready' \| 'failed'`（`'idle'`。M3-03b）、`error: AppError \| null`（`null`。`'failed'` のときの失敗。M3-03b）、`filter: string`（`''`）、`importing: boolean`（`false`）、`lastImport: ImportOutcome[] \| null`（`null`） | `startLoading()`：`status` を `'loading'`、`error` を `null` にする。`finishLoading(books, progress)`：`books`・`progress` を置き換え、`status` を `'ready'`、`error` を `null` にする。`failLoading(error)`：`status` を `'failed'`、`error` を渡された失敗にする（`books`・`progress` は、そのまま）。ほかは、M3-04 で足す |
+| `libraryStore` | `books: Book[]`（`[]`。読み込んだ順）、`progress: ReadonlyMap<BookId, number>`（空。読書位置のある本の進捗。M3-03b）、`status: 'idle' \| 'loading' \| 'ready' \| 'failed'`（`'idle'`。M3-03b）、`error: AppError \| null`（`null`。`'failed'` のときの失敗。M3-03b）、`filter: string`（`''`）、`importing: boolean`（`false`。M3-04a）、`importProgress: { current: number; total: number } \| null`（`null`。取り込み中の進み具合。M3-04a）、`lastImport: ImportOutcome[] \| null`（`null`。M3-04a） | `startLoading()`：`status` を `'loading'`、`error` を `null` にする。`finishLoading(books, progress)`：`books`・`progress` を置き換え、`status` を `'ready'`、`error` を `null` にする。`failLoading(error)`：`status` を `'failed'`、`error` を渡された失敗にする（`books`・`progress` は、そのまま）。`startImport(total)`・`advanceImport(current)`・`finishImport(outcomes)`：取り込みの状態を替える（M3-04a。規則は §11.2）。ほかは、M3-04 の残りで足す |
 | `annotationStore`（形だけ） | `bookmarks: Bookmark[]`（`[]`）、`highlights: Highlight[]`（`[]`） | なし（M4 で足す。保存待ち・未保存の項目も、そのときに足す） |
 | `searchStore`（形だけ） | `query: string`（`''`）、`generation: number`（`0`）、`progress: { done: number; total: number } \| null`（`null`） | なし（M5 で足す。結果と選択中の結果は、`SearchHit`（§10.1）を作るときに足す） |
 

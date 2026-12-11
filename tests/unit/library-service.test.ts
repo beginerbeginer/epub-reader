@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { FilePort } from '../../src/renderer/application/ports/file-port.ts';
 import type { StoragePort } from '../../src/renderer/application/ports/storage-port.ts';
 import { createLibraryService } from '../../src/renderer/application/services/library-service.ts';
 import type { LibrarySink } from '../../src/renderer/application/services/library-service.ts';
@@ -8,12 +9,15 @@ import type { Result } from '../../src/shared/result.ts';
 import type { Book } from '../../src/shared/types/book.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
 import type { BookId } from '../../src/shared/types/ids.ts';
+import type { ImportOutcome, ImportSource } from '../../src/shared/types/import.ts';
 import type { BookUserData } from '../../src/shared/types/user-data.ts';
 import { bookIdOf, makeBook, makePosition } from './support/memory-fixtures.ts';
 
-// 蔵書の窓口（LibraryService。詳細設計§11.2「LibraryService の作り」。M3-03b）。
-// 保存先は、使う 2 つの関数（loadLibrary・loadUserData）だけの作り物。結果と、返す時機を、試験が決める。
-// 画面の状態の書き込み先（LibrarySink）は、呼ばれたことを順に記録するだけの作り物にする。
+// 蔵書の窓口（LibraryService。詳細設計§11.2「LibraryService の作り」。読み込みは M3-03b、取り込みは M3-04a）。
+// 保存先は、使う 3 つの関数（loadLibrary・loadUserData・importBooks）だけの作り物、ファイルの選択は、2 つの関数
+// （pickEpubs・fromDroppedFiles）だけの作り物。結果と、返す時機を、試験が決める。
+// 画面の状態の書き込み先（LibrarySink）は、呼ばれたことを順に記録するだけの作り物にする。保存先・ファイルの選択・書き込み先の
+// 呼び出しは、1 つの記録（events）にも順に残す（「次の本を始める前に、進み具合を知らせた」のような、順序を確かめるため）。
 
 const BOOK_A = makeBook(bookIdOf('a'), '吾輩は猫である');
 const BOOK_B = makeBook(bookIdOf('b'), '坊っちゃん');
@@ -65,31 +69,40 @@ const settled = (): Promise<void> =>
     setTimeout(resolve, 0);
   });
 
+type ImportResult = Result<ImportOutcome[], AppError>;
+
 interface FakeStorageSetup {
   /** `loadLibrary` の結果。呼ばれた順に、先頭から使う。 */
   libraries: Eventually<LibraryResult>[];
   /** 本ごとの読書データの結果。なければ、読書位置なし。 */
   userData?: Map<BookId, Eventually<UserDataResult>>;
+  /** `importBooks` が 1 つの識別子について返す結果（または、投げる例外）。なければ、試験を落とす。 */
+  importBook?: (source: ImportSource) => Eventually<ImportResult>;
 }
 
 interface FakeStorage {
-  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData'>;
+  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData' | 'importBooks'>;
   /** `loadUserData` が呼ばれた、本の ID（呼ばれた順）。 */
   userDataCalls: BookId[];
   /** `loadLibrary` が呼ばれた回数。 */
   libraryCalls: () => number;
+  /** `importBooks` に渡された識別子の並び（呼ばれた順）。 */
+  importCalls: ImportSource[][];
 }
 
-function fakeStorage(setup: FakeStorageSetup): FakeStorage {
+function fakeStorage(setup: FakeStorageSetup, events: string[]): FakeStorage {
   const queue = [...setup.libraries];
   const userDataCalls: BookId[] = [];
+  const importCalls: ImportSource[][] = [];
   let libraryCalls = 0;
   return {
     userDataCalls,
+    importCalls,
     libraryCalls: () => libraryCalls,
     storage: {
       loadLibrary: () => {
         libraryCalls += 1;
+        events.push('storage:loadLibrary');
         const next = queue.shift();
         if (next === undefined) throw new Error('loadLibrary が、用意した結果より多く呼ばれた');
         return Promise.resolve(next);
@@ -98,6 +111,55 @@ function fakeStorage(setup: FakeStorageSetup): FakeStorage {
         userDataCalls.push(bookId);
         return Promise.resolve(setup.userData?.get(bookId) ?? ok(userDataOf(bookId, null)));
       },
+      importBooks: (sources) => {
+        importCalls.push([...sources]);
+        events.push(`storage:importBooks(${sources.map((source) => source.token).join(',')})`);
+        const [first] = sources;
+        if (setup.importBook === undefined || first === undefined) {
+          throw new Error('importBooks が、用意していない呼び方をされた');
+        }
+        return Promise.resolve(setup.importBook(first));
+      },
+    },
+  };
+}
+
+interface FakeFileSetup {
+  /** `pickEpubs` の結果。 */
+  picked?: Eventually<Result<ImportSource[], AppError>>;
+  /** `fromDroppedFiles` の結果。 */
+  dropped?: Eventually<Result<ImportSource[], AppError>>;
+}
+
+interface FakeFile {
+  file: Pick<FilePort, 'pickEpubs' | 'fromDroppedFiles'>;
+  /** `pickEpubs` が呼ばれた回数。 */
+  pickCalls: () => number;
+  /** `fromDroppedFiles` に渡された File の並び（呼ばれた順）。 */
+  droppedCalls: File[][];
+}
+
+function fakeFile(setup: FakeFileSetup, events: string[]): FakeFile {
+  const droppedCalls: File[][] = [];
+  let pickCalls = 0;
+  return {
+    droppedCalls,
+    pickCalls: () => pickCalls,
+    file: {
+      pickEpubs: () => {
+        pickCalls += 1;
+        events.push('file:pickEpubs');
+        if (setup.picked === undefined) throw new Error('pickEpubs が、用意していないのに呼ばれた');
+        return Promise.resolve(setup.picked);
+      },
+      fromDroppedFiles: (files) => {
+        droppedCalls.push(files);
+        events.push('file:fromDroppedFiles');
+        if (setup.dropped === undefined) {
+          throw new Error('fromDroppedFiles が、用意していないのに呼ばれた');
+        }
+        return Promise.resolve(setup.dropped);
+      },
     },
   };
 }
@@ -105,33 +167,70 @@ function fakeStorage(setup: FakeStorageSetup): FakeStorage {
 type SinkCall =
   | { name: 'loading' }
   | { name: 'loaded'; books: Book[]; progress: ReadonlyMap<BookId, number> }
-  | { name: 'loadFailed'; error: AppError };
+  | { name: 'loadFailed'; error: AppError }
+  | { name: 'importStarted'; total: number }
+  | { name: 'importProgress'; current: number }
+  | { name: 'importFinished'; outcomes: ImportOutcome[] }
+  | { name: 'importFailed'; error: AppError };
 
-function recordingSink(): { sink: LibrarySink; calls: SinkCall[]; names: () => string[] } {
+function recordingSink(events: string[]): {
+  sink: LibrarySink;
+  calls: SinkCall[];
+  names: () => string[];
+} {
   const calls: SinkCall[] = [];
+  const record = (call: SinkCall, label: string = call.name): void => {
+    calls.push(call);
+    events.push(`sink:${label}`);
+  };
   return {
     calls,
     names: () => calls.map((call) => call.name),
     sink: {
       loading: () => {
-        calls.push({ name: 'loading' });
+        record({ name: 'loading' });
       },
       loaded: (books, progress) => {
-        calls.push({ name: 'loaded', books, progress });
+        record({ name: 'loaded', books, progress });
       },
       loadFailed: (error) => {
-        calls.push({ name: 'loadFailed', error });
+        record({ name: 'loadFailed', error });
+      },
+      importStarted: (total) => {
+        record({ name: 'importStarted', total }, `importStarted(${String(total)})`);
+      },
+      importProgress: (current) => {
+        record({ name: 'importProgress', current }, `importProgress(${String(current)})`);
+      },
+      importFinished: (outcomes) => {
+        record({ name: 'importFinished', outcomes });
+      },
+      importFailed: (error) => {
+        record({ name: 'importFailed', error }, `importFailed(${error.code})`);
       },
     },
   };
 }
 
-/** 保存先と書き込み先を作り、窓口を組み立てる。 */
-function setUp(setup: FakeStorageSetup) {
-  const recorded = recordingSink();
-  const fake = fakeStorage(setup);
-  const service = createLibraryService({ storage: fake.storage, sink: recorded.sink });
-  return { service, ...recorded, ...fake };
+/** 保存先とファイルの選択と書き込み先を作り、窓口を組み立てる。 */
+function setUp(setup: FakeStorageSetup & FakeFileSetup) {
+  const events: string[] = [];
+  const recorded = recordingSink(events);
+  const fake = fakeStorage(setup, events);
+  const files = fakeFile(setup, events);
+  const service = createLibraryService({
+    storage: fake.storage,
+    file: files.file,
+    sink: recorded.sink,
+  });
+  return {
+    service,
+    events,
+    ...recorded,
+    ...fake,
+    pickCalls: files.pickCalls,
+    droppedCalls: files.droppedCalls,
+  };
 }
 
 /** `loaded` の呼び出しを取り出す。なければ、試験を落とす。 */
@@ -448,5 +547,513 @@ describe('LibraryService.load：読み込みが重なったとき', () => {
     await service.load();
 
     expect(names()).toStrictEqual(['loading', 'loaded', 'loading', 'loaded']);
+  });
+});
+
+// ---- 取り込み（M3-04a） ----
+
+const BOOK_D = makeBook(bookIdOf('d'), '三四郎');
+const sourceOf = (token: string): ImportSource => ({ kind: 'token', token });
+const SOURCE_1 = sourceOf('token-1');
+const SOURCE_2 = sourceOf('token-2');
+const SOURCE_3 = sourceOf('token-3');
+
+const importedOutcome = (book: Book): ImportOutcome => ({
+  status: 'imported',
+  book,
+  fileName: `${book.title}.epub`,
+});
+const ADDED_A = importedOutcome(BOOK_A);
+const ADDED_B = importedOutcome(BOOK_B);
+const ADDED_C = importedOutcome(BOOK_C);
+const DUPLICATE_D: ImportOutcome = { status: 'duplicate', bookId: BOOK_D.id, fileName: 'd.epub' };
+const REJECTED_TEXT: ImportOutcome = { status: 'rejected', reason: 'NOT_EPUB', fileName: 'e.txt' };
+
+const TOKEN_EXPIRED: AppError = { code: 'VALIDATION', detail: 'TOKEN_EXPIRED' };
+const BUSY_FAILURE: AppError = { code: 'BUSY', detail: 'IMPORT_IN_PROGRESS' };
+const CANCELLED: AppError = { code: 'CANCELLED' };
+
+/** 識別子ごとの `importBooks` の結果（1 冊ずつ）。 */
+const importsOf = (
+  entries: readonly (readonly [ImportSource, Eventually<ImportResult>])[],
+): ((source: ImportSource) => Eventually<ImportResult>) => {
+  const table = new Map<string, Eventually<ImportResult>>(
+    entries.map(([source, result]) => [source.token, result] as const),
+  );
+  return (source) => {
+    const found = table.get(source.token);
+    if (found === undefined) throw new Error(`用意していない識別子：${source.token}`);
+    return found;
+  };
+};
+
+/** `importFinished` の呼び出しを取り出す。なければ、試験を落とす。 */
+const finishedCall = (calls: SinkCall[]): Extract<SinkCall, { name: 'importFinished' }> => {
+  const found = calls.find((call) => call.name === 'importFinished');
+  if (found?.name !== 'importFinished') throw new Error('importFinished が呼ばれていない');
+  return found;
+};
+
+describe('LibraryService.import：成功', () => {
+  it('始める前に importStarted（全部の冊数）、1 冊ずつ importBooks、読み直して、最後に importFinished、の順', async () => {
+    const { service, events } = setUp({
+      libraries: [ok([BOOK_A])],
+      importBook: importsOf([[SOURCE_1, ok([ADDED_A])]]),
+    });
+
+    await service.import([SOURCE_1]);
+
+    expect(events).toStrictEqual([
+      'sink:importStarted(1)',
+      'storage:importBooks(token-1)',
+      'sink:loading',
+      'storage:loadLibrary',
+      'sink:loaded',
+      'sink:importFinished',
+    ]);
+  });
+
+  it('importBooks は、1 冊（識別子 1 つ）ずつ、前の返事を待ってから呼ぶ。2 冊目からは、始める前に importProgress（何冊目か）', async () => {
+    const first = deferred<ImportResult>();
+    const second = deferred<ImportResult>();
+    const { service, events, importCalls } = setUp({
+      libraries: [ok([BOOK_A, BOOK_B, BOOK_C])],
+      importBook: importsOf([
+        [SOURCE_1, first.promise],
+        [SOURCE_2, second.promise],
+        [SOURCE_3, ok([ADDED_C])],
+      ]),
+    });
+
+    const running = service.import([SOURCE_1, SOURCE_2, SOURCE_3]);
+    await settled();
+    expect(events, '1 冊目の返事を待っている').toStrictEqual([
+      'sink:importStarted(3)',
+      'storage:importBooks(token-1)',
+    ]);
+
+    first.resolve(ok([ADDED_A]));
+    await settled();
+    expect(events, '2 冊目の返事を待っている').toStrictEqual([
+      'sink:importStarted(3)',
+      'storage:importBooks(token-1)',
+      'sink:importProgress(2)',
+      'storage:importBooks(token-2)',
+    ]);
+
+    second.resolve(ok([ADDED_B]));
+    await running;
+    expect(events).toStrictEqual([
+      'sink:importStarted(3)',
+      'storage:importBooks(token-1)',
+      'sink:importProgress(2)',
+      'storage:importBooks(token-2)',
+      'sink:importProgress(3)',
+      'storage:importBooks(token-3)',
+      'sink:loading',
+      'storage:loadLibrary',
+      'sink:loaded',
+      'sink:importFinished',
+    ]);
+    expect(importCalls).toStrictEqual([[SOURCE_1], [SOURCE_2], [SOURCE_3]]);
+  });
+
+  it('成功は、試した本の結果を、試した順に返す（追加・重複・拒否が混ざっても）。importFinished にも、同じ結果を渡す', async () => {
+    const { service, calls } = setUp({
+      libraries: [ok([BOOK_A])],
+      importBook: importsOf([
+        [SOURCE_1, ok([DUPLICATE_D])],
+        [SOURCE_2, ok([ADDED_A])],
+        [SOURCE_3, ok([REJECTED_TEXT])],
+      ]),
+    });
+
+    const result = await service.import([SOURCE_1, SOURCE_2, SOURCE_3]);
+
+    expect(result).toStrictEqual(ok([DUPLICATE_D, ADDED_A, REJECTED_TEXT]));
+    expect(finishedCall(calls).outcomes).toStrictEqual([DUPLICATE_D, ADDED_A, REJECTED_TEXT]);
+  });
+
+  it('追加された本が 1 冊でもあれば、蔵書を読み直す（loaded に、読み直した本が入る）', async () => {
+    const { service, calls, libraryCalls } = setUp({
+      libraries: [ok([BOOK_A, BOOK_B])],
+      importBook: importsOf([
+        [SOURCE_1, ok([REJECTED_TEXT])],
+        [SOURCE_2, ok([ADDED_B])],
+      ]),
+    });
+
+    await service.import([SOURCE_1, SOURCE_2]);
+
+    expect(libraryCalls()).toBe(1);
+    expect(loadedCall(calls).books).toStrictEqual([BOOK_A, BOOK_B]);
+  });
+
+  it('追加された本がなければ（重複・拒否だけ）、蔵書を読み直さない', async () => {
+    const { service, names, libraryCalls } = setUp({
+      libraries: [],
+      importBook: importsOf([
+        [SOURCE_1, ok([DUPLICATE_D])],
+        [SOURCE_2, ok([REJECTED_TEXT])],
+      ]),
+    });
+
+    await service.import([SOURCE_1, SOURCE_2]);
+
+    expect(libraryCalls()).toBe(0);
+    expect(names()).toStrictEqual(['importStarted', 'importProgress', 'importFinished']);
+  });
+
+  it('読み直しが失敗しても、取り込みの結果は変わらない（成功を返す。失敗は、読み込みの失敗として、書き込み先へ）', async () => {
+    const { service, names, calls } = setUp({
+      libraries: [err(IO_FAILURE)],
+      importBook: importsOf([[SOURCE_1, ok([ADDED_A])]]),
+    });
+
+    const result = await service.import([SOURCE_1]);
+
+    expect(result).toStrictEqual(ok([ADDED_A]));
+    expect(names()).toStrictEqual(['importStarted', 'loading', 'loadFailed', 'importFinished']);
+    expect(finishedCall(calls).outcomes).toStrictEqual([ADDED_A]);
+  });
+
+  it('識別子が空なら、何も呼ばず、書き込み先も呼ばず、空の結果を返す', async () => {
+    const { service, events, importCalls } = setUp({ libraries: [] });
+
+    const result = await service.import([]);
+
+    expect(result).toStrictEqual(ok([]));
+    expect(events).toStrictEqual([]);
+    expect(importCalls).toStrictEqual([]);
+  });
+});
+
+describe('LibraryService.import：途中で失敗したとき', () => {
+  it('その本で止め、残りは試さない。それまでの結果を importFinished に渡し、importFailed を呼び、同じ失敗を返す', async () => {
+    const { service, events, importCalls, calls } = setUp({
+      libraries: [ok([BOOK_A])],
+      importBook: importsOf([
+        [SOURCE_1, ok([ADDED_A])],
+        [SOURCE_2, err(TOKEN_EXPIRED)],
+        [SOURCE_3, ok([ADDED_C])],
+      ]),
+    });
+
+    const result = await service.import([SOURCE_1, SOURCE_2, SOURCE_3]);
+
+    expect(result).toStrictEqual(err(TOKEN_EXPIRED));
+    expect(importCalls).toStrictEqual([[SOURCE_1], [SOURCE_2]]);
+    expect(events).toStrictEqual([
+      'sink:importStarted(3)',
+      'storage:importBooks(token-1)',
+      'sink:importProgress(2)',
+      'storage:importBooks(token-2)',
+      'sink:loading',
+      'storage:loadLibrary',
+      'sink:loaded',
+      'sink:importFinished',
+      'sink:importFailed(VALIDATION)',
+    ]);
+    expect(finishedCall(calls).outcomes).toStrictEqual([ADDED_A]);
+    expect(calls.at(-1)).toStrictEqual({ name: 'importFailed', error: TOKEN_EXPIRED });
+  });
+
+  it('止まる前に追加された本がなければ、読み直さない（1 冊目の失敗）', async () => {
+    const { service, events, libraryCalls } = setUp({
+      libraries: [],
+      importBook: importsOf([[SOURCE_1, err(IO_FAILURE)]]),
+    });
+
+    const result = await service.import([SOURCE_1, SOURCE_2]);
+
+    expect(result).toStrictEqual(err(IO_FAILURE));
+    expect(libraryCalls()).toBe(0);
+    expect(events).toStrictEqual([
+      'sink:importStarted(2)',
+      'storage:importBooks(token-1)',
+      'sink:importFinished',
+      'sink:importFailed(IO)',
+    ]);
+  });
+
+  it('止まる前に重複・拒否だけだったときも、読み直さない', async () => {
+    const { service, libraryCalls, calls } = setUp({
+      libraries: [],
+      importBook: importsOf([
+        [SOURCE_1, ok([DUPLICATE_D])],
+        [SOURCE_2, err(IO_FAILURE)],
+      ]),
+    });
+
+    await service.import([SOURCE_1, SOURCE_2]);
+
+    expect(libraryCalls()).toBe(0);
+    expect(finishedCall(calls).outcomes).toStrictEqual([DUPLICATE_D]);
+  });
+
+  it('ポートが例外を投げたら、取り込み中の表示は終わらせ（importFinished）、例外は、そのまま出す。そのあとも、取り込みを始められる', async () => {
+    const { service, names } = setUp({
+      libraries: [],
+      importBook: () => {
+        throw new Error('アダプタの不具合');
+      },
+    });
+
+    await expect(service.import([SOURCE_1])).rejects.toThrow('アダプタの不具合');
+    expect(names()).toStrictEqual(['importStarted', 'importFinished']);
+
+    // 取り込み中のまま止まらない：もう一度、始められる（BUSY にならない）
+    await expect(service.import([SOURCE_1])).rejects.toThrow('アダプタの不具合');
+    expect(names()).toStrictEqual([
+      'importStarted',
+      'importFinished',
+      'importStarted',
+      'importFinished',
+    ]);
+  });
+});
+
+describe('LibraryService：取り込み中の、もう 1 つの取り込み', () => {
+  it('import の途中で import を呼ぶと、何も始めず、BUSY を importFailed に出し、同じ失敗を返す。最初の取り込みは、そのまま終わる', async () => {
+    const gate = deferred<ImportResult>();
+    const { service, events, importCalls } = setUp({
+      libraries: [ok([BOOK_A])],
+      importBook: importsOf([
+        [SOURCE_1, gate.promise],
+        [SOURCE_2, ok([ADDED_B])],
+      ]),
+    });
+    const first = service.import([SOURCE_1]);
+    await settled();
+
+    const second = await service.import([SOURCE_2]);
+
+    expect(second).toStrictEqual(err(BUSY_FAILURE));
+    expect(importCalls, '2 つ目は、保存先を呼ばない').toStrictEqual([[SOURCE_1]]);
+    expect(events).toStrictEqual([
+      'sink:importStarted(1)',
+      'storage:importBooks(token-1)',
+      'sink:importFailed(BUSY)',
+    ]);
+
+    gate.resolve(ok([ADDED_A]));
+    expect(await first).toStrictEqual(ok([ADDED_A]));
+  });
+
+  it('BUSY は、importFailed に、BUSY と理由（IMPORT_IN_PROGRESS）を、そのまま渡す', async () => {
+    const gate = deferred<ImportResult>();
+    const { service, calls } = setUp({
+      libraries: [],
+      importBook: importsOf([[SOURCE_1, gate.promise]]),
+    });
+    void service.import([SOURCE_1]);
+    await settled();
+
+    await service.import([SOURCE_2]);
+
+    expect(calls.at(-1)).toStrictEqual({ name: 'importFailed', error: BUSY_FAILURE });
+  });
+
+  it('import の途中で pick を呼んでも、ダイアログは開かず、BUSY を返す', async () => {
+    const gate = deferred<ImportResult>();
+    const { service, events, pickCalls } = setUp({
+      libraries: [],
+      importBook: importsOf([[SOURCE_1, gate.promise]]),
+    });
+    void service.import([SOURCE_1]);
+    await settled();
+
+    const result = await service.pick();
+
+    expect(result).toStrictEqual(err(BUSY_FAILURE));
+    expect(pickCalls()).toBe(0);
+    expect(events.at(-1)).toBe('sink:importFailed(BUSY)');
+  });
+
+  it('import の途中で dropped を呼んでも、fromDroppedFiles は呼ばず、BUSY を返す', async () => {
+    const gate = deferred<ImportResult>();
+    const { service, droppedCalls } = setUp({
+      libraries: [],
+      importBook: importsOf([[SOURCE_1, gate.promise]]),
+    });
+    void service.import([SOURCE_1]);
+    await settled();
+
+    const result = await service.dropped([new File(['x'], 'a.epub')]);
+
+    expect(result).toStrictEqual(err(BUSY_FAILURE));
+    expect(droppedCalls).toStrictEqual([]);
+  });
+
+  it('pick のダイアログを開いている間に、別の取り込みを呼ぶと、BUSY（保存先を呼ばない）。ダイアログが閉じれば、また始められる', async () => {
+    const dialog = deferred<Result<ImportSource[], AppError>>();
+    const { service, importCalls } = setUp({
+      libraries: [],
+      picked: dialog.promise,
+      importBook: importsOf([[SOURCE_1, ok([REJECTED_TEXT])]]),
+    });
+    const picking = service.pick();
+    await settled();
+
+    expect(await service.import([SOURCE_1])).toStrictEqual(err(BUSY_FAILURE));
+    expect(importCalls).toStrictEqual([]);
+
+    dialog.resolve(err(CANCELLED));
+    expect(await picking).toStrictEqual(err(CANCELLED));
+    expect(await service.import([SOURCE_1])).toStrictEqual(ok([REJECTED_TEXT]));
+  });
+
+  it('取り込みが終われば、次の取り込みを始められる（BUSY にならない）', async () => {
+    const { service, names } = setUp({
+      libraries: [],
+      importBook: importsOf([[SOURCE_1, ok([REJECTED_TEXT])]]),
+    });
+
+    await service.import([SOURCE_1]);
+    const again = await service.import([SOURCE_1]);
+
+    expect(again).toStrictEqual(ok([REJECTED_TEXT]));
+    expect(names()).toStrictEqual([
+      'importStarted',
+      'importFinished',
+      'importStarted',
+      'importFinished',
+    ]);
+  });
+
+  it('取り込みが失敗で止まったあとも、次の取り込みを始められる（BUSY にならない）', async () => {
+    const { service } = setUp({
+      libraries: [],
+      importBook: importsOf([
+        [SOURCE_1, err(IO_FAILURE)],
+        [SOURCE_2, ok([REJECTED_TEXT])],
+      ]),
+    });
+
+    expect(await service.import([SOURCE_1])).toStrictEqual(err(IO_FAILURE));
+    expect(await service.import([SOURCE_2])).toStrictEqual(ok([REJECTED_TEXT]));
+  });
+
+  it('load は、取り込み中でも呼べる（BUSY にならず、蔵書を読み込む）', async () => {
+    const gate = deferred<ImportResult>();
+    const { service, names } = setUp({
+      libraries: [ok([BOOK_A])],
+      importBook: importsOf([[SOURCE_1, gate.promise]]),
+    });
+    void service.import([SOURCE_1]);
+    await settled();
+
+    const result = await service.load();
+
+    expect(result).toStrictEqual(ok([BOOK_A]));
+    expect(names()).toStrictEqual(['importStarted', 'loading', 'loaded']);
+  });
+});
+
+describe('LibraryService.pick', () => {
+  it('ダイアログで選んだ識別子を、選んだ順に、そのまま取り込む', async () => {
+    const { service, events } = setUp({
+      libraries: [ok([BOOK_A, BOOK_B])],
+      picked: ok([SOURCE_1, SOURCE_2]),
+      importBook: importsOf([
+        [SOURCE_1, ok([ADDED_A])],
+        [SOURCE_2, ok([ADDED_B])],
+      ]),
+    });
+
+    const result = await service.pick();
+
+    expect(result).toStrictEqual(ok([ADDED_A, ADDED_B]));
+    expect(events).toStrictEqual([
+      'file:pickEpubs',
+      'sink:importStarted(2)',
+      'storage:importBooks(token-1)',
+      'sink:importProgress(2)',
+      'storage:importBooks(token-2)',
+      'sink:loading',
+      'storage:loadLibrary',
+      'sink:loaded',
+      'sink:importFinished',
+    ]);
+  });
+
+  it('取り消し（CANCELLED）は、何も変えない：書き込み先も保存先も呼ばず、同じ失敗を返す', async () => {
+    const { service, events, importCalls } = setUp({ libraries: [], picked: err(CANCELLED) });
+
+    const result = await service.pick();
+
+    expect(result).toStrictEqual(err(CANCELLED));
+    expect(events).toStrictEqual(['file:pickEpubs']);
+    expect(importCalls).toStrictEqual([]);
+  });
+
+  it('取り消し以外の失敗は、importFailed に出して（importStarted は呼ばない）、同じ失敗を返す', async () => {
+    const { service, events } = setUp({ libraries: [], picked: err(IO_FAILURE) });
+
+    const result = await service.pick();
+
+    expect(result).toStrictEqual(err(IO_FAILURE));
+    expect(events).toStrictEqual(['file:pickEpubs', 'sink:importFailed(IO)']);
+  });
+
+  it('何も選ばれなければ（空の成功）、何も始めず、空の結果を返す', async () => {
+    const { service, events } = setUp({ libraries: [], picked: ok([]) });
+
+    const result = await service.pick();
+
+    expect(result).toStrictEqual(ok([]));
+    expect(events).toStrictEqual(['file:pickEpubs']);
+  });
+
+  it('取り消しのあとも、次の取り込みを始められる（BUSY にならない）', async () => {
+    const { service } = setUp({
+      libraries: [],
+      picked: err(CANCELLED),
+      importBook: importsOf([[SOURCE_1, ok([REJECTED_TEXT])]]),
+    });
+
+    await service.pick();
+
+    expect(await service.import([SOURCE_1])).toStrictEqual(ok([REJECTED_TEXT]));
+  });
+});
+
+describe('LibraryService.dropped', () => {
+  it('ドロップされた File の並びを、そのまま fromDroppedFiles に渡し、返った識別子を取り込む', async () => {
+    const files = [new File(['a'], 'a.epub'), new File(['b'], 'b.epub')];
+    const { service, droppedCalls, events } = setUp({
+      libraries: [ok([BOOK_A])],
+      dropped: ok([SOURCE_1]),
+      importBook: importsOf([[SOURCE_1, ok([ADDED_A])]]),
+    });
+
+    const result = await service.dropped(files);
+
+    expect(result).toStrictEqual(ok([ADDED_A]));
+    expect(droppedCalls).toHaveLength(1);
+    expect(droppedCalls[0]).toBe(files);
+    expect(events.slice(0, 3)).toStrictEqual([
+      'file:fromDroppedFiles',
+      'sink:importStarted(1)',
+      'storage:importBooks(token-1)',
+    ]);
+  });
+
+  it('fromDroppedFiles の失敗は、importFailed に出して（importStarted は呼ばない）、同じ失敗を返す', async () => {
+    const { service, events } = setUp({ libraries: [], dropped: err(IO_FAILURE) });
+
+    const result = await service.dropped([new File(['a'], 'a.epub')]);
+
+    expect(result).toStrictEqual(err(IO_FAILURE));
+    expect(events).toStrictEqual(['file:fromDroppedFiles', 'sink:importFailed(IO)']);
+  });
+
+  it('取り消し（CANCELLED）は、通知にしない（pick と同じ）', async () => {
+    const { service, events } = setUp({ libraries: [], dropped: err(CANCELLED) });
+
+    const result = await service.dropped([]);
+
+    expect(result).toStrictEqual(err(CANCELLED));
+    expect(events).toStrictEqual(['file:fromDroppedFiles']);
   });
 });
