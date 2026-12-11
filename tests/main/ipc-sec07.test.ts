@@ -16,7 +16,7 @@ import { err, ok } from '../../src/shared/result.ts';
 //
 // 処理は、経路ごとの本物（M2-07〜M2-10）の代わりに、登録簿で token を使うだけの、試験用の小さなものを置く。
 //
-// あえてやらなかったこと：実Electronでの呼び出し（M2-05c の実 Electron の試験）。
+// あえてやらなかったこと：実Electronでの呼び出し（M2-05c2 の実 Electron の試験。tests/e2e/ipc-wiring.spec.ts）。
 
 const WINDOW_ID = 7;
 const BOOK_ID = 'a'.repeat(64);

@@ -3,7 +3,7 @@ import { isTrustedPageUrl } from '../security/policy.ts';
 // IPC の送信元の検査（詳細設計§6.5）。Electron に依存しない。
 //
 // Electron の `event`（`IpcMainInvokeEvent`）と `WebFrameMain` の、使う部分だけの型を受ける。試験が、本物の Electron なしに、
-// 偽物を渡して答えを見るため。本物の `event` は、この型に代入できる（src/main/index.ts の型検査が確かめる。配線は M2-05c）。
+// 偽物を渡して答えを見るため。本物の `event` は、この型に代入できる（src/main/index.ts の型検査が確かめる。配線は M2-05c2）。
 //
 // あえてやらなかったこと：
 // - webContents を、オブジェクトの同一性（`===`）で比べること。id で比べれば、偽物でも試験でき、閉じたウインドウの

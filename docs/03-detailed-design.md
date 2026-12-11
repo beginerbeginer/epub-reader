@@ -62,7 +62,7 @@ epub-reader/
 │  │  ├─ import/                取り込み、判定表（§9）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
-│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点。§7.1。書き込み失敗の注入は、テスト計画書§7）
+│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
 │  ├─ preload/
 │  │  ├─ index.ts               `window.readerApi` を公開する（contextBridge。Electron とつなぐ部分だけ。§6.3）
 │  │  └─ reader-api.ts          窓口の中身 `createReaderApi(deps)`（Electron を import しない。§6.3）
@@ -792,7 +792,7 @@ interface ReaderApi {
 
 ### 6.5 main の受け口（M2-05b）
 
-場所：`src/main/ipc/`。`sender.ts`（送信元の検査 `createSenderCheck`）、`token-registry.ts`（token の登録簿 `createTokenRegistry`）、`register.ts`（経路の登録 `registerIpc`）。どれも Electron を import しない。使う部分だけの型（`IpcMainLike`・`InvokeEventLike`）を受けるので、試験が、本物の Electron なしに、偽物を渡して動かせる（§7.2 と同じ作り）。本物の `ipcMain`・`event` は、そのまま渡せる（`src/main/index.ts` の型検査が確かめる。配線は M2-05c）。
+場所：`src/main/ipc/`。`sender.ts`（送信元の検査 `createSenderCheck`）、`token-registry.ts`（token の登録簿 `createTokenRegistry`）、`register.ts`（経路の登録 `registerIpc`）、`report.ts`（処理の例外のログ用の 1 行 `createErrorReporter`・`errorMessage`）。どれも Electron を import しない。使う部分だけの型（`IpcMainLike`・`InvokeEventLike`）を受けるので、試験が、本物の Electron なしに、偽物を渡して動かせる（§7.2 と同じ作り）。本物の `ipcMain`・`event` は、そのまま渡せる（`src/main/index.ts` の型検査が確かめる。配線は下の「配線」）。
 
 - **呼び出しの流れ（`registerIpc`）：** 処理を渡された経路ごとに、`ipcMain.handle(channel, listener)` を登録する。listener は、次の順に調べる。1 つでも落ちたら、処理を呼ばずに、失敗の `Result` を返す。
   1. 送信元（`isTrustedSender(event)`。下の「送信元の検査」）。落ちたら `VALIDATION`（`detail`：`sender: …`）。
@@ -801,7 +801,7 @@ interface ReaderApi {
   4. 処理（経路ごとに渡された関数）。渡すのは、検証関数が返した新しい入力で、呼び出しの元の値ではない。token・bookId が、本当に有効か（発行の記録にあるか、蔵書にあるか）は、処理が決める（token は、下の登録簿で調べる）。
 
   処理が投げた例外（同期も、非同期の失敗も）は、捕まえて、`IO` の失敗に変える。`detail` は固定の文言（`処理中に予期しない例外が起きた`）で、例外のメッセージ・スタック・パスは入れない。元の例外は `onUnexpectedError(channel, error)` に渡す（main のログ用。画面には渡らない）。処理が返した失敗の `Result` は、そのまま返す。
-- **処理を渡さなかった経路は、登録しない：** 経路の処理は、M2-07〜M2-10 で少しずつ足す。登録していない経路を呼ぶと、Electron が「ハンドラがない」で失敗させる。preload が、これも `Result` の失敗にそろえる（M2-05c）。
+- **処理を渡さなかった経路は、登録しない：** 経路の処理は、M2-07〜M2-10 で少しずつ足す。登録していない経路を呼ぶと、Electron が「ハンドラがない」で失敗させる。preload が、これも `Result` の失敗にそろえる（§6.3）。
 - **送信元の検査（`createSenderCheck({ trustedContentsId, devServerOrigin })` が返す `isTrustedSender(event)`）：** 次の 4 つが、すべて成り立つときだけ、信頼する。
   1. `event.senderFrame` が `null` でない（フレームが消えたあとの呼び出しは断る）。
   2. `event.sender.id` が、`trustedContentsId()` と等しい（メインウインドウの `webContents.id`。ウインドウがまだない間は `null` を返し、すべて断る）。
@@ -815,6 +815,11 @@ interface ReaderApi {
   - 期限：`now() < expiresAt` のあいだだけ有効。ちょうど `TOKEN_TTL_MS` 経ったときは無効。時計は、注入する単調増加の `now()`（ミリ秒。本番は `performance.now()`）。システムの時計を変えられても、期限が伸び縮みしない。
   - 掃除：`issue` のたびに、期限切れの記録を、すべて消す。使われなかった token が、溜まり続けない。`consume` は、触れた token の記録だけを消す（使ったとき、期限切れだったとき）。`recordCount()` は、いま持っている記録の数を返す（期限切れで、まだ掃除していないものを含む。掃除が働くことを、試験が確かめるための窓口）。
   - 用途（`TokenPurpose`）：`'import'`（`import:pick`・`import:fromPaths` が発行し、`import:run` が使う）、`'restore'`（`backup:pickZip` → `backup:restore`）、`'backup-save'`（`backup:pickSave` → `backup:export`）、`'markdown-save'`（`file:pickSave` → `file:writeText`）。保存先を 2 つに分けたのは、Markdown の保存先でバックアップの ZIP を書かせない（その逆も）ため。
+- **配線（`src/main/index.ts`。M2-05c2）：** 起動の順序（§7.1）の 4 で、`installAppProtocol` のあと、ウインドウを作る前に、`registerIpc({ ipcMain, isTrustedSender, handlers, onUnexpectedError })` を呼ぶ。
+  - `isTrustedSender`：`createSenderCheck({ trustedContentsId, devServerOrigin: securityOptions.devServerOrigin })`。`trustedContentsId` は、メインウインドウ（`createWindow` が作り、`index.ts` が参照を持つ）の `webContents.id` を返す。ウインドウがまだない間と、破棄されたあとは `null`（すべて断る）。参照は、ウインドウの `closed` で手放す。
+  - `handlers`：本番では、空（`{}`）。M2-07〜M2-10 が、経路ごとの処理を足す。だから、いまの本番は、どの経路も登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が `IO` の失敗にそろえる。§6.3）。試験用ビルドだけは、§7.1 の「IPC の処理の差し替え」を通す。
+  - `onUnexpectedError`：`createErrorReporter(write)` で作る。標準エラーに、`IPC の処理が、例外で終わった（<経路名>）：<メッセージ>` を 1 行で書く（`Error` はメッセージだけ。スタックは書かない。それ以外の値は、文字列にする。main のログ。画面には渡らない）。ロガーは、まだない。試験用ビルドは、これに加えて、試験が読む記録（`errors`。§7.1）にも残す。
+  - 本物の `ipcMain`・`IpcMainInvokeEvent` が、`IpcMainLike`・`InvokeEventLike` に代入できることは、`src/main/index.ts` の型検査が確かめる。
 - **失敗の種類：** 送信元・引数の数・入力の形・token：`VALIDATION`。処理の例外：`IO`。`AppErrorCode` に、新しい種類は足さない。
 - **あえてやらなかったこと：**
   - token に、パス・用途・期限を詰めて、署名や暗号で守る案：main のメモリの登録簿で足りる。token は乱数だけで中身がなく、偽造や解析の余地がない。再起動をまたぐ token は要らない（期限は 60 秒）。
@@ -824,7 +829,11 @@ interface ReaderApi {
   - token が衝突したときの再発行：16 バイトの乱数が、同時に有効な 1 万個の中で衝突する確率は、約 10⁻³¹ で、無視できる。
   - 処理にイベントを渡すこと：処理が、送信元に依存しないようにする。送信元の検査は、登録の部品の中の 1 か所で済ませる。
   - 経路ごとの送信元の違い（この経路は、この画面だけ、など）：画面は 1 つ、ウインドウは 1 つ（§7.1 の 5）。
-  - 失敗した呼び出しの記録（`observer`）：実Electronの試験（M2-05c）で、記録が要ると分かった時点で足す。
+  - 失敗した呼び出しの記録（`observer`）を、本番に残すこと：本番に残る仕組みが増える。記録は、試験用ビルドだけが持つ（処理に届いた呼び出しと、処理が投げた例外。§7.1「IPC の処理の差し替え」）。本番で要ると分かった時点で足す。
+  - 本番に、何もしない仮の処理を置くこと：呼ぶ側（画面）に、「成功したが、何もしていない」と見える。登録しなければ、「処理がない」失敗になる。
+  - `registerIpc` を、`createWindow` の中で呼ぶこと：起動の順序（§7.1）が、ウインドウの作り方に埋もれる。
+  - メインウインドウの `webContents.id` を、作った時点の値で固定すること：ウインドウがない間は、すべて断る（呼び出しのたびに読む）。
+  - 例外のスタックを、ログに書くこと：パスや内部の名前が、長く並ぶ。メッセージだけで、経路と原因が分かる。
 
 ## 7. mainプロセス
 
@@ -833,7 +842,7 @@ interface ReaderApi {
 1. 試験用ビルドに限り、`app.setPath('userData', ...)` で、環境変数 `READER_TEST_USER_DATA` が指すフォルダへ切り替える（下の「試験用ビルド」）。本番ビルドでは、この処理は取り除かれている。
 2. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
 3. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
-4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。`webContents` ごとの設定（`guardWebContents`。§7.2）は、`app.on('web-contents-created')` で登録する。ウインドウより前（準備完了の前）に登録して、作られた直後の最初の読み込みから守る。
+4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6.5）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。`webContents` ごとの設定（`guardWebContents`。§7.2）は、`app.on('web-contents-created')` で登録する。ウインドウより前（準備完了の前）に登録して、作られた直後の最初の読み込みから守る。
 5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。表示するのは `app://ui/index.html`（`APP_UI_ENTRY_URL`。§7.3）。開発時（`pnpm dev`）だけ、開発サーバーを表示する。
 
 1 を 2 より前にする理由：単一インスタンスのロックのファイル（`SingletonLock`・`SingletonSocket`・`SingletonCookie`）は、そのときの `userData` の中に作られる（SP-07a で確認。`docs/spikes/SP-07a.md`）。切り替えがあとだと、試験が、製品のデータフォルダにロックを作る。製品のアプリが動いているあいだは試験が始まらず、試験が製品のデータフォルダにファイルを書く。切り替えを先にすれば、ロックが試験用のフォルダごとに取られ、製品と試験、試験どうしを、同時に動かせる。
@@ -851,7 +860,9 @@ interface ReaderApi {
 | 止めた記録 | 試験用ビルドだけの、main が止めた・断ったことの記録（§7.2 の `observer`）。`src/main/test-hooks/security-log.ts` の `installSecurityLog(globalThis)` が、記録を、main の `globalThis.__readerSecurityLog`（`SECURITY_LOG_KEY`。列挙されず、書き換えられない）に置き、`observer` を返す。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で、セキュリティの設定に渡す（画面の最初の読み込みより前に作る）。記録は `events()`（古い順の写し）と `clear()` を持ち、数の上限は付けない（上限を超えた分を捨てると、「0件」を確かめる試験が、黙って少なく数えて通ってしまう）。試験は `app.evaluate` で読む：起動の補助の `reader.security.events()`・`clear()`（テスト計画書§2.1）。試験用ビルドでなく、記録が無いときは、補助が、理由つきの例外にする。**記録が数えるのは、main まで届いたものだけ**：CSP や、本文の iframe の sandbox が、main に届く前に止めた攻撃は、入らない（§7.2）。だから、記録が空でも、攻撃が止まったことの証拠にはならず、「0件」の確認は、受け口の側（届いた要求と接続の数）と目印でも行う（SP-05。`docs/spikes/SP-05.md`） |
 | 強制終了の地点 | 試験用ビルドだけの、環境変数 `READER_TEST_CRASH_AT`（`TEST_CRASH_AT_ENV`）が指す地点に来たら、後始末をせずにプロセスを終える仕掛け（テスト計画書§7.1。M2-03c）。地点の名前は、`src/shared/constants.ts` の `CRASH_POINT_NAMES`（7 つ：取り込み 3、削除 1、userdata 1、復元 2）。保存の処理は、地点に来たところで `crashPoint(name)` を呼ぶ。`CrashPoint` 型（`(name: CrashPointName) => void`）と、何もしない `noCrashPoint` は、`src/main/storage/crash-point.ts` に置く（本番にも残る、型と空の関数だけ。環境変数は見ない）。中身の `createCrashPoint(env, kill?)` は `src/main/test-hooks/crash-point.ts`：`READER_TEST_CRASH_AT` が無い・空なら `noCrashPoint`、地点の名前なら、**その地点だけで** `kill` を呼ぶ関数を返す。地点の名前でない値（打ち間違い・大文字・前後の空白）は、`refused`（理由つき）で断る：打ち間違いのまま起動すると、強制終了が起きず、試験が「終わらなかった」ことに気づかないまま、別の結果を確かめてしまうため。`kill` の既定は、`process.kill(process.pid, 'SIGKILL')`（自分に `SIGKILL` を送る）。`exit` の処理も、`before-quit` も、書き込みの続きも、何も走らない。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で `createCrashPoint(process.env)` を呼び、`refused` のときは、`prepareTestBuild` と同じく、理由を標準エラーへ書いて、`EXIT_CODE_TEST_BUILD_MISUSE` で終了する。作った関数を、保存の処理へ渡す。本番は `noCrashPoint` を渡す（配線は M2-04）。地点を、実際の処理の中に置くのは、その処理を作るタスク（M2-08〜M2-10、M5-06）。 |
 | 採らなかった案（強制終了の地点） | ① 保存の処理の中に、`if (__READER_TEST_HOOKS__) crashPoint('…')` と直接書く案。地点が増えるたびに、同じ判定を書き、Vitest（定数が定義されない）でも、定義を足す必要がある。判定は `index.ts` の 1 か所に置き、保存の処理には、関数を渡す（注入）。② `process.exit()` で終える案。`exit` の処理が走り、本物の強制終了（電源断・kill）と違うものを試すことになる。③ `process.abort()` で終える案。OS の異常終了の報告が出て、自動の試験を止めることがある（macOS）。`SIGKILL` は、報告が出ず、後始末が走らないことが、確実。 |
-| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
+| IPC の処理の差し替え | 試験用ビルドだけの、IPC の処理を、試験が差し替える仕掛け（M2-05c2）。`src/main/test-hooks/ipc-handlers.ts` の `installIpcTest(globalThis, production)` が、**すべての経路**に処理を登録するための `handlers` と、`onUnexpectedError` を返す。登録する処理は、呼ばれると、①入力を `calls` に記録し、②試験が差し込んだ動き（`behaviors[経路名]`）があれば、その動き（`ok`：値を返す、`fail`：失敗の `Result` を返す、`throw`：例外を投げる）、なければ本番の処理（`production`）を呼び、③どちらもなければ `IO`（`detail`：`試験用ビルド：この経路の処理は、まだない`）の失敗を返す。試験の入り口は、main の `globalThis.__readerIpcTest`（`IPC_TEST_KEY`。列挙されず、書き換えられない）：`behaviors`（経路名 → 動き。試験が `app.evaluate` で差し込む）、`calls`（処理に届いた呼び出し `{ channel, input }`。古い順。送信元・引数・入力の検証で止まった呼び出しは入らない）、`errors`（`onUnexpectedError` が受けた `{ channel, message }`）。`src/main/index.ts` の `setUpIpc` が、`__READER_TEST_HOOKS__` が真のときだけ、本番の処理（いまは空）を渡して作り、`registerIpc` に渡す（本番のビルドでは、定数が偽に置き換わり、仕掛けは、バンドルから消える）。関数でなく、動きの名前を差し込む作りなのは、`app.evaluate` に渡す関数は、文字列にされて main に送られ、外の変数が見えないため |
+| 採らなかった案（IPC の処理の差し替え） | ① 試験が、`ipcMain.handle` で直接登録する案：`registerIpc` を通らないので、送信元の検査と入力の検証が、本物の配線で確かめられない（M2-05c1 の試験は、窓口だけを確かめるために、この方法を使う）。② 試験用ビルドだけが、本番の経路とは別の経路（`test:echo` など）を登録する案：経路の契約（§6.2）に、本番に残らない経路を足すことになり、`registerIpc` が `IPC_INVOKE_CHANNELS` だけを登録する作りも崩れる。③ 試験用の処理が、本番の処理を、常に上書きする案：M2-07 以降の、本番の処理を通す実Electronの試験が、試験用の処理に置き換わってしまう。差し替えは、試験が、その試験の中で、経路を指して行う（差し込まなければ、本番の処理が動く）。 |
+| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。IPC の処理の差し替えの置き場所（`__readerIpcTest`）と、仕掛けの関数（`installIpcTest`）も、本番のバンドルに 1 つもなく、試験用の `main/index.js` にだけあることを確かめる（M2-05c2）。配布物の側の検査は、PKG で足す（M3-18） |
 | 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
 | 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
 | 採らなかった案（止めた記録） | 記録を、ファイルや IPC で、main の外へ出す案。本番に残る仕掛け（IPC の経路）が増える。記録は main の配列だけに置き、試験が `app.evaluate` で読む。置き場所の名前を `READER_TEST_` で始める案も採らなかった：その接頭辞は、環境変数の名前の決まりで、本番に出てはならない名前の目印（`scripts/build-modes.test.ts`）。ここは globalThis のキー |

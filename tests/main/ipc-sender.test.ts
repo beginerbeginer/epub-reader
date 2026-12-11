@@ -4,7 +4,7 @@ import type { InvokeEventLike, SenderFrameLike } from '../../src/main/ipc/sender
 import { isAllowedNavigation, isTrustedPageUrl } from '../../src/main/security/policy.ts';
 
 // IPC の送信元の検査（詳細設計§6.5）。Electron を起こさず、`event` の、使う部分だけの偽物を渡して、答えを見る。
-// 実Electronで、本当に信頼できる画面だけが通ることは、M2-05c の実 Electron の試験が確かめる。
+// 実Electronで、本当に信頼できる画面だけが通ることは、M2-05c2 の実 Electron の試験（tests/e2e/ipc-wiring.spec.ts）が確かめる。
 //
 // あえてやらなかったこと：
 // - 実在しそうなホスト名の網羅。信頼するのは「自アプリの画面」だけで、悪い URL の一覧は持たない。
