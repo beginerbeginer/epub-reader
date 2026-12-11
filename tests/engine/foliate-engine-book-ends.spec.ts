@@ -55,6 +55,8 @@ const SETTLE_FRAMES = 3;
 const SCROLL_END_TOLERANCE_PX = 2;
 /** 端の少し手前まで戻す量（px）。残りが、許す距離より小さく、0 より大きい位置にする。 */
 const BACK_INTO_TOLERANCE_PX = 1;
+/** 章の移動の直後の印を消すために、小さくスクロールする量（px）。 */
+const NUDGE_PX = 1;
 /**
  * 端の少し手前まで戻して作る、章の終わりまでの残り（px）。許す距離の内側で、1px を超える。残りが 1px 以下の位置では、
  * 許す距離を 1px にする誤りと見分けがつかない（どちらも「端」と判定する）ので、1px を超える位置も確かめる。
@@ -153,6 +155,22 @@ async function goToLastChapter(page: Page): Promise<void> {
 }
 
 /**
+ * 章の移動の直後に付く、foliate-js の「位置を決めた直後」の印（paginator の `#justAnchored`）を消す。印が付いているあいだは、
+ * 次のスクロールで、位置の通知が1回、出ない（スクロールの間引き 250 ms のあとに、印だけが消える）。実際の読書は、スクロールを
+ * 重ねたあとなので、印は消えていて、動かして 250 ms 経つと、位置の通知が遅れて届く。章の移動のあとに、スクロールのイベントが
+ * 起きるかは、環境（OS・負荷）で変わり、印が残ったまま進む環境と、消える環境がある。同じ状態にするために、小さくスクロールして、
+ * 静かになるまで待つ。
+ */
+async function clearAnchorMark(page: Page): Promise<void> {
+  await page.evaluate((shift) => {
+    const view = window.engineHarness.engine.element().querySelector<ScrollView>('foliate-view');
+    if (view === null) throw new Error('foliate-view がない');
+    view.renderer.scrollBy(shift, 0);
+  }, NUDGE_PX);
+  await quiet(page);
+}
+
+/**
  * 「進む」を重ねて、本の最後（最後の章の終わり）へ届く。端に着いたかは、押す前に目盛りで見て、着いていたら押さない
  * （端での「進む」そのものは、試験の本体で呼ぶ）。
  */
@@ -196,6 +214,11 @@ function expectSameBox(actual: ScreenBox, expected: ScreenBox, message: string):
 /**
  * 端で、`operation` を重ねて呼んでも、例外にならず（`turn` が、失敗で返ると、試験が失敗する）、位置の通知が届かず、
  * 段落 `id` が1pxも動かない。
+ *
+ * 基準（段落の位置と、届いた通知の数）を取る前に、静かになるまで待つ。端へ着いた直前の移動の通知は、遅れて届くことがある
+ * （foliate-js は、スクロール表示で、動かして 250 ms 経ってから、位置の通知をもう1回出す）。待たずに基準を取ると、その通知が、
+ * 「端で押した結果」に混ざる（macOS の CI で、1件、落ちた。#176）。
+ * あえてやらなかったこと：決まった長さ（ms）を待つこと。待つのは、通知が静かになる状態。
  */
 async function expectInertAtEdge(
   page: Page,
@@ -203,6 +226,7 @@ async function expectInertAtEdge(
   id: string,
   message: string,
 ): Promise<void> {
+  await quiet(page);
   const before = (await paragraphBoxes(page, id)).all;
   const events = await eventCount(page);
 
@@ -320,6 +344,18 @@ test.describe('FoliateEngine：本の端での頁めくり — 横書き・ス�
 
     expectMovedDown(await movedBy(page, LAST_PARAGRAPH, 'prev'), '端の next のあとの prev');
     await expectSectionMovesAfterEnd(page);
+  });
+
+  test('最後の章の終わりで next を重ねても、遅れて届く位置の通知が混ざらず、本文は動かない（章の移動の直後の印が消えた、読書の途中の状態） @AC-04 @AC-05', async ({
+    page,
+  }, testInfo) => {
+    await openWithFlow(page, testInfo, 'F-03', 'scrolled');
+    await goToLastChapter(page);
+    await clearAnchorMark(page);
+    await turnToBookEnd(page);
+    await expectInViewport(page, LAST_PARAGRAPH, '本の最後の段落が、画面に出ている');
+
+    await expectInertAtEdge(page, 'next', LAST_PARAGRAPH, '印が消えた状態の、本の最後での next');
   });
 
   test('最後の章の終わりの手前 1px（残りが 0 を超え、許す距離以内。実際の画面では小数になる）でも、next は何もしない @AC-04 @AC-05', async ({
