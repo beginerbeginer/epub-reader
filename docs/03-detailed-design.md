@@ -57,7 +57,7 @@ epub-reader/
 │  │  ├─ index.ts               起動処理（§7.1）
 │  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
-│  │  ├─ ipc/                   IPCの受付と検証（§6）
+│  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
 │  │  ├─ import/                取り込み、判定表（§9）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
@@ -427,7 +427,7 @@ interface ShellPort {
 ```
 
 ファイルのパスを renderer に渡さない（基本設計§8.1）。ダイアログとドロップの結果は、mainが発行する使い捨ての識別子（`token`）にする。tokenは発行から一定時間（§13）で無効になり、1回使うと無効になる。
-token の形は、乱数 16 バイトの小文字の16進 32 文字（`TOKEN_PATTERN`。§13）。推測できない値にして、main が発行するときに `crypto.randomBytes(16)` で作る（M2-05b）。受ける側は、形を先に調べてから、発行の記録と照らす。
+token の形は、乱数 16 バイト（`TOKEN_BYTES`）の小文字の16進 32 文字（`TOKEN_PATTERN`。§13）。推測できない値にして、main が発行するときに `crypto.randomBytes(16)` で作る（M2-05b）。受ける側は、形を先に調べてから（§6.4）、発行の記録と照らす（§6.5）。token は、発行したときの用途（取り込み元・復元元・バックアップの書き出し先・Markdown の保存先）に結びつき、別の用途には使えない。
 
 ### 5.4 ReaderEngine
 
@@ -642,7 +642,7 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 
 - renderer から main への呼び出しは `ipcRenderer.invoke` / `ipcMain.handle` だけを使う。main から renderer への通知は、終了時の保存依頼（§7.4）だけ。
 - 経路名と入出力は `src/shared/ipc/` に1か所で定義し、main と preload の両方がそれを使う。
-- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数が定義に合うこと（実行時検証。手書きの検証関数で行い、Zod は使わない。理由は§6.4）、③bookId・token が有効であること。
+- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数が定義に合うこと（実行時検証。手書きの検証関数で行い、Zod は使わない。理由は§6.4）、③bookId・token が有効であること（token は、§6.5 の登録簿で調べる）。
 - 失敗は `Result` で返す。main の例外は捕まえて `IO` などに変換し、スタックトレースを renderer に渡さない。
 
 ### 6.2 経路一覧
@@ -740,7 +740,43 @@ interface ReaderApi {
 
 - **ここで見ないこと：** token が有効か（発行の記録にあるか、期限内か、使用済みでないか、用途が合うか）、送信元が自アプリの画面か、bookId が蔵書にあるか、位置の CFI が本の中で解けるか。これらは、main の受け口（M2-05b）と、処理の側が決める。形だけを、ここで見る。
 - **採った方法：Zod を使わず、手書きの検証関数。** 理由：①保存ファイルの検査（`parse*File`。§8.5）と書きかたをそろえる（呼ぶ側が、2 通りの書きかたを覚えない）。②実行時の依存を増やさない（preload は、サンドボックスの中で動き、読み込むコードを少なく保ちたい）。③失敗の `detail` に、入力の値を入れない決まり（`ValidationError`）を、検証の側で保てる（Zod の既定のメッセージは、受けた値を含む）。経路ごとに、検証関数と、型（`IpcContract`）が食い違わないことは、`satisfies` で、コンパイル時に調べる。
-- **あえてやらなかったこと：** 自由な文字列（`label`・`text`・`note`・`chapterTitle`・書き出す本文）の長さの上限（設計書に決まりがない。決めるなら、画面の入力欄の上限と同時に決める）。外部リンクの URL の、認証情報（`user:pass@`）の拒否（OS の既定のブラウザに渡すだけで、設計書にない）。`import:fromPaths` の配列の件数の上限（画面からは呼べず、token の発行側〔M2-05b〕で、有効な記録の数を抑える）。出力の検証（main が作る値なので、信頼する）。
+- **あえてやらなかったこと：** 自由な文字列（`label`・`text`・`note`・`chapterTitle`・書き出す本文）の長さの上限（設計書に決まりがない。決めるなら、画面の入力欄の上限と同時に決める）。外部リンクの URL の、認証情報（`user:pass@`）の拒否（OS の既定のブラウザに渡すだけで、設計書にない）。`import:fromPaths` の配列の件数の上限（画面からは呼べない。token の発行側〔M2-05b〕にも、未使用の token の件数の上限は置かない。理由は §6.5）。出力の検証（main が作る値なので、信頼する）。
+
+### 6.5 main の受け口（M2-05b）
+
+場所：`src/main/ipc/`。`sender.ts`（送信元の検査 `createSenderCheck`）、`token-registry.ts`（token の登録簿 `createTokenRegistry`）、`register.ts`（経路の登録 `registerIpc`）。どれも Electron を import しない。使う部分だけの型（`IpcMainLike`・`InvokeEventLike`）を受けるので、試験が、本物の Electron なしに、偽物を渡して動かせる（§7.2 と同じ作り）。本物の `ipcMain`・`event` は、そのまま渡せる（`src/main/index.ts` の型検査が確かめる。配線は M2-05c）。
+
+- **呼び出しの流れ（`registerIpc`）：** 処理を渡された経路ごとに、`ipcMain.handle(channel, listener)` を登録する。listener は、次の順に調べる。1 つでも落ちたら、処理を呼ばずに、失敗の `Result` を返す。
+  1. 送信元（`isTrustedSender(event)`。下の「送信元の検査」）。落ちたら `VALIDATION`（`detail`：`sender: …`）。
+  2. 引数の数：0 個か 1 個。1 個目が `payload`。2 個以上は断る（`VALIDATION`。`detail`：`args: …`）。
+  3. 入力の検証（`parseIpcInput`。§6.4）。落ちたら、その失敗（`VALIDATION`）をそのまま返す。
+  4. 処理（経路ごとに渡された関数）。渡すのは、検証関数が返した新しい入力で、呼び出しの元の値ではない。token・bookId が、本当に有効か（発行の記録にあるか、蔵書にあるか）は、処理が決める（token は、下の登録簿で調べる）。
+
+  処理が投げた例外（同期も、非同期の失敗も）は、捕まえて、`IO` の失敗に変える。`detail` は固定の文言（`処理中に予期しない例外が起きた`）で、例外のメッセージ・スタック・パスは入れない。元の例外は `onUnexpectedError(channel, error)` に渡す（main のログ用。画面には渡らない）。処理が返した失敗の `Result` は、そのまま返す。
+- **処理を渡さなかった経路は、登録しない：** 経路の処理は、M2-07〜M2-10 で少しずつ足す。登録していない経路を呼ぶと、Electron が「ハンドラがない」で失敗させる。preload が、これも `Result` の失敗にそろえる（M2-05c）。
+- **送信元の検査（`createSenderCheck({ trustedContentsId, devServerOrigin })` が返す `isTrustedSender(event)`）：** 次の 4 つが、すべて成り立つときだけ、信頼する。
+  1. `event.senderFrame` が `null` でない（フレームが消えたあとの呼び出しは断る）。
+  2. `event.sender.id` が、`trustedContentsId()` と等しい（メインウインドウの `webContents.id`。ウインドウがまだない間は `null` を返し、すべて断る）。
+  3. `senderFrame.parent` が `null`（最上位のフレーム。iframe は、本文の `blob:` のものも含めて断る）。
+  4. `senderFrame.url` が、自アプリの画面（`isTrustedPageUrl`。`app://ui/…`。ポート・認証情報がつくものは別のものとして断る）。開発時（`devServerOrigin` がある）だけ、開発サーバーのページも信頼する。これは、`isAllowedNavigation` が最上位のフレームに許す URL と同じ集合。
+
+  preload は、最上位のフレームにだけ付く（`nodeIntegrationInSubFrames` は、既定の `false` のまま）ので、本文の iframe は、もともと `window.readerApi` を持たない。この検査は、その前提が崩れたときの 2 重の守り。
+- **token の登録簿（`createTokenRegistry({ now, randomBytes })`）：** token の発行と消費を、main のメモリの中だけでする。
+  - `issue(purpose, path): string`：`randomBytes(TOKEN_BYTES)` を、小文字の 16 進 32 文字にして token とし、`{ purpose, path, expiresAt }` を記録して返す。`expiresAt` は `now() + TOKEN_TTL_MS`。できた token が `TOKEN_PATTERN` に合わなければ、例外を投げる（注入した乱数の長さの誤りなど、内部の不整合。受ける側の検証〔§6.4〕を、発行した token が通らなくなるのを防ぐ）。
+  - `consume(token, purpose): Result<string, ValidationError>`：成功したら、記録したパスを返し、記録を消す（使い捨て）。失敗は `VALIDATION` で、`detail` は、`token: 発行の記録にない`（使用済み・未発行・期限が切れて掃除されたもの）、`token: 期限切れ`、`token: 用途が違う`。期限切れは、記録を消す。用途が違うときは、消さない（その token は、使われていないので）。
+  - 期限：`now() < expiresAt` のあいだだけ有効。ちょうど `TOKEN_TTL_MS` 経ったときは無効。時計は、注入する単調増加の `now()`（ミリ秒。本番は `performance.now()`）。システムの時計を変えられても、期限が伸び縮みしない。
+  - 掃除：`issue` のたびに、期限切れの記録を、すべて消す。使われなかった token が、溜まり続けない。`consume` は、触れた token の記録だけを消す（使ったとき、期限切れだったとき）。`recordCount()` は、いま持っている記録の数を返す（期限切れで、まだ掃除していないものを含む。掃除が働くことを、試験が確かめるための窓口）。
+  - 用途（`TokenPurpose`）：`'import'`（`import:pick`・`import:fromPaths` が発行し、`import:run` が使う）、`'restore'`（`backup:pickZip` → `backup:restore`）、`'backup-save'`（`backup:pickSave` → `backup:export`）、`'markdown-save'`（`file:pickSave` → `file:writeText`）。保存先を 2 つに分けたのは、Markdown の保存先でバックアップの ZIP を書かせない（その逆も）ため。
+- **失敗の種類：** 送信元・引数の数・入力の形・token：`VALIDATION`。処理の例外：`IO`。`AppErrorCode` に、新しい種類は足さない。
+- **あえてやらなかったこと：**
+  - token に、パス・用途・期限を詰めて、署名や暗号で守る案：main のメモリの登録簿で足りる。token は乱数だけで中身がなく、偽造や解析の余地がない。再起動をまたぐ token は要らない（期限は 60 秒）。
+  - 使用済みと未発行を、別の失敗にすること：区別するには、使用済みの token を覚え続けることになる。画面が知りたいのは「使えなかった」ことだけなので、どちらも「発行の記録にない」とする。
+  - 用途が違う token を、使ったことにして消すこと：使われていない token を失うだけで、安全は増えない。呼び出しの間違いのあとも、正しい用途で使える。
+  - 未使用の token の件数の上限：token は、利用者の操作（ファイルの選択・ドロップ）でだけ発行され、60 秒で消える。画面が、操作なしに増やせる経路はない（`import:fromPaths` は preload だけが呼ぶ。§6.3）。`issue` を失敗しうる形にすると、すべての呼び出し側が、起きない失敗を扱うことになる。
+  - token が衝突したときの再発行：16 バイトの乱数が、同時に有効な 1 万個の中で衝突する確率は、約 10⁻³¹ で、無視できる。
+  - 処理にイベントを渡すこと：処理が、送信元に依存しないようにする。送信元の検査は、登録の部品の中の 1 か所で済ませる。
+  - 経路ごとの送信元の違い（この経路は、この画面だけ、など）：画面は 1 つ、ウインドウは 1 つ（§7.1 の 5）。
+  - 失敗した呼び出しの記録（`observer`）：実Electronの試験（M2-05c）で、記録が要ると分かった時点で足す。
 
 ## 7. mainプロセス
 
@@ -798,6 +834,8 @@ declare function installSecurity(session: Electron.Session, options: SecurityOpt
 declare function guardWebContents(contents: Electron.WebContents, options: SecurityOptions): void;
 /** 外部リンクの検査。OSへ渡してよければ、解析したあとのURL（URL.href）を返す。だめなら null */
 declare function parseExternalUrl(value: unknown): string | null;
+/** IPC の送信元として信頼する画面の URL か（自アプリの `app://ui/…`。開発時だけ、開発サーバーのページも。§6.5） */
+declare function isTrustedPageUrl(rawUrl: string, devServerOrigin: string | null): boolean;
 /** 開発サーバーのオリジンを決める（§7.1「開発サーバーの扱い」）。決まらなければ null */
 declare function resolveDevServerOrigin(input: {
   env: Readonly<Record<string, string | undefined>>;
@@ -1771,6 +1809,7 @@ declare function readerKeyAction(
 | `SEARCH_DEBOUNCE_MS` | 250 | 検索語の入力が止まってから検索を始めるまで |
 | `SEARCH_CONTEXT_CHARS` | 30 | 検索結果の前後の文脈の文字数 |
 | `TOKEN_TTL_MS` | 60,000 | ファイル選択の識別子の有効期間 |
+| `TOKEN_BYTES` | 16 | ファイル選択の識別子（token）を作る乱数のバイト数（M2-05b）。`TOKEN_PATTERN` の長さ（16進 32 文字）と対になる。値は仮ではなく、確定 |
 | `EXTERNAL_URL_MAX_LENGTH` | 2,048 | 外部に渡すURLの最大長 |
 | `CFI_MAX_LENGTH` | 4,096 | CFI の最大の長さ（UTF-16 の単位。§4.1）。保存ファイルと IPC に、巨大な文字列を入れさせない。foliate-js が作る CFI は、数十〜数百文字の見込み【推測】 |
 | `EXPORT_TITLE_MAX_CHARS` | 80 | 書き出しファイル名の書名部分の最大文字数 |

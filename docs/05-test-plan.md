@@ -867,6 +867,35 @@ main と preload が使う、IPC の入力の検証（詳細設計§6.4）と、
 - **`tests/unit/ipc-input.prop.test.ts`（新規、PT）：** 任意の値（`fc.anything()`）を、すべての経路の検証関数に渡しても、例外を投げず、`Result` を返す。通ったときは、その入力から作った、決まった形の値になる（`bookId` が、`^[0-9a-f]{64}$`）。
 - **ここでは確かめないこと：** token の発行・消費・期限・用途（M2-05b の MT）。送信元の検査（M2-05b）。実Electronでの呼び出し（M2-05c の E2E）。処理の中身（M2-07〜M2-10）。
 
+### 5.19 IPC の受け口の単体試験（M2-05b）
+
+main の受け口（詳細設計§6.5）を、mainの単体試験（MT。`tests/main/`）で確かめる。Electron は起こさず、使う部分だけの偽物（`ipcMain`・`event`・時計・乱数）を渡す。
+
+- **`tests/main/ipc-token-registry.test.ts`（新規）：** token の登録簿。
+  - 発行：token が `TOKEN_PATTERN` に合い、`randomBytes` が `TOKEN_BYTES` を引数に呼ばれ、渡した乱数の 16 進になる。本物の `crypto.randomBytes` で 1,000 個作ると、すべて形に合い、重複がない。乱数の長さが違う（15・17 バイト）と、例外を投げる。
+  - 消費：`consume` が、記録したパスを返す。2 回目は `token: 発行の記録にない`（使い捨て）。発行していない token（形は正しい）と、別の登録簿で発行した token は断る。
+  - 期限：発行から `TOKEN_TTL_MS` より 1 ミリ秒短いあいだは通り、ちょうど `TOKEN_TTL_MS` で `token: 期限切れ`。期限切れは、記録を消す（次に呼ぶと `発行の記録にない`）。期限の値は、設計書の 60,000 を試験に書いて、定数と同じことを確かめる。
+  - 用途：4 つの用途の、違う組み合わせのすべてで、`token: 用途が違う` で断り、記録を消さない（そのあと、正しい用途で通る）。
+  - 掃除：期限切れの記録は、次に `issue` したときに、まとめて消える（`recordCount()` で数える。期限内のものは残る。ちょうど期限のものも消える）。`consume` は、触れた token の記録だけを消す（使ったとき、期限切れのとき。用途が違うときは消さない）。
+  - 複数の token は、互いに独立：1 つを消費しても、ほかは使える。同じパスで 2 回発行した token は、別々に使える。
+- **`tests/main/ipc-sender.test.ts`（新規）：** 送信元の検査と `isTrustedPageUrl`。
+  - 信頼する：メインウインドウ（id が一致）の最上位のフレームで、URL が `app://ui/` 配下のページ。
+  - 断る：`senderFrame` が `null`、`sender.id` が違う、`trustedContentsId()` が `null`（ウインドウがない）、`parent` がある（iframe。URL が `app://ui/…` でも）、URL が、`app://ui.example.com/`・`app://ui@example.com/`・`app://ui:8080/`・`app://book/…`・`app://cover/…`・`blob:app://ui/…`・`about:blank`・`https://example.com/`・`file:///…`・`data:…`・解析できない文字列・空文字。
+  - 開発サーバー：`devServerOrigin` があるとき、そのページ（スキーム・ホスト・ポートが一致）を信頼し、別のポート・別のホスト・認証情報つき・`ws:` を断る。`devServerOrigin` が `null` のときは、開発サーバーのページも断る。
+  - `isTrustedPageUrl` は、同じ入力に対して、`isAllowedNavigation(url, true, devServerOrigin)` と同じ答えを返す（表で突き合わせる）。
+- **`tests/main/ipc-register.test.ts`（新規）：** 経路の登録。
+  - 処理を渡した経路だけが、`handle` に登録される。24 経路すべてを渡すと、24 登録（`IPC_INVOKE_CHANNELS` と一致）。
+  - 流れ：送信元が信頼できないとき、入力の検証にも処理にも進まず、`VALIDATION`（`detail` が `sender:` で始まる）。引数が 2 個以上のとき、`VALIDATION`（`args:`）。入力が不正なとき、検証の失敗がそのまま返り、処理は呼ばれない。正しい入力なら、処理が、検証関数の返した新しい入力（知らない項目が落ちたもの）で、1 回だけ呼ばれ、処理の結果がそのまま返る。入力のない経路は、引数なしと `undefined` で通り、`null` は断る。
+  - 順序：送信元が先（送信元も入力も不正なとき、`sender:`）、次に引数の数、次に入力。
+  - 処理が失敗の `Result` を返すと、そのまま返る。
+  - 例外：処理が、同期で投げても、非同期で失敗しても、`IO`（固定の `detail`。例外のメッセージとスタックを含まない）。`onUnexpectedError` が、経路名と元の例外で呼ばれる。投げられたものが `Error` でない値（文字列・`null`）でも同じ。`onUnexpectedError` を渡さなくても動き、`onUnexpectedError` 自身が投げても、`IO` の失敗で返る。
+- **`tests/main/ipc-sec07.test.ts`（新規）：** SEC-07。本物の検証関数（M2-05a）と、本物の登録簿を、登録の部品でつなぎ、`import:run` の経路で確かめる（処理は、登録簿で token を消費するだけの、試験用の小さなもの）。
+  - 正しく発行した token は、検証を通り、処理で 1 回だけ使える。
+  - 形の違う token・不正な bookId・型の違う値は、検証で止まり、処理に届かない。
+  - 期限切れ・使用済み・用途違い・発行していない token は、処理の中で `VALIDATION` になり、パスは返らない。
+  - 信頼できない送信元からの呼び出しは、有効な token があっても止まり、token は消費されない。
+- **ここでは確かめないこと：** 実Electronでの呼び出しと、`window.readerApi`（M2-05c の E2E）。経路ごとの処理の中身（M2-07〜M2-10）。`main/index.ts` への配線（M2-05c）。失敗した呼び出しの記録。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |
@@ -877,7 +906,7 @@ main と preload が使う、IPC の入力の検証（詳細設計§6.4）と、
 | SEC-04 | 本文からの遷移・新規窓が0件 | E2E | AC-27 |
 | SEC-05 | 外部リンクは、利用者の操作で `http`・`https` のときだけOSへ1回渡る。`javascript:`・`file:`・`mailto:` は渡らない | E2E、MT | AC-06 |
 | SEC-06 | カスタムプロトコルのパス検証：`..`、エンコードした `..`、絶対パス、シンボリックリンクで、データフォルダの外を読めない | PT、MT | NFR-10 |
-| SEC-07 | IPCの引数検証：不正な bookId、型の違う値、期限切れ・使用済みの token を拒否する（形は M2-05a の UT・PT〔§5.18〕、token の期限・使用済み・用途と、送信元は M2-05b の MT） | UT、PT、MT | NFR-10 |
+| SEC-07 | IPCの引数検証：不正な bookId、型の違う値、期限切れ・使用済みの token を拒否する（形は M2-05a の UT・PT〔§5.18〕、token の期限・使用済み・用途と、送信元は M2-05b の MT〔§5.19〕） | UT、PT、MT | NFR-10 |
 | SEC-08 | バックアップの復元で、領域外参照・リンク・上限超過を拒否し、データフォルダの外に書き込まない | MT、E2E | AC-26 |
 | SEC-09 | CSPのヘッダが、UI・本文の両方の応答に付いている | E2E | AC-27 |
 | SEC-10 | 配布物のヒューズが期待値どおり（RunAsNode 無効など。基本設計§8.1 層6） | PKG | NFR-10 |
