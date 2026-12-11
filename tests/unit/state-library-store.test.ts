@@ -7,8 +7,8 @@ import type { BookId } from '../../src/shared/types/ids.ts';
 import type { ImportOutcome } from '../../src/shared/types/import.ts';
 import { bookIdOf, makeBook } from './support/memory-fixtures.ts';
 
-// libraryStore の、読み込みの状態と操作（詳細設計§11.3）と、LibraryService が書く先（LibrarySink）をつなぐ部品
-// （詳細設計§11.2。M3-03b）。
+// libraryStore の、読み込みの状態と操作・取り込みの状態と操作（詳細設計§11.3）と、LibraryService が書く先
+// （LibrarySink）をつなぐ部品（詳細設計§11.2。読み込みは M3-03b、取り込みは M3-04a）。
 
 const BOOK_A = makeBook(bookIdOf('a'), '吾輩は猫である');
 const BOOK_B = makeBook(bookIdOf('b'), '坊っちゃん');
@@ -20,6 +20,15 @@ const NEWER_FORMAT_FAILURE: AppError = {
 
 const progressOf = (...entries: [BookId, number][]): ReadonlyMap<BookId, number> =>
   new Map(entries);
+
+const ADDED_A: ImportOutcome = {
+  status: 'imported',
+  book: BOOK_A,
+  fileName: '吾輩は猫である.epub',
+};
+const DUPLICATE_B: ImportOutcome = { status: 'duplicate', bookId: BOOK_B.id, fileName: 'b.epub' };
+const TOKEN_EXPIRED: AppError = { code: 'VALIDATION', detail: 'TOKEN_EXPIRED' };
+const BUSY_FAILURE: AppError = { code: 'BUSY', detail: 'IMPORT_IN_PROGRESS' };
 
 describe('libraryStore：読み込みの状態', () => {
   it('初期状態は、まだ読み込んでおらず（idle）、失敗もなく、本も進捗も空', () => {
@@ -102,7 +111,8 @@ describe('libraryStore：読み込みの状態', () => {
   it('読み込みの操作は、絞り込み・取り込み中・直近の取り込みの結果には、触れない', () => {
     const store = createLibraryStore();
     const outcomes: ImportOutcome[] = [];
-    store.setState({ filter: 'ねこ', importing: true, lastImport: outcomes });
+    const importProgress = { current: 2, total: 3 };
+    store.setState({ filter: 'ねこ', importing: true, importProgress, lastImport: outcomes });
 
     store.getState().startLoading();
     store.getState().finishLoading([BOOK_A], progressOf());
@@ -110,6 +120,7 @@ describe('libraryStore：読み込みの状態', () => {
 
     expect(store.getState().filter).toBe('ねこ');
     expect(store.getState().importing).toBe(true);
+    expect(store.getState().importProgress).toBe(importProgress);
     expect(store.getState().lastImport).toBe(outcomes);
   });
 
@@ -121,6 +132,100 @@ describe('libraryStore：読み込みの状態', () => {
 
     expect(second.getState().books).toStrictEqual([]);
     expect(second.getState().status).toBe('idle');
+  });
+});
+
+describe('libraryStore：取り込みの状態と操作（M3-04a）', () => {
+  it('初期状態は、取り込み中でなく、進み具合も、直近の結果もない', () => {
+    const { importing, importProgress, lastImport } = createLibraryStore().getState();
+
+    expect({ importing, importProgress, lastImport }).toStrictEqual({
+      importing: false,
+      importProgress: null,
+      lastImport: null,
+    });
+  });
+
+  it('startImport は、取り込み中にして、進み具合を 1 冊目（全部の冊数つき）にする', () => {
+    const store = createLibraryStore();
+
+    store.getState().startImport(3);
+
+    expect(store.getState().importing).toBe(true);
+    expect(store.getState().importProgress).toStrictEqual({ current: 1, total: 3 });
+  });
+
+  it('startImport は、前の取り込みの結果（lastImport）を消す', () => {
+    const store = createLibraryStore();
+    store.getState().startImport(1);
+    store.getState().finishImport([ADDED_A]);
+    expect(store.getState().lastImport).toStrictEqual([ADDED_A]);
+
+    store.getState().startImport(2);
+
+    expect(store.getState().lastImport).toBeNull();
+  });
+
+  it('advanceImport は、進み具合の current だけを替える（total は、そのまま）', () => {
+    const store = createLibraryStore();
+    store.getState().startImport(3);
+
+    store.getState().advanceImport(2);
+    expect(store.getState().importProgress).toStrictEqual({ current: 2, total: 3 });
+
+    store.getState().advanceImport(3);
+    expect(store.getState().importProgress).toStrictEqual({ current: 3, total: 3 });
+    expect(store.getState().importing).toBe(true);
+  });
+
+  it('advanceImport は、取り込み中でなければ（進み具合がなければ）、何もしない', () => {
+    const store = createLibraryStore();
+
+    store.getState().advanceImport(2);
+
+    expect(store.getState().importProgress).toBeNull();
+    expect(store.getState().importing).toBe(false);
+  });
+
+  it('finishImport は、取り込み中を終わらせ、進み具合を消して、結果を入れる', () => {
+    const store = createLibraryStore();
+    store.getState().startImport(2);
+    store.getState().advanceImport(2);
+    const outcomes = [ADDED_A, DUPLICATE_B];
+
+    store.getState().finishImport(outcomes);
+
+    expect(store.getState().importing).toBe(false);
+    expect(store.getState().importProgress).toBeNull();
+    expect(store.getState().lastImport).toBe(outcomes);
+  });
+
+  it('finishImport は、結果が 0 件なら、lastImport を null にする（D-01 に出すものがない）', () => {
+    const store = createLibraryStore();
+    store.getState().startImport(1);
+
+    store.getState().finishImport([]);
+
+    expect(store.getState().lastImport).toBeNull();
+    expect(store.getState().importing).toBe(false);
+  });
+
+  it('取り込みの操作は、本・進捗・読み込みの状態・失敗・絞り込みには、触れない', () => {
+    const store = createLibraryStore();
+    const progress = progressOf([BOOK_A.id, 0.3]);
+    store.getState().finishLoading([BOOK_A], progress);
+    store.getState().failLoading(IO_FAILURE);
+    store.setState({ filter: 'ねこ' });
+
+    store.getState().startImport(2);
+    store.getState().advanceImport(2);
+    store.getState().finishImport([ADDED_A]);
+
+    expect(store.getState().books).toStrictEqual([BOOK_A]);
+    expect(store.getState().progress).toBe(progress);
+    expect(store.getState().status).toBe('failed');
+    expect(store.getState().error).toBe(IO_FAILURE);
+    expect(store.getState().filter).toBe('ねこ');
   });
 });
 
@@ -164,5 +269,114 @@ describe('createLibrarySink：libraryStore へのつなぎ', () => {
     expect(stores.ui.getState().notices).toStrictEqual([]);
     expect(stores.ui.getState().screen).toBe('library');
     expect(stores.reader.getState().book).toBeNull();
+  });
+});
+
+describe('createLibrarySink：取り込み（M3-04a）', () => {
+  it('importStarted は、取り込み中にして、進み具合を 1 冊目（全部の冊数つき）にする', () => {
+    const stores = createStores();
+
+    createLibrarySink(stores).importStarted(3);
+
+    expect(stores.library.getState().importing).toBe(true);
+    expect(stores.library.getState().importProgress).toStrictEqual({ current: 1, total: 3 });
+  });
+
+  it('importProgress は、進み具合の何冊目かを替える', () => {
+    const stores = createStores();
+    const sink = createLibrarySink(stores);
+    sink.importStarted(3);
+
+    sink.importProgress(2);
+
+    expect(stores.library.getState().importProgress).toStrictEqual({ current: 2, total: 3 });
+  });
+
+  it('importFinished は、取り込み中を終わらせ、結果を libraryStore に入れる', () => {
+    const stores = createStores();
+    const sink = createLibrarySink(stores);
+    sink.importStarted(1);
+    const outcomes = [ADDED_A];
+
+    sink.importFinished(outcomes);
+
+    expect(stores.library.getState().importing).toBe(false);
+    expect(stores.library.getState().importProgress).toBeNull();
+    expect(stores.library.getState().lastImport).toBe(outcomes);
+  });
+
+  it('importFailed は、取り込みの失敗を、通知帯に出す（id は import-failed。再試行なし、閉じられる）', () => {
+    const stores = createStores();
+
+    createLibrarySink(stores).importFailed(TOKEN_EXPIRED);
+
+    expect(stores.ui.getState().notices).toStrictEqual([
+      {
+        id: 'import-failed',
+        code: 'VALIDATION',
+        detail: 'TOKEN_EXPIRED',
+        retryable: false,
+        dismissible: true,
+      },
+    ]);
+  });
+
+  it('importFailed は、理由（detail）がない失敗なら、通知にも detail を入れない', () => {
+    const stores = createStores();
+
+    createLibrarySink(stores).importFailed({ code: 'IO' });
+
+    const [notice] = stores.ui.getState().notices;
+    expect(notice).toStrictEqual({
+      id: 'import-failed',
+      code: 'IO',
+      retryable: false,
+      dismissible: true,
+    });
+    expect(notice !== undefined && 'detail' in notice).toBe(false);
+  });
+
+  it('続けて importFailed しても、通知は 1 件（同じ id なので、置き換わる）', () => {
+    const stores = createStores();
+    const sink = createLibrarySink(stores);
+
+    sink.importFailed(TOKEN_EXPIRED);
+    sink.importFailed(BUSY_FAILURE);
+
+    expect(stores.ui.getState().notices).toStrictEqual([
+      {
+        id: 'import-failed',
+        code: 'BUSY',
+        detail: 'IMPORT_IN_PROGRESS',
+        retryable: false,
+        dismissible: true,
+      },
+    ]);
+  });
+
+  it('importFailed は、libraryStore を変えない（取り込みの失敗は、蔵書の画面の読み込みの失敗ではない）', () => {
+    const stores = createStores();
+    const sink = createLibrarySink(stores);
+    sink.importStarted(2);
+    const before = stores.library.getState();
+
+    sink.importFailed(TOKEN_EXPIRED);
+
+    const after = stores.library.getState();
+    expect(after.status).toBe(before.status);
+    expect(after.error).toBeNull();
+    expect(after.importing).toBe(true);
+    expect(after.importProgress).toStrictEqual({ current: 1, total: 2 });
+  });
+
+  it('ほかの取り込みの書き込み（importStarted・importProgress・importFinished）は、通知帯に出さない', () => {
+    const stores = createStores();
+    const sink = createLibrarySink(stores);
+
+    sink.importStarted(2);
+    sink.importProgress(2);
+    sink.importFinished([ADDED_A]);
+
+    expect(stores.ui.getState().notices).toStrictEqual([]);
   });
 });

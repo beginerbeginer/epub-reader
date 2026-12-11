@@ -94,6 +94,7 @@ export function mountApp(container: HTMLElement, deps: AppDeps): MountedApp {
   const actions = createReaderActions({ stores, readerService, sink, flush: flushSync });
   const libraryService = createLibraryService({
     storage: deps.ports.storage,
+    file: deps.ports.file,
     sink: createLibrarySink(stores),
   });
   // 起動時に、蔵書を1回読み込む。結果は、ストアに入る（描画は、ストアの `status` に従う）
