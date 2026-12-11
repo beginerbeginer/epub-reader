@@ -36,8 +36,8 @@ import {
 // （tests/engine/foliate-engine-flow.spec.ts など）が済ませている。足場は tests/ui/support/reader-app.ts と body-position.ts。
 //
 // あえてやらなかったこと：
-// - キーで進むこと。キー操作は M3-10。ここでは、窓口が作ったエンジンの `next`・`prev`・`nextSection`・`prevSection` を、
-//   直接呼ぶ。キーの向きの元になる、文書ごとの組み方向とページ進行方向は、読書のストアの `section` で確かめる。
+// - キーで進むこと。キー操作は `reader-keys.spec.ts`（M3-10b）。ここでは、窓口が作ったエンジンの `next`・`prev`・
+//   `nextSection`・`prevSection` を、直接呼ぶ。キーの向きの元になる、文書ごとの組み方向とページ進行方向は、読書のストアの `section` で確かめる。
 // - 再起動後に同じ表示方式で開くこと（AC-05 の後半）。設定の保存は M3-14（E2E）。
 // - 表示方式の切替要素が、横書きのときだけ出ること（AC-10 の対）。表示の画面（S-02e）は M3-14。縦書きで0件であることだけを、
 //   ここで確かめる。

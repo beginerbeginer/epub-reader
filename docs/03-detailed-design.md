@@ -488,6 +488,9 @@ interface EngineOpened {
   positionRestore: PositionRestore;     // ReaderService（§11.2）が、そのまま OpenedBook に渡す
 }
 
+/** 頁めくり・章の移動の操作の名前（`ReaderEngine` の同名の4つ。`ReaderService.move` が使う。§11.2。M3-10b） */
+type EngineMove = 'next' | 'prev' | 'nextSection' | 'prevSection';
+
 interface ReaderEngine {
   /** 本文を表示する要素を返す。UI層がこれを配置する */
   element(): HTMLElement;
@@ -1108,6 +1111,8 @@ interface ReaderService {
   /** いまの設定を、エンジンへ渡す（設定や OS の外観が変わったとき。M3-07b-1）。エンジンがまだなければ、何もしない */
   applySettings(): Promise<Result<void, AppError>>;
   flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える。保留中の位置を保存して、結果を返す（M3-12a-1）
+  /** 開いている本を、1つ動かす（キー操作から。M3-10b）。本が開いていない・閉じ始めた・前の移動が終わっていないときは、何もしない */
+  move(move: EngineMove): Promise<void>;
 }
 
 interface OpenedBook {
@@ -1178,6 +1183,7 @@ declare function createReaderService(deps: {
 - **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始め、`engine.applySettings(renderSettings())` で、いまの設定を渡してから、`engine.open(storage.bookUrl(bookId), options)` を呼ぶ（最初の表示から、設定どおりに出る）。保存した位置があれば（`userData.position` が `null` でない）、その `cfi` を `options.lastLocation` に渡し、なければ `options` を渡さない。`applySettings` が例外を出したときも、`open` の失敗と同じに扱う（`ENGINE`）。⑤ 成功したら、この本の `PositionSaver` を作り、`setRestoring(true)` にして、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す（位置の通知〔`relocate`〕は、`PositionSaver.onRelocate` にも渡すが、復元中なので、保存されない）。渡し終えたら、`setRestoring(false)` にする。そのあとの通知は、そのまま渡す（位置の通知は、`PositionSaver.onRelocate` にも渡す）。`positionRestore` が `'failed'` なら、`sink.restoreFailed()` を呼ぶ。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
 - **`close()`：** 聞くのをやめ、`PositionSaver.flush()` で保留中の位置を保存し、`sink.closed()` を呼び、`engine.close()` を呼ぶ。保存の失敗は、`PositionSaver` が `sink.saveFailed` で知らせるので、`close` の戻り値には入れず、閉じる手順は先へ進める。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめること、位置の保存、`sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。前の本を閉じるとき（`open` の③）も、同じ手順で、位置を保存する。
 - **`flush()`：** 本が開いていれば、`PositionSaver.flush()` を呼んで、その結果を返す（保存に失敗したら、その `AppError`。同じ失敗は、`sink.saveFailed` でも知らせている）。本が開いていなければ、何もせず成功。`open`・`close` と同じ列に並べる（開いている最中の本の保存は、開き終わってから）。終了の依頼（M3-12b が、main の終了の通知から呼ぶ）と、通知帯の［再試行］（M3-15）が使う。
+- **`move(move)`（M3-10b）：** 本が開いていて（保存の仕組みがある間。閉じ始めたら、ない）、前の `move` が終わっているときだけ、エンジンの同名の操作（`next`・`prev`・`nextSection`・`prevSection`）を呼び、終わるまで待つ。本が開いていないとき（開いている最中も）と、前の `move` が終わっていないときは、何もせずに戻る（押しっぱなしの繰り返しで、頁めくりが溜まらない）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）の失敗にして、`sink.failed` で知らせる（キー操作には、結果を受け取る呼び出し側がない）。`open`・`close` の列には並べない（開いている最中の移動は、捨てる。閉じ始めたあとに、エンジンの列〔§5.4〕が、動いている移動の終わりを待ってから閉じる）。本の端で「進む」を呼んだときの守り（スクロール表示で、例外が出て移動が止まる不具合。#107）は、アダプタの仕事で、ここには持たない（持つと、アダプタを差し替えたとき、二重になる）。
 - **`open` と `close` は、呼んだ順に、1つずつ処理する。** `open` の途中で `close` を呼ぶと、`open` が終わってから閉じる。操作が重なっても、表示と状態が食い違わないため。アダプタの列（§5.4）と同じ考え方を、サービスの側にも持つ（アダプタを差し替えても、状態が重ならない）。
 - **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。`relocate` は、`PositionSaver.onRelocate` にも渡す（M3-12a-1）。
 - **`applySettings()`（M3-07b-1）：** エンジンがまだなければ、何もせず成功（エンジンを作らない。開くときに、そのときの設定を渡す）。あれば、`engine.applySettings(renderSettings())` を、すぐ呼ぶ（呼び出しの列には並べない。アダプタが、自分の列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。§5.4）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す。
@@ -1218,6 +1224,8 @@ declare function startSettingsEffects(deps: {
 あえてやらなかったこと：
 - サービスが、`Stores` を直接受け取ること。`application` から `state` への import になり、D-02 に反する（型だけの import でも、依存の向きが逆になる）。
 - 通知を、サービスの `subscribe` で UI に渡して、UI がストアにつなぐこと。UI が、ストアとサービスの両方を見る仕事が増える。書き込み先を1つ決めて、サービスが書くほうが、つなぐ場所が1か所になる。
+- `move` を、`open`・`close` と同じ列に並べること。押しっぱなしで、キーの繰り返し（秒 30 回ほど）が、そのまま、頁めくりの列になり、キーを離したあとも、頁がめくれ続ける。移動の1回は、頁めくりの動きが終わるまでかかるので、終わっていなければ、捨てる。押した回数と、動いた回数は、押しっぱなしでは合わないが、1回ずつ押すときは合う（動きが終わるより早く、続けて押したときだけ、捨てる）。
+- `move` が、成功・失敗を返すこと。呼ぶのは、キーを受ける側で、結果を使う場所がない。失敗は `sink.failed` で、通知にする。
 - 偽エンジンの `element()` が、DOM を使って要素を作ること。単体試験は Node 環境で、DOM を置かない。要素が要る試験は、実際のアダプタを使う UI 試験の仕事。
 - `open` が失敗したとき、前の本を開き直すこと。アダプタが、`open` の初めに、前の本を閉じるので、戻せない。代わりに、エンジンを呼ぶ前にわかる失敗（蔵書にない・読書データが読めない）は、前の本を閉じる前に調べて、前の本をそのまま残す。
 
@@ -1314,7 +1322,8 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 |---|---|
 | `renderer/ui/app.tsx` | `mountApp(container, deps)`：ストア・窓口・設定の反映を組み立て、React の根を作って、`App` を描く。`App`：`uiStore.screen` が `reader` なら `ReaderScreen`。`library`・`data` は、作るタスク（M3-03・M3-16）まで、仮の表示（`data-testid="hello"` の見出し。既存の UI 試験・E2E が、これを目印にしている。M3-03 が、S-01 に置き換えて、試験を直す） |
 | `renderer/ui/reader-actions.ts` | `createReaderActions({ stores, readerService, sink })`：画面をまたぐ操作。`openBook`・`backToLibrary` |
-| `renderer/ui/reader-screen.tsx` | `ReaderScreen`：S-02 の骨組み（上部バー、本文の領域、下部の進捗） |
+| `renderer/ui/reader-screen.tsx` | `ReaderScreen`：S-02 の骨組み（上部バー、本文の領域、下部の進捗）。画面が出ている間だけ、キー操作（`installReaderKeys`）を受ける（M3-10b） |
+| `renderer/ui/reader-keys.ts` | `installReaderKeys`：`document` の `keydown` を受け、規則（§11.6）で操作を決め、窓口の `move` につなぐ。`keyInputOf`・`keyTargetOf`：イベントと要素から、規則への入力を作る（M3-10b） |
 | `renderer/styles/reader.css` | S-02 の配置と色。色は `var(--color-*)` だけ。`index.css` が読み込む |
 | `renderer/main.tsx` | 組み立ての根。ポート（メモリ用に、`createEngine: () => new FoliateEngine()` を渡す）・設定（`DEFAULT_SETTINGS`。保存した設定を読むのは M3-14）・`document.documentElement`・`matchMedia(DARK_APPEARANCE_QUERY)` を渡して、`mountApp` を呼ぶ |
 
@@ -1369,6 +1378,71 @@ declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
 - **色・文字：** 色は `var(--color-*)` だけ（上部バーと下部の進捗は `--color-surface`、本文の領域は `--color-bg`、文字は `--color-text`〔進捗は `--color-text-sub`〕、境界は `--color-border`）。UI の文字は `--font-size-ui`（13px）、進捗は `--font-size-sub`（12px）。フォーカス枠は、`--color-accent` の2pxの線（UI設計書§6.4。マウス操作のときも消さない）。
 - **寸法：** 画面の幅いっぱい。上部バーと下部の進捗は、内容の高さ（上部バー 40px、下部の進捗 28px）で、本文の領域が、残りを使う。
 - **装飾の記号：** 蔵書へ戻るボタンの「←」と、章名と進捗のあいだの「─」は、`reader.css` の疑似要素（`::before`・`::after`）で足す。`content` の代替テキストは空（`'←' / ''`）にして、読み上げに出さない。要素にしない理由は、axe（`color-contrast`）が、記号だけを中身に持つ要素を「確かめられなかった」（`incomplete`）に数えるため。`aria-hidden` を付けても同じだった。
+
+**キー操作のつなぎ（M3-10b。場所：`src/renderer/ui/reader-keys.ts`）：** 読書の画面が出ている間だけ、キーを受けて、規則（§11.6）で決めた操作を、窓口の `move` につなぐ。
+
+```ts
+/** 要素から、種類を決めるのに要る項目。DOM の `Element` が、そのまま当てはまる（試験が、作り物を渡せる） */
+interface KeyTargetElement {
+  tagName: string;
+  isContentEditable?: boolean;
+  getAttribute(name: string): string | null;
+}
+
+/** 受けるキーのイベントの、使う項目。DOM の `KeyboardEvent` が、そのまま当てはまる */
+interface ReaderKeyEvent {
+  key: string;
+  shiftKey: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  isComposing: boolean;
+  defaultPrevented: boolean;
+  target: unknown;
+  preventDefault(): void;
+}
+
+/** `keydown` を受ける先。DOM の `document` が、そのまま当てはまる */
+interface KeyEventTarget {
+  addEventListener(type: 'keydown', listener: (event: ReaderKeyEvent) => void): void;
+  removeEventListener(type: 'keydown', listener: (event: ReaderKeyEvent) => void): void;
+}
+
+interface ReaderKeysDeps {
+  stores: Pick<Stores, 'reader' | 'settings'>;
+  readerService: Pick<ReaderService, 'move'>;
+}
+
+declare function keyInputOf(event: ReaderKeyEvent): KeyInput;
+declare function keyTargetOf(target: unknown): KeyTarget;
+declare function keyLayoutOf(stores: Pick<Stores, 'reader' | 'settings'>): KeyLayout | null;
+/** `keydown` を受け始める。返す関数で、受けるのをやめる */
+declare function installReaderKeys(target: KeyEventTarget, deps: ReaderKeysDeps): () => void;
+```
+
+- **受ける場所：** `document` の `keydown`（バブリング）。`ReaderScreen` が、出ている間（`useEffect`）だけ、`installReaderKeys(document, { stores, readerService })` で受け始め、画面を離れるとき（蔵書へ戻る）に、やめる。蔵書の画面では、受けない。本の中（iframe）で押されたキーが、ここへ届くのは、M3-10e（アダプタが、入れ物へ転送する）。
+- **手を出さないキー：** 変換の途中（`isComposing`）と、ほかが処理した（`defaultPrevented`）イベント。
+- **本の表示（`keyLayoutOf`）：** 押した時点の、読書のストアの `section` が `null` なら `null`（本の文書が、まだ表示されていない。本を閉じると、ストアが初期値に戻り、`null` になる）。そうでなければ、`axis`・`pageProgression` は `section` のとおり。`flow` は、縦書きなら `scrolled`、横書きなら、設定（`settingsStore`）の `horizontalFlow`（`RenderSettings.flow` と同じ。縦書きをアダプタが `scrolled` に固定することも、同じ）。聞き始めるときでなく、キーを受けるたびに読む（章が変わると、縦書き・横書きが変わるので）。`flow` を使う操作（少しずつ動く）は、M3-10f まで、つないでいない。
+- **要素の種類（`keyTargetOf`）：** イベントの `target` が、`tagName`（文字列）・`getAttribute`（関数）を持つ要素なら、次の表で決める。要素でなければ（`document`・`window`・`null` など）、`other`。`role` がある要素は、`role` を先に見る（`<button role="tab">` は、`widget`）。`role` は、先頭の語を、小文字にして見る（`role="slider button"` は `slider`）。タグ名・`input` の `type` も、小文字にして見る。
+
+  | 要素 | 種類 |
+  |---|---|
+  | `role` が `textbox`・`searchbox`・`combobox` | `text` |
+  | `role` が `radio`・`checkbox`・`tab`・`slider`・`option`・`treeitem`・`menuitem`・`menuitemcheckbox`・`menuitemradio`・`listbox`・`tree`・`tablist`・`spinbutton`・`switch` | `widget` |
+  | `role` が `button`・`link` | `control` |
+  | `textarea`、`isContentEditable` が真の要素、`input`（`type` が下の2行以外。`type` がなければ、文字の欄） | `text` |
+  | `select`、`input` の `type` が `radio`・`checkbox`・`range` | `widget` |
+  | `button`、`summary`、`href` を持つ `a`、`input` の `type` が `button`・`submit`・`reset`・`image`・`color`・`file` | `control` |
+  | それ以外 | `other` |
+
+- **操作のつなぎ：** 規則の操作のうち、`next`・`prev`・`next-section`・`prev-section` を、`readerService.move('next'｜'prev'｜'nextSection'｜'prevSection')` につなぐ。つないだ操作だけ、`preventDefault()` を呼ぶ（`Space`・`PageDown`・矢印で、ホストの文書が動かないように）。つないでいない操作は、何もせず、`preventDefault()` も呼ばない（キーは、ブラウザに残る）。つないでいない操作：少しずつ動く（M3-10f）、パネルの開閉・検索・設定（M3-11 ほか）、しおり（M4）、文字の大きさ（M3-14）、`Esc`（M3-10c）、蔵書へ戻る（`Cmd+W`。メニューの設計のあと）。つなぐ操作を増やすときは、この表を直す。
+
+あえてやらなかったこと：
+- `ReaderScreen` の要素（React の `onKeyDown`）で受けること。何も選んでいないとき、フォーカスは `body` にあり、そこで押されたキーの `keydown` は、`ReaderScreen` の中の要素には届かない。
+- 規則の入力（`KeyInput`）を、イベントの変換で作らず、`KeyboardEvent` をそのまま規則に渡すこと。規則（`domain`）が、DOM の型に依存する（D-01）。
+- 要素の種類を、`closest` で祖先まで調べること。フォーカスは、いつも、その要素自身にあり、キーのイベントの `target` は、フォーカスのある要素になる。
+- `Cmd+W`（蔵書へ戻る）を、ここでつなぐこと。Electron のメニューが、先にキーを受ける可能性があり、メニューの設計（M2・M3）を決めてからにする。
+- 受けたキーの、繰り返し（`repeat`）を、ここで間引くこと。間引きは、窓口の `move` が、動きの終わるまで捨てることで、すでにしている（§11.2）。
 
 あえてやらなかったこと：
 - ストアやサービスを、React の Context で渡すこと。画面が1つで、props で足りる。画面が増え、受け渡しが深くなったら足す。

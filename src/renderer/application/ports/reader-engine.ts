@@ -103,6 +103,9 @@ export interface EngineOpened {
   positionRestore: PositionRestore;
 }
 
+/** 頁めくり・章の移動の操作の名前（`ReaderEngine` の同名の4つ）。`ReaderService.move` が使う（詳細設計§11.2）。 */
+export type EngineMove = 'next' | 'prev' | 'nextSection' | 'prevSection';
+
 export interface ReaderEngine {
   /** 本文を表示する要素を返す。UI層がこれを配置する。 */
   element(): HTMLElement;

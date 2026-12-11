@@ -7,6 +7,7 @@ import type { BookUserData } from '../../../shared/types/user-data.ts';
 import type { Ports } from '../ports/ports.ts';
 import type {
   EngineEvent,
+  EngineMove,
   EngineOpened,
   PositionRestore,
   ReaderEngine,
@@ -40,6 +41,10 @@ import type { PositionSaver } from './position-saver.ts';
 //   設定の反映が止まり、呼んだ側の結果も遅れる。
 // - `applySettings` の失敗を、書き込み先（`sink.failed`）へ流すこと。結果は、呼んだ側が受け取る。サービスが流すと、
 //   呼んだ側の処理と二重になる。
+// - `move` を、`open`・`close` と同じ列に並べること。キーの押しっぱなしの繰り返し（秒30回ほど）が、そのまま、頁めくりの
+//   列になり、キーを離したあとも、頁がめくれ続ける。動いている間に来た移動は、捨てる。
+// - `move` が、成功・失敗を返すこと。呼ぶのはキーを受ける側で、結果を使う場所がない。失敗は `sink.failed` で知らせる。
+// - `move` の中で、本の端での「進む」の例外（#107）を守ること。それは、アダプタの仕事（差し替えたとき、二重になる）。
 
 export interface OpenedBook {
   book: Book;
@@ -83,6 +88,12 @@ export interface ReaderService {
    * 本が開いていなければ、何もせず成功する。
    */
   flush(): Promise<Result<void, AppError>>;
+  /**
+   * 開いている本を、1つ動かす（キー操作から）。本が開いていない（開いている最中・閉じ始めたあとを含む）とき、
+   * 前の移動が終わっていないときは、何もせずに戻る。エンジンの失敗は、書き込み先（`sink.failed`）で知らせる。
+   * 例外は、呼んだ側へ返さない。
+   */
+  move(move: EngineMove): Promise<void>;
 }
 
 export interface ReaderServiceDeps {
@@ -112,6 +123,8 @@ export function createReaderService({
   let saver: PositionSaver | null = null;
   /** `open`・`close` を、呼んだ順に1つずつ動かすための列。末尾は、最後に動いた呼び出しが終わる約束。 */
   let queue: Promise<void> = Promise.resolve();
+  /** 移動（`move`）が1つ動いている間は、`true`。 */
+  let moving = false;
 
   const engineOf = (): ReaderEngine => {
     engine ??= ports.createEngine();
@@ -255,11 +268,25 @@ export function createReaderService({
     return saver === null ? Promise.resolve(ok(undefined)) : saver.flush();
   }
 
+  async function moveNow(move: EngineMove): Promise<void> {
+    // 本が開いている間（保存の仕組みがある間）だけ。開いている最中と、閉じ始めたあとは、動かさない
+    if (saver === null || engine === null || moving) return;
+    moving = true;
+    try {
+      await engine[move]();
+    } catch (error) {
+      sink.failed(engineFailure(error));
+    } finally {
+      moving = false;
+    }
+  }
+
   return {
     element: () => engineOf().element(),
     open: (bookId) => serialize(() => openNow(bookId)),
     close: () => serialize(closeNow),
     applySettings: applyNow,
     flush: () => serialize(flushNow),
+    move: moveNow,
   };
 }
