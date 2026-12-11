@@ -1,0 +1,235 @@
+/*
+ * S-01 蔵書の画面の配置と色（UI設計書§3.1・§4・§5、詳細設計書§11.8）。色は、`tokens.css` の変数
+ * （`var(--color-*)`）だけを使い、色の値を直接書かない（CLAUDE.md の必ず守ること10）。
+ *
+ * ツールバー（40px）と、一覧の領域（残り。縦にスクロールする）を、縦に並べる。カードは、幅 160px 以上で、できるだけ
+ * 多く並べ、余った幅は、列で等しく分ける（`auto-fill`）。
+ *
+ * あえてやらなかったこと：
+ * - 画面全体（`body`）をスクロールさせること。ツールバーが、いっしょに流れて消える。一覧の領域だけをスクロールさせる。
+ * - 列の数を、`@media`（幅）で切り替えること。`auto-fill` が、幅から決める。段が増えるたびに、切り替えの幅を直す
+ *   必要がなく、矢印キーの 1 行のカードの数（計算済みの `grid-template-columns`）と、食い違わない。
+ * - 表紙の箱の高さを、固定の値（px）にすること。幅が変わるので、縦横比（2:3）で決める。画像が来ても、箱は動かない。
+ * - フォーカス枠に `:focus-visible` だけを使うこと。マウスで選んだカードも、選んでいることが分かるように、枠を出す
+ *   （UI設計書§6.4。読書の画面と同じ）。
+ * - 進捗の棒の地を、`--color-border` にすること。進んだ分（`--color-accent`）との差が、3:1 に届かない。地は
+ *   `--color-surface`、枠が `--color-border` で、進んだ分との差を確保する。
+ */
+
+.library-screen {
+  /* ツールバーの高さ、一覧の余白、カードの最小の幅、代替表紙の文字の大きさ。同じ値を 2 か所に書かない */
+  --library-toolbar-height: 40px;
+  --library-padding: 24px;
+  --library-card-min-width: 160px;
+  --library-alt-cover-font-size: 16px;
+
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}
+
+.library-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 12px;
+  height: var(--library-toolbar-height);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+}
+
+.library-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 読み込み中・0 冊：一覧の領域の中央 */
+.library-loading,
+.library-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--library-padding);
+  text-align: center;
+}
+
+.library-loading {
+  color: var(--color-text-sub);
+}
+
+/* 読み込み失敗：一覧の領域の先頭。前の一覧が残っているときは、その上に出る */
+.library-error {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: var(--library-padding) var(--library-padding) 0;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-left: 4px solid var(--color-danger);
+  border-radius: 4px;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.library-error-headline {
+  margin: 0;
+  font-weight: 600;
+}
+
+.library-error-guidance {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-text-sub);
+  font-size: var(--font-size-sub);
+}
+
+.library-retry {
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.library-retry:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* カードの並び */
+.library-grid {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(auto-fill, minmax(var(--library-card-min-width), 1fr));
+  gap: var(--library-padding) 16px;
+  margin: 0;
+  padding: var(--library-padding);
+  list-style: none;
+}
+
+.library-grid-item {
+  min-width: 0;
+}
+
+.book-card {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.book-card:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 表紙の箱：縦横比 2:3。表紙の画像も、代替表紙も、箱を満たす */
+.book-card-cover-box {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+}
+
+.book-card-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.book-card-alt-cover {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--library-alt-cover-font-size);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+/* 書名：2 行まで。それより長いときは、2 行目の終わりを省略記号にする */
+.book-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--font-size-ui);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* 著者：1 行。長いときは、省略記号にする */
+.book-card-authors {
+  display: block;
+  overflow: hidden;
+  color: var(--color-text-sub);
+  font-size: var(--font-size-sub);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 進捗：棒（進捗があるときだけ）と、百分率の文字（なければ「未読」） */
+.book-card-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text-sub);
+  font-size: var(--font-size-sub);
+  line-height: 1.4;
+}
+
+.book-card-progress-bar {
+  display: block;
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 6px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  background-color: var(--color-surface);
+}
+
+.book-card-progress-fill {
+  display: block;
+  height: 100%;
+  background-color: var(--color-accent);
+}
+
+.book-card-progress-label {
+  flex: none;
+}

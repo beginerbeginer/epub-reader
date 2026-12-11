@@ -321,7 +321,7 @@ test.describe('S-02 読書のキー操作：横書き・頁をめくる表示（
   }, testInfo) => {
     await openReader(page, testInfo, 'F-03');
     const watch = await watchEngineMoves(page);
-    const { back, hello } = readerLocators(page);
+    const { back, library } = readerLocators(page);
     await back.focus();
 
     await press(page, watch, 'ArrowRight');
@@ -329,7 +329,7 @@ test.describe('S-02 読書のキー操作：横書き・頁をめくる表示（
     await expect(back, '頁をめくっても、フォーカスは、ボタンに残る').toBeFocused();
     await page.keyboard.press('Space');
 
-    await expect(hello, 'Space で、ボタンが押され、蔵書の画面になる').toBeVisible();
+    await expect(library, 'Space で、ボタンが押され、蔵書の画面になる').toBeVisible();
     expect(await watch.started(), 'Space では、頁をめくらない').toStrictEqual(['next']);
   });
 
@@ -338,9 +338,9 @@ test.describe('S-02 読書のキー操作：横書き・頁をめくる表示（
   }, testInfo) => {
     await openReader(page, testInfo, 'F-03');
     const watch = await watchEngineMoves(page);
-    const { back, hello } = readerLocators(page);
+    const { back, library } = readerLocators(page);
     await back.click();
-    await expect(hello).toBeVisible();
+    await expect(library).toBeVisible();
     const keydowns = await watchKeydowns(page);
 
     await page.keyboard.press('ArrowRight');

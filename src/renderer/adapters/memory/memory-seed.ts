@@ -10,6 +10,8 @@ export interface MemorySeedBook {
   book: Book;
   /** 本の中身。`bookUrl` が `blob:` の URL にする。なければ、中身が空。 */
   epub?: Uint8Array<ArrayBuffer>;
+  /** 表紙の画像。`coverUrl` が `blob:` の URL にする。なければ、`coverUrl` は `null`（M3-03c）。 */
+  cover?: { bytes: Uint8Array<ArrayBuffer>; mediaType: string };
   /** なければ、空（位置なし・しおりなし・注釈なし）。 */
   userData?: BookUserData;
 }

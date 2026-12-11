@@ -37,6 +37,9 @@ export function createMemoryStorage(seed: MemorySeed): StoragePort {
   const userData = new Map<BookId, BookUserData>();
   const epubs = new Map<BookId, Uint8Array<ArrayBuffer>>();
   const blobUrls = new Map<BookId, string>();
+  // 表紙（M3-03c）。本の URL と同じ作りで、`cover` のある本にだけ、`blob:` の URL を、本ごとに 1 つ作る
+  const covers = new Map<BookId, { bytes: Uint8Array<ArrayBuffer>; mediaType: string }>();
+  const coverBlobUrls = new Map<BookId, string>();
   // 取り込みの結果の表は、読み込むときに、中身（本の情報）まで複製する。表の入れ物だけを写すと、ポートを作ってから
   // token を使うまでの間に、シードの結果を書き換えられたとき、作ったあとのポートの結果まで変わる（詳細設計§11.1）。
   // あえてやらなかったこと：複製を、token を使うとき（importBooks）だけにすること。それでは、この間の書き換えを防げない。
@@ -50,6 +53,9 @@ export function createMemoryStorage(seed: MemorySeed): StoragePort {
     books.set(id, structuredClone(entry.book));
     userData.set(id, structuredClone(entry.userData ?? emptyUserData(id)));
     if (entry.epub !== undefined) epubs.set(id, entry.epub.slice());
+    if (entry.cover !== undefined) {
+      covers.set(id, { bytes: entry.cover.bytes.slice(), mediaType: entry.cover.mediaType });
+    }
   }
 
   /** 蔵書にある本の、本と読書データに操作をして、成功を返す。蔵書になければ NOT_FOUND。 */
@@ -148,6 +154,10 @@ export function createMemoryStorage(seed: MemorySeed): StoragePort {
       const url = blobUrls.get(bookId);
       if (url !== undefined) URL.revokeObjectURL(url);
       blobUrls.delete(bookId);
+      const coverUrl = coverBlobUrls.get(bookId);
+      if (coverUrl !== undefined) URL.revokeObjectURL(coverUrl);
+      coverBlobUrls.delete(bookId);
+      covers.delete(bookId);
       return Promise.resolve(ok(undefined));
     },
 
@@ -161,7 +171,17 @@ export function createMemoryStorage(seed: MemorySeed): StoragePort {
       }
       return url;
     },
-    coverUrl: () => null,
+    // `Book.coverPath` は見ない：メモリ用は、パスを持たず、表紙の有無を、シードの `cover` で決める（詳細設計§11.1）
+    coverUrl: (bookId) => {
+      const cover = covers.get(bookId);
+      if (cover === undefined) return null;
+      let url = coverBlobUrls.get(bookId);
+      if (url === undefined) {
+        url = URL.createObjectURL(new Blob([cover.bytes], { type: cover.mediaType }));
+        coverBlobUrls.set(bookId, url);
+      }
+      return url;
+    },
 
     exportBackup: () =>
       Promise.resolve(unsupported('メモリ用のポートは、バックアップを書き出せない')),

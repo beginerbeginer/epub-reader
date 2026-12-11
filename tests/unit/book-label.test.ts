@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { altCoverText, authorsLabel } from '../../src/renderer/domain/book-label.ts';
+import {
+  altCoverText,
+  authorsLabel,
+  progressLabel,
+  progressPercent,
+} from '../../src/renderer/domain/book-label.ts';
 import { ALT_COVER_TITLE_CHARS } from '../../src/shared/constants.ts';
 
 // 蔵書のカードの文字（詳細設計§11.7。UI設計書§3.1）。
@@ -77,5 +82,56 @@ describe('altCoverText（UI設計書§3.1の代替表紙）', () => {
 
   it('コードポイントが多くても、見た目の文字数が上限以下なら、そのまま', () => {
     expect(altCoverText(FAMILY_EMOJI)).toBe(FAMILY_EMOJI);
+  });
+});
+
+describe('progressLabel（UI設計書§3.1の進捗）', () => {
+  it('進捗がなければ（読書位置がない本）、「未読」', () => {
+    expect(progressLabel(undefined)).toBe('未読');
+  });
+
+  it('進捗 0 は、「0%」（読書位置がある本。「未読」ではない）', () => {
+    expect(progressLabel(0)).toBe('0%');
+  });
+
+  it('進捗があれば、四捨五入した整数の百分率に「%」', () => {
+    expect(progressLabel(0.35)).toBe('35%');
+    expect(progressLabel(0.5)).toBe('50%');
+    expect(progressLabel(0.356)).toBe('36%');
+    expect(progressLabel(0.354)).toBe('35%');
+    expect(progressLabel(1)).toBe('100%');
+  });
+
+  it('端の近くも、四捨五入する（99.4% は「99%」、99.6% は「100%」）', () => {
+    expect(progressLabel(0.994)).toBe('99%');
+    expect(progressLabel(0.996)).toBe('100%');
+  });
+
+  it('壊れた値（範囲の外・NaN）でも、棒の長さと同じ規則で、0% 〜 100% に収める（「150%」「NaN%」を出さない）', () => {
+    expect(progressLabel(1.5)).toBe('100%');
+    expect(progressLabel(-0.1)).toBe('0%');
+    expect(progressLabel(Number.NaN)).toBe('0%');
+  });
+});
+
+describe('progressPercent（棒の長さにも使う）', () => {
+  it('0〜1 を、0〜100 の整数にする（四捨五入）', () => {
+    expect(progressPercent(0)).toBe(0);
+    expect(progressPercent(0.35)).toBe(35);
+    expect(progressPercent(0.356)).toBe(36);
+    expect(progressPercent(0.354)).toBe(35);
+    expect(progressPercent(1)).toBe(100);
+  });
+
+  it('範囲の外は、0 か 100 に丸める', () => {
+    expect(progressPercent(-0.1)).toBe(0);
+    expect(progressPercent(-5)).toBe(0);
+    expect(progressPercent(1.5)).toBe(100);
+    expect(progressPercent(Number.POSITIVE_INFINITY)).toBe(100);
+    expect(progressPercent(Number.NEGATIVE_INFINITY)).toBe(0);
+  });
+
+  it('NaN は、0（棒の幅が、壊れた値にならない）', () => {
+    expect(progressPercent(Number.NaN)).toBe(0);
   });
 });

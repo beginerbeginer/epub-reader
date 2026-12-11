@@ -262,9 +262,9 @@ export async function bootReaderApp(
     adapterUrl: ADAPTER_URL,
     containerTestId: APP_UNDER_TEST,
   });
-  // `createRoot().render()` は、すぐには描かない。最初の描画（蔵書の画面の仮の表示）を待ってから、試験を始める。
+  // `createRoot().render()` は、すぐには描かない。最初の描画（蔵書の画面）を待ってから、試験を始める。
   // 待たないと、描画の前のストアの変更を、描画の順序の試験が、取り違える
-  await readerLocators(page).hello.waitFor();
+  await readerLocators(page).library.waitFor();
   return id as BookId;
 }
 
@@ -287,7 +287,8 @@ export interface ReaderLocators {
   view: Locator;
   chapter: Locator;
   progress: Locator;
-  hello: Locator;
+  /** 蔵書の画面（S-01）。アプリが描かれていることの目印にも使う。 */
+  library: Locator;
 }
 
 export function readerLocators(page: Page): ReaderLocators {
@@ -306,7 +307,7 @@ export function readerLocators(page: Page): ReaderLocators {
     view: root.getByTestId('reader-view'),
     chapter: root.getByTestId('chapter-title'),
     progress: root.getByTestId('progress'),
-    hello: root.getByTestId('hello'),
+    library: root.getByTestId('library-screen'),
   };
 }
 

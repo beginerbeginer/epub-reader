@@ -105,7 +105,7 @@ test.describe('起動時のデータフォルダ（実Electron） @env', () => {
 
     const second = await launchReaderApp({ userDataDir: first.userDataDir });
 
-    await expect(second.window.getByTestId('hello')).toHaveText('Hello');
+    await expect(second.window.getByTestId('library-screen')).toBeVisible();
     expect(await readFile(join(root, 'active.json'), 'utf8')).toBe(activeBefore);
     expect(await readdir(join(root, 'sets'))).toEqual(setsBefore);
     expect(setsBefore).toHaveLength(1);
@@ -121,7 +121,7 @@ test.describe('起動時のデータフォルダ（実Electron） @env', () => {
       const before = snapshotTree(root);
 
       const reader = await launchReaderApp({ userDataDir });
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
 
       for (const url of [`app://book/${SEEDED_BOOK_ID}`, `app://cover/${SEEDED_BOOK_ID}`]) {
         const response = await fetchFromPage(reader, url);
