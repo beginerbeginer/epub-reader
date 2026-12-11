@@ -93,6 +93,9 @@ export const MIN_SCHEMA_VERSION = 1;
 /** 取り込める最大のファイルサイズ（バイト）。【Q7】 */
 export const IMPORT_MAX_FILE_BYTES = 200 * MIB;
 
+/** 作業領域へのコピーで、1 回に読み書きする大きさ（バイト）。詳細設計§9.4.1。 */
+export const IMPORT_COPY_CHUNK_BYTES = MIB;
+
 /** EPUB・バックアップ ZIP の、最大のエントリ数。【Q7】 */
 export const ZIP_MAX_ENTRIES = 10_000;
 
