@@ -123,6 +123,19 @@ export function isAllowedNavigation(
 }
 
 /**
+ * IPC の送信元として信頼する画面の URL か（詳細設計§6.5）。信頼するのは、自アプリの画面（`app://ui/…`）と、
+ * 開発時だけ、開発サーバーのページ。最上位のフレームの遷移に許す URL（`isAllowedNavigation` の主フレーム）と、同じ集合になる。
+ *
+ * あえてやらなかったこと：`isAllowedNavigation(url, true, …)` を呼ぶだけにすること。遷移の許可と、IPC の送信元の信頼は、
+ * 別の問いで、遷移に許す URL が増えても、送信元は増やしたくない。いまは同じ集合で、食い違わないことは、試験が見張る。
+ */
+export function isTrustedPageUrl(rawUrl: string, devServerOrigin: string | null): boolean {
+  const url = parseUrl(rawUrl);
+  if (url === null) return false;
+  return isOwnAppUrl(url) || isDevServerPage(url, parseDevServer(devServerOrigin));
+}
+
+/**
  * 外部リンクの検査。OSへ渡してよければ、解析したあとのURL（`URL.href`）を返す。だめなら null。
  * 渡すのは、元の文字列ではなく `href`：`new URL()` が取り除く改行・タブや、スキームの大文字小文字の違いを、OSに持ち込まない。
  */

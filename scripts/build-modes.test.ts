@@ -139,16 +139,22 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(production, /e2e-host/), []);
   });
 
-  test('確認用のページは、foliate-js（<foliate-view>）を読み込む。本番の renderer には、まだ入っていない', () => {
+  // M3-07b-2：本番の renderer にも、foliate-js が入る。`main.tsx` が、アダプタ（`FoliateEngine`）を作るため。
+  // 試験用ビルドには、確認用のページ（e2e-host）と、アダプタの両方から入る。
+  test('foliate-js（<foliate-view>）は、試験用ビルドにも、本番ビルドにも、renderer に入る', () => {
     // 検査の目が見えていることの確認：試験用ビルドの renderer に、foliate-js の要素の登録がある
     assert.ok(
       filesMatching(e2e, /foliate-view/, 'renderer/').length > 0,
       '試験用ビルドの renderer に、foliate-view が無い',
     );
-    // 本番の renderer に foliate-js が入るのは、アダプタ（M3-06）ができてから。それまでは、確認用のページのためだけに
-    // 入る。ここで、本番に入っていないことを確かめておくと、確認用のページの取り込みが、本番に漏れたときに気づける。
-    // M3-06 で、アダプタが入ったら、この検査は取り除く（確認用のページ自体の検査は、上のとおり残す）。
-    assert.deepEqual(filesMatching(production, /foliate-view/, 'renderer/'), []);
+    // 本番の renderer には、アダプタを通して入る。入っていないなら、本を表示する部品が、本番の画面に無い。
+    // あえてやらなかったこと：本番に、確認用のページ（e2e-host）の取り込みが漏れていないかを、ここで見直すこと。
+    // 上の試験が、本番に e2e-host を含む出力が無いことを見ている。foliate-js が入ることと、確認用のページが入ることは、
+    // 別のこと。
+    assert.ok(
+      filesMatching(production, /foliate-view/, 'renderer/').length > 0,
+      '本番の renderer に、foliate-view が無い（アダプタが、本番の画面から使われていない）',
+    );
   });
 
   test('本の置き場の仮実装（testDataRoot）は、試験用ビルドの main にだけある', () => {
@@ -165,6 +171,17 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(e2e, /installSecurityLog/), ['main/index.js']);
     assert.deepEqual(filesMatching(production, /__readerSecurityLog/), []);
     assert.deepEqual(filesMatching(production, /installSecurityLog|createSecurityLog/), []);
+  });
+
+  // M2-05c2：IPC の処理の差し替え（試験が、経路ごとの処理の動きを差し込む仕掛け）。試験用ビルドにだけ入る。
+  // 本番に残ると、本番のアプリに、画面から届いた入力を溜め続ける置き場所と、処理を差し替えられる口が残る。
+  test('IPC の処理の差し替えの置き場所（__readerIpcTest）と、仕掛けの関数は、試験用ビルドの main にだけある', () => {
+    // 試験用ビルドは、名前を、後ろまで一致させる（`\b`）。試験の補助が読む名前に、文字が足されたものが入っても、気づく。
+    // 本番は、前方一致のまま（`__readerIpcTest` で始まる名前は、何であっても、入ってはならない）。
+    assert.deepEqual(filesMatching(e2e, /__readerIpcTest\b/), ['main/index.js']);
+    assert.deepEqual(filesMatching(e2e, /installIpcTest/), ['main/index.js']);
+    assert.deepEqual(filesMatching(production, /__readerIpcTest/), []);
+    assert.deepEqual(filesMatching(production, /installIpcTest/), []);
   });
 
   test('package.json の build:e2e は、試験用のモードで動かし、本番の build は、試験用のモードにも出力先にも触れない', () => {

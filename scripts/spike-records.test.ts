@@ -47,6 +47,13 @@ const RECORDS: readonly SpikeRecord[] = [
     consecutiveCiPasses: 0,
   },
   {
+    // 技術スパイク計画書 SP-02 の「合格」①〜⑤と、「併せて記録すること」の⑥⑦。①〜③と⑥は M1-02a（#102）、④⑤と⑦は M1-02b（#103）が確かめた。
+    file: 'docs/spikes/SP-02.md',
+    title: 'SP-02 位置の保存と復元',
+    marks: ['①', '②', '③', '④', '⑤', '⑥', '⑦'],
+    consecutiveCiPasses: 0,
+  },
+  {
     // 技術スパイク計画書 SP-07 の「合格」：SP-07a・SP-07b が CI で3回続けて合格する
     file: 'docs/spikes/SP-07a.md',
     title: 'SP-07a 実Electronの自動起動',

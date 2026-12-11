@@ -1,0 +1,26 @@
+/*
+ * 画面全体の、背景・文字の色と、UI の文字（詳細設計書§11.4）。色は、`tokens.css` の変数だけを使う。
+ *
+ * あえてやらなかったこと：`html` にも背景を指定すること。`body` の背景は、画面全体（canvas）に広がるので、
+ * 指定が1か所で済み、テーマを切り替えたときに、直す場所が増えない。
+ */
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-ui);
+}
+
+/*
+ * アプリは、ウインドウいっぱいに描く（読書の画面が、高さいっぱいに、上部バー・本文・下部の進捗を並べるため）。
+ * `body` の既定の余白（8px）は、ウインドウの端に隙間を作るので、なくす。
+ */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}

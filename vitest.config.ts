@@ -17,6 +17,11 @@ export default defineConfig({
           // プロパティ試験（*.prop.test.ts）も、ここに含まれる
           include: ['tests/unit/**/*.test.ts'],
           environment: 'node',
+          // CSS を `?raw`（中身の文字列）で読む試験（tokens.css の値の確かめ。M3-02）のために、`?raw` の CSS だけ、
+          // 中身を返す。既定では、CSS は、空の文字列に置き換わる。
+          // あえてやらなかったこと：すべての CSS を処理に回すこと（`/.+/`）。CSS の変換が、ほかの試験でも走り、
+          // 試験が遅くなる。読みたいのは、書いてある文字だけ。
+          css: { include: [/\.css\?raw$/] },
         },
       },
       {

@@ -1,0 +1,196 @@
+/*
+ * S-02 リーダーの骨組みの配置と色（UI設計書§3.2・§4・§5、詳細設計書§11.5）。色は、`tokens.css` の変数
+ * （`var(--color-*)`）だけを使い、色の値を直接書かない（CLAUDE.md の必ず守ること10）。
+ *
+ * 上部バー（40px）・本文の領域（残り）・下部の進捗（28px）を、縦に並べる。本文の領域は、エンジンの入れ物
+ * （`readerService.element()`）を置く場所で、入れ物は、領域いっぱいに広がる（アダプタが、幅・高さを 100% にする）。
+ *
+ * あえてやらなかったこと：
+ * - フォーカス枠に `:focus-visible` だけを使うこと。マウスで操作したあとも、枠を消さない（UI設計書§6.4）。
+ * - 本文の領域に、余白（padding）を足すこと。本文の左右・上下の余白は、設定（`margin`）で、エンジンが本文の中に作る。
+ *   外側にも足すと、設定の値が、画面で、二重になる。
+ * - 上部バーの高さを、内容に任せること。ボタンや書名が変わっても、本文の領域の大きさが動かないよう、固定する。
+ * - 矢印（←）や区切り（─）を、文字（要素）として HTML に置くこと。axe が、文字でない記号のコントラストを判定できず
+ *   （incomplete）、「判定不能も0件」の約束（UI設計書§9.3）を守れない。疑似要素に置き、代替の文字列を空にして
+ *   （`/ ''`）、読み上げの対象にもしない（ボタンの名前は「蔵書」だけ）。
+ */
+
+.reader-screen {
+  /* 上部バー・下部の進捗の高さ。パネルの上下の位置も、同じ値から決める（1か所） */
+  --reader-top-bar-height: 40px;
+  --reader-progress-bar-height: 28px;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}
+
+.reader-top-bar,
+.reader-progress-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background-color: var(--color-surface);
+}
+
+.reader-top-bar {
+  gap: 12px;
+  height: var(--reader-top-bar-height);
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+
+.reader-progress-bar {
+  gap: 8px;
+  height: var(--reader-progress-bar-height);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-sub);
+  font-size: var(--font-size-sub);
+}
+
+.reader-back {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reader-back::before {
+  margin-right: 4px;
+  content: '←' / '';
+}
+
+.reader-back:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.reader-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--font-size-ui);
+  font-weight: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-view {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--color-bg);
+}
+
+/* パネルを開くボタン（M3-11a）。押されている間は、背景を本文の領域と同じ色にして、枠を強調色にする（色だけに頼らず、
+   ボタンの押された状態は `aria-pressed` でも伝える） */
+.reader-panel-button {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reader-panel-button[aria-pressed='true'] {
+  border-color: var(--color-accent);
+  background-color: var(--color-bg);
+}
+
+.reader-panel-button:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* パネルの枠（M3-11a）。上部バーと下部の進捗のあいだの、右端に重ねる。本文の領域は、動かさず、縮めない。
+   `z-index` は、本文の領域の中（foliate-js）に、正の `z-index` の要素が現れても、枠が下に隠れないための備え。
+   いまの作りでは、なくても重なりは同じ。隠れたときは、試験（パネルの中央で、いちばん上にある要素）が知らせる */
+.reader-panel {
+  position: absolute;
+  top: var(--reader-top-bar-height);
+  right: 0;
+  bottom: var(--reader-progress-bar-height);
+  z-index: 1;
+  box-sizing: border-box;
+  width: 320px;
+  padding: 12px 16px;
+  overflow-y: auto;
+  border-left: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-ui);
+}
+
+.toc-heading {
+  margin: 0 0 8px;
+  font-size: var(--font-size-ui);
+  font-weight: bold;
+}
+
+.toc-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 階層が1つ深くなるごとに、16px、字下げする */
+.toc-list .toc-list {
+  padding-left: 16px;
+}
+
+/* 項目は、ボタン（M3-11b）。ただし、見た目は、ふつうの文字のまま（枠・背景・中央そろえを戻す）。M3-11a の `span` と
+   同じ大きさ・同じ位置になる（`width: 100%` で、一覧の幅いっぱいに広げる）。`box-sizing: border-box` は、ボタンの
+   ブラウザ既定と同じなので、消しても結果は変わらない（変異解析で確かめた）。左の余白と線を幅に含める約束を、既定に
+   任せず、読める形で残している */
+.toc-item {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 4px 0 4px 8px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 0;
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.toc-item:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 現在の章。太字と、左の線（色だけで区別しない） */
+.toc-item[aria-current='true'] {
+  border-left-color: var(--color-accent);
+  font-weight: bold;
+}
+
+.toc-empty {
+  margin: 0;
+  color: var(--color-text-sub);
+}
+
+/* 章名と進捗の区切り。章名が空（位置の通知がまだない、目次にない節）のときは、区切りも出さない */
+.reader-chapter:not(:empty)::after {
+  margin-left: 8px;
+  content: '─' / '';
+}

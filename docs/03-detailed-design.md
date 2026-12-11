@@ -23,7 +23,7 @@
 epub-reader/
 ├─ CLAUDE.md
 ├─ AGENTS.md                    Codex 向けの入口。CLAUDE.md への案内と、禁止事項だけ（Codex連携ハーネス設計書§5）
-├─ README.md
+├─ README.md                    入口。環境構築、起動、本を読むまでの流れ。手順と package.json・.node-version の食い違いは scripts/readme.test.ts が見つける（環境構築・ビルド手順書§2）
 ├─ CHANGELOG.md                 変更履歴（Keep a Changelog。リリース管理設計書§4）。見出しの形は pnpm check:version が検査する
 ├─ package.json                 packageManager で pnpm を固定
 ├─ pnpm-workspace.yaml          allowBuilds（ビルドスクリプトの許可）
@@ -48,22 +48,24 @@ epub-reader/
 │  └─ foliate-js/               foliate-jsへの変更が必要な場合のパッチ（§3.3）
 ├─ src/
 │  ├─ shared/                   main と renderer の両方が使う型・定数・検証スキーマ
-│  │  ├─ ipc/                   IPCの経路名と入出力の型・スキーマ（§6）
-│  │  ├─ types/                 ドメインの型（§4）
+│  │  ├─ ipc/                   IPCの経路名（channels.ts）・入出力の型（contract.ts）・入力の検証（input.ts）・窓口の型（reader-api.ts）（§6）
+│  │  ├─ types/                 ドメインの型と、その形の検証（§4）
 │  │  ├─ constants.ts           §13 の定数
-│  │  └─ result.ts              Result型（§5.1）
+│  │  ├─ result.ts              Result型（§5.1）
+│  │  └─ validation.ts          検証の共通の部品（isRecord・fieldOf・parseFields など。§4.1、§6.4）
 │  ├─ main/                     Electronのmainプロセス
 │  │  ├─ index.ts               起動処理（§7.1）
 │  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
-│  │  ├─ ipc/                   IPCの受付と検証（§6）
+│  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
 │  │  ├─ import/                取り込み、判定表（§9）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
-│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替えと、本の置き場の仮実装。§7.1。強制終了・書き込み失敗の注入は、テスト計画書§7）
+│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
 │  ├─ preload/
-│  │  └─ index.ts               contextBridge で公開する窓口（§6.3）
+│  │  ├─ index.ts               `window.readerApi` を公開する（contextBridge。Electron とつなぐ部分だけ。§6.3）
+│  │  └─ reader-api.ts          窓口の中身 `createReaderApi(deps)`（Electron を import しない。§6.3）
 │  └─ renderer/
 │     ├─ index.html
 │     ├─ main.tsx
@@ -85,7 +87,7 @@ epub-reader/
 │     └─ styles/                テーマのCSS変数（UI設計書）
 ├─ tests/
 │  ├─ unit/                     Vitest（renderer の domain・application。Node に依存しない main の判定の PT も置く。この層の型検査は Node の型を持たない）
-│  ├─ main/                     Vitest（Node環境、main のモジュール）
+│  ├─ main/                     Vitest（Node環境、main と preload のモジュール。両方とも、型検査は tsconfig.node.json）
 │  ├─ ui/                       Playwright（Vite開発サーバー＋メモリ保存）
 │  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験。SP-00 の試験もここ。support/ に、試験が使う型の定義など）
 │  ├─ e2e/                      Playwright _electron（パッケージ前の試験用ビルド。support/ に、起動とダイアログ・外部ブラウザの置き換えの補助。§15）
@@ -95,7 +97,7 @@ epub-reader/
 │  │  ├─ generated/             生成物（Gitに入れない。CIで毎回生成。Playwright の試験は、前に global-setup.ts が書き直す）
 │  │  └─ samples/               IDPFサンプル（配布物のまま。README.md に、出典・権利・SHA-256 を記録。docs/05 §3.7）
 │  └─ local-only/               手持ちの本を使う任意試験（CIで実行しない）
-├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、IDPFサンプルの記録の検査（check-samples.ts。置いた EPUB と README.md の記録の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）など
+├─ scripts/                     開発用スクリプトと、その試験（*.test.ts）。依存の向き・ワークフローの約束の検査、基準画像のPR作成（snapshots-pr.ts）、ラベルの検査（check-labels.ts）、タグの作成（make-tag.ts）、編集したファイルの検査（check-edited-file.ts。Claude Code のフックから動く）、foliate-js のパッチの適用（apply-foliate-patches.ts）、EPUBCheck の取得と実行（epubcheck.ts）、トレーサビリティ検査と、試験の見つけ方・試験のタグ・試験のない AC の検査（check-traceability.ts、discover-tests.ts、check-test-tags.ts）、版の検査（check-version.ts。package.json・CHANGELOG.md・タグ名の食い違い）、IDPFサンプルの記録の検査（check-samples.ts。置いた EPUB と README.md の記録の食い違い）、PRテンプレートと設計書の食い違いの検査（pr-template.test.ts）、AGENTS.md と設計書の食い違いの検査（agents-md.test.ts）、README.md と package.json・.node-version の食い違いの検査（readme.test.ts）など
 └─ docs/                        設計書一式
 ```
 
@@ -166,9 +168,21 @@ D-01〜D-06 は、自前のESLint規則 `epub-reader/layer-imports`（import の
 | git の設定 | `apply.whitespace` の設定（`fix` は、当てるときに行末の空白を削る）に左右されないよう、`--whitespace=nowarn` を付ける（段階を作るときも、本当に当てるときも）。改行の変換（`.gitattributes` の `eol`、`core.autocrlf`）は、`git hash-object` が戻した形で比べるので、設定があっても、checkout の直後から一致する |
 | 「変更あり」の表示 | パッチを当てると、親のリポジトリの `git status` で `vendor/foliate-js` が「変更あり（modified content）」と出る。これは正常で、親に記録されるのは、サブモジュールの指すコミットだけ。`.gitmodules` の `ignore = dirty` で隠すことはしない（パッチ以外の直接編集に気づけなくなる） |
 
+#### 適用しているパッチ
+
+| 番号と名前 | 理由 | 試験 |
+|---|---|---|
+| `0001-late-callbacks` | paginator が、本を閉じたあと（`destroy()` が `#view` を `null` にする）や、本文がまだ無い文書（章の読み込み中）に対して、遅れて動く処理で、空の参照を読んで例外を出す。(1) スクロールの間引き（250 ms）のあとの `#afterScroll` が、`#view.document` を読む。(2) `setStyles()` が次のフレームに回す背景の更新が、`getBackground(#view.document)` を呼ぶ。(3) 同じ関数の `fonts.ready` の続きが、`#view.expand()` を呼ぶ。macOS の CI で、エンジン契約試験が不安定になった原因（#118）。本を閉じる操作は、実際の利用でも、スクロールの直後に起こりうる | `tests/engine/patch-0001-late-callbacks.spec.ts` |
+
+- 直し方：遅れて動く処理の入り口で、閉じたあと（`#view` が `null`）か、文書に `body` が無いときは、何もせずに抜ける。
+- あえてやらなかったこと：(a) `try/catch` で例外を握りつぶすこと（本物の不具合まで隠れる）。(b) 試験の側で、この例外を許すこと（原因が残り、本番の画面でも出る）。(c) 観測していない遅れた処理（`View` の `fonts.ready` など）への、先回りの守り。(d) 章の読み込みと画面の大きさの通知が重なる例外（SP-00 ⑤。§16）の修正。原因の場所が別で、直すかどうかが未決定。
+- 外す条件：foliate-js のコミットを上げて、上流が同じ守りを入れたとき。パッチを外し、試験は、素の振る舞いの確認に直す（環境構築・ビルド手順書§6.3）。
+
 ## 4. ドメインの型
 
 場所：`src/shared/types/`。日時はすべて ISO 8601 の文字列（タイムゾーン付き）。
+
+ファイルは、`ids.ts`（§4.1）、`book.ts`（§4.2）、`user-data.ts`（§4.3）、`settings.ts`（§4.4）、`errors.ts`（§5.1 の `AppError` など）、`import.ts`（§5.3 と §9.1 の、取り込みと保存先の型）。main と renderer の両方が使う型は、すべてここに置く。`Result` と、それを作る `ok`・`err` は `src/shared/result.ts`（§5.1）。
 
 ### 4.1 識別子
 
@@ -188,11 +202,25 @@ type Cfi = string & { readonly __brand: 'Cfi' };
 
 type IsoDateTime = string & { readonly __brand: 'IsoDateTime' };
 
-declare function parseBookId(value: string): Result<BookId, ValidationError>;
-declare function parseCfi(value: string): Result<Cfi, ValidationError>;
+declare function parseBookId(value: unknown): Result<BookId, ValidationError>;
+declare function parseCfi(value: unknown): Result<Cfi, ValidationError>;
+declare function parseGenerationId(value: unknown): Result<GenerationId, ValidationError>;
+declare function parseIsoDateTime(value: unknown): Result<IsoDateTime, ValidationError>;
+declare function parseBookmarkId(value: unknown): Result<BookmarkId, ValidationError>;
+declare function parseAnnotationId(value: unknown): Result<AnnotationId, ValidationError>;
 ```
 
 `BookId` の検証は正規表現 `^[0-9a-f]{64}$`（`BOOK_ID_PATTERN`。§13）。mainは、パスを組み立てる前に必ずこの検証を通す。
+
+`Cfi` の検証（`parseCfi`）は、構文の入り口だけを見る。次の4つをすべて満たすときに通す：①文字列である。②長さが `CFI_MAX_LENGTH`（§13。UTF-16 の単位）以下。③`epubcfi(/` で始まり、`)` で終わる。④制御文字（Unicode の一般カテゴリ Cc）を含まない。CFI の段の数、角括弧の対応、章が存在するかは調べない。位置が解けるかは、エンジンが決める（§5.4）。
+
+`GenerationId` の検証（`parseGenerationId`。M2-03a）は、正規表現 `GENERATION_ID_PATTERN`（§13）で見る。形は `<作成日時（UTC）>-<乱数>`：`yyyyMMddTHHmmssZ`（数字8桁、`T`、数字6桁、`Z`）、`-`、小文字の16進8桁（例：`20261211T093000Z-3fa9c2d1`）。ファイル名・フォルダ名にそのまま使え、`.`・`/`・空白を含まない。mainは、世代のフォルダのパスを組み立てる前に、必ずこの検証を通す（`active.json` の中身は、信頼できない入力）。
+
+`IsoDateTime` の検証（`parseIsoDateTime`。M2-03a）は、次の2つを満たすときに通す：①`yyyy-MM-ddTHH:mm:ss`、小数の秒（あれば）、`Z` または `±hh:mm` の形である（タイムゾーンが必須）。②`Date.parse` が数値を返す（13月・25時などを断る）。存在しない日（2月30日など）は、`Date.parse` が翌月の日として受けるので、断らない（【決定（M2-03a）：日付の暦の検査は、保存ファイルの破損を見つける目的に、釣り合わない】）。
+
+`BookmarkId`・`AnnotationId` の検証（`parseBookmarkId`・`parseAnnotationId`。M2-05a）は、正規表現 `UUID_V4_PATTERN`（§13）で見る：小文字の16進、バージョン 4、バリアントが 8・9・a・b の UUID（`crypto.randomUUID()` が作る形）。IPC の削除の入力（`userdata:deleteBookmark`・`userdata:deleteHighlight`）と、保存する注釈の `id` に使う。
+
+どの関数も、信頼できない入力を受けるので、引数は `unknown` とする。文字列でない値（数値、`null`、配列、`toString` を持つオブジェクト）は、文字列に直さずに、不正とする。通った値は、そのまま（正規化も、切り詰めもせずに）返す。失敗は `ValidationError`（§5.1）で、`detail` には、何が不正かの種類だけを書き、入力の値は入れない（長い入力や、書名・本文の一部を、ログに残さないため）。
 
 ### 4.2 書籍
 
@@ -255,6 +283,11 @@ interface BookUserData {
 
 位置不明かどうかは保存しない。本を開いたときにエンジンで解決できたかで、その都度決める（§11.2）。
 
+形の検証（`parseReadingPosition`・`parseBookmark`・`parseHighlight`。`src/shared/types/user-data.ts`。M2-05a）：どれも `unknown` を受け、`Result<…, ValidationError>` を返す。IPC の入力（§6.4）と、userdata ファイルの検査（M2-10）が、同じものを使う。
+- オブジェクトでなければ（`null`・配列・文字列など）断る。知らない項目は捨てる（返すのは、型の項目だけを写した、新しいオブジェクト。`__proto__` などの余計な名前は、写らない）。
+- `cfi` は `parseCfi`、`id` は `parseBookmarkId`・`parseAnnotationId`、日時は `parseIsoDateTime`。`progress` は、有限の数で、0 以上 1 以下。`chapterTitle` は、文字列か `null`。`label`・`text`・`note` は、文字列（空文字可。長さの上限は決めない）。`color` は `HighlightColor` の 5 つのどれか。
+- 失敗の `detail` は、どの項目が、どう不正かの種類だけ（`position.progress は、…`）。入力の値は入れない。
+
 ### 4.4 設定
 
 ```ts
@@ -274,6 +307,8 @@ interface Settings {
 }
 ```
 
+形の検証（`parseSettings`。`src/shared/types/settings.ts`。M2-05a）：`unknown` を受け、`Result<Settings, ValidationError>` を返す。IPC の入力（`settings:save`。§6.4）が使う。知らない項目は捨てる。`schemaVersion` は `SCHEMA_VERSION` と等しい整数（画面が書く設定は、いまの版だけ。ファイルを読むときの、古い版の扱いは、M2-10）。`theme`・`fontFamily`・`horizontalFlow` は、上の型の値のどれか。`fontScale`・`lineHeight` は、有限の数で、`FONT_SCALE_RANGE`・`LINE_HEIGHT_RANGE`（§13）の、最小値から刻みの整数倍で、最大値まで（「最小から何刻み目か」で、範囲と刻みを同時に見る。浮動小数点の誤差は、刻みの 1e-9 倍まで許す：足し算で作った値は誤差を持ち、1.2 から 0.1 ずつ足した最大の行間は、2.4000000000000004 になる。数の大小で範囲を比べると、この値を断ってしまうので、範囲の端も、同じ誤差を許す）。`margin` は、整数で、`MARGIN_RANGE` の範囲内。範囲の外・刻みでない値は、丸めずに断る（画面が、決まった刻みで作る値だけが届く）。
+
 ### 4.5 保存ファイルの形
 
 | ファイル | 型 |
@@ -290,15 +325,21 @@ interface Settings {
 
 場所：`src/renderer/application/ports/`。すべて非同期で、失敗は例外ではなく `Result` で返す。
 
+ファイルは、`storage-port.ts`（§5.2）、`file-port.ts`・`shell-port.ts`（§5.3）、`reader-engine.ts`（§5.4。エンジンの型もここ）、`ports.ts`（`Ports`。§11.1）。
+
 ### 5.1 共通の型
 
 ```ts
 type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 
+/** Result を作る。場所：`src/shared/result.ts`。値のない成功は `ok(undefined)`（`Result<void, E>`） */
+declare function ok<T>(value: T): Result<T, never>;
+declare function err<E>(error: E): Result<never, E>;
+
 /** 利用者に見せる失敗の種類。表示文言は UI設計書 §「メッセージ一覧」 */
 type AppErrorCode =
   | 'VALIDATION'            // 入力値が不正
-  | 'NOT_FOUND'             // 対象の本・注釈がない
+  | 'NOT_FOUND'             // 対象の本がない、位置を解決できない（§5.2、§5.4）
   | 'DISK_FULL'
   | 'PERMISSION_DENIED'
   | 'IO'                    // その他の読み書き失敗
@@ -313,6 +354,12 @@ interface AppError {
   code: AppErrorCode;
   detail?: string;          // ログ用。画面には出さない
   rejectReason?: ImportRejectReason;
+}
+
+/** 入力値の検証の失敗（§4.1）。AppError の1つなので、そのまま AppError として返せる */
+interface ValidationError extends AppError {
+  code: 'VALIDATION';
+  detail: string;           // 何が不正か（ログ用）。入力の値は入れない
 }
 ```
 
@@ -347,13 +394,22 @@ interface StoragePort {
 }
 ```
 
+**StoragePort の契約**（メモリ用も、main につなぐ実装も、同じ規則を守る。メモリ用は、M3-01a の単体試験で確かめる）：
+
+- 蔵書にない `bookId` への、`loadUserData`・`savePosition`・`upsertBookmark`・`deleteBookmark`・`upsertHighlight`・`deleteHighlight`・`markOpened`・`deleteBook` は、`NOT_FOUND`。
+- `upsertBookmark`・`upsertHighlight` は、同じ ID なら置き換える（冪等）。同じ内容を2回送っても、1件のまま。
+- `deleteBookmark`・`deleteHighlight` は、その ID がなくても成功する。再送しても、結果が変わらない（注釈の保存の再試行と同じ考え方。§11.2）。
+- `savePosition` は、読書位置だけを変える。しおり・注釈・ほかの本は、変えない。`markOpened` は、その本の `lastOpenedAt` だけを変える。
+- `deleteBook` は、その本と、その読書データを消す。ほかの本は、変えない。
+- 返す値は複製で、呼び出し側が変えても、保存している内容は変わらない（IPC を通る実装と同じ）。渡した値を、あとから変えても、同じ。
+
 ### 5.3 FilePort・ShellPort
 
 ```ts
 /** ファイル選択の結果。中身のパスは renderer では扱わず、main が持つ不透明な識別子で受け渡す */
-type ImportSource = { kind: 'token'; token: string };
-type OpenSource = { kind: 'token'; token: string };
-type SaveTarget = { kind: 'token'; token: string };
+interface ImportSource { kind: 'token'; token: string }
+interface OpenSource { kind: 'token'; token: string }
+interface SaveTarget { kind: 'token'; token: string }
 
 interface FilePort {
   pickEpubs(): Promise<Result<ImportSource[], AppError>>;              // 取消は CANCELLED
@@ -372,6 +428,7 @@ interface ShellPort {
 ```
 
 ファイルのパスを renderer に渡さない（基本設計§8.1）。ダイアログとドロップの結果は、mainが発行する使い捨ての識別子（`token`）にする。tokenは発行から一定時間（§13）で無効になり、1回使うと無効になる。
+token の形は、乱数 16 バイト（`TOKEN_BYTES`）の小文字の16進 32 文字（`TOKEN_PATTERN`。§13）。推測できない値にして、main が発行するときに `crypto.randomBytes(16)` で作る（M2-05b）。受ける側は、形を先に調べてから（§6.4）、発行の記録と照らす（§6.5）。token は、発行したときの用途（取り込み元・復元元・バックアップの書き出し先・Markdown の保存先）に結びつき、別の用途には使えない。
 
 ### 5.4 ReaderEngine
 
@@ -386,11 +443,18 @@ interface TocItem {
 }
 
 interface Relocation {
-  cfi: Cfi;
+  cfi: Cfi;                             // 保存する位置。アダプタが、下の「保存する位置」の規則で決める（見えている範囲の始点とは限らない）
+  cause: RelocationCause;               // 位置が変わった理由。保存の対象かどうかを決める（§5.4「通知の種類と、保存の対象」、§11.2）
   progress: number;                     // 0〜1（本全体）
-  chapterTitle: string | null;
+  chapterTitle: string | null;          // 目次の項目の名前。その通知の cfi（保存する位置）にある項目（下の「章名」）
   sectionIndex: number;
 }
+
+type RelocationCause =
+  | 'user'                              // 利用者の操作（頁めくり、スクロール、next・prev）。見えている範囲の始点を保存する
+  | 'jump'                              // 移動（goToCfi・goToHref・目次・しおり・検索結果・本の先頭）。移動先の始点を保存する
+  | 'restore'                           // 位置の復元の途中と直後。保存しない（元の位置を保つ）
+  | 'layout';                           // 組み直し（文字の大きさ・画面の大きさ・表示方式の変更、章の読み込み）。保存しない
 
 interface SectionInfo {
   sectionIndex: number;
@@ -431,13 +495,29 @@ type EngineEvent =
   | { type: 'external-link'; url: string }
   | { type: 'error'; error: AppError };
 
+/** 前回の位置を渡すときの指定（`open` の2つ目の引数）。省略すると、本文の先頭から開く */
+interface OpenOptions {
+  lastLocation?: Cfi;                   // 保存した位置。検査と復元は、アダプタが受け持つ（§5.4「位置の復元」）
+}
+
+/** `'start'`：位置を渡さず、本文の先頭で開いた。`'restored'`：渡した位置で開いた。`'failed'`：位置が使えず、本文の先頭で開いた */
+type PositionRestore = 'start' | 'restored' | 'failed';
+
+interface EngineOpened {
+  toc: TocItem[];
+  positionRestore: PositionRestore;     // ReaderService（§11.2）が、そのまま OpenedBook に渡す
+}
+
+/** 頁めくり・章の移動の操作の名前（`ReaderEngine` の同名の4つ。`ReaderService.move` が使う。§11.2。M3-10b） */
+type EngineMove = 'next' | 'prev' | 'nextSection' | 'prevSection';
+
 interface ReaderEngine {
   /** 本文を表示する要素を返す。UI層がこれを配置する */
   element(): HTMLElement;
-  open(bookUrl: string): Promise<Result<{ toc: TocItem[] }, AppError>>;
+  open(bookUrl: string, options?: OpenOptions): Promise<Result<EngineOpened, AppError>>;
   close(): Promise<void>;
 
-  goToCfi(cfi: Cfi): Promise<Result<void, AppError>>;      // 解決できなければ NOT_FOUND
+  goToCfi(cfi: Cfi): Promise<Result<void, AppError>>;      // 解決できなければ NOT_FOUND（§5.4「移動」）
   goToHref(href: string): Promise<Result<void, AppError>>;
   goToStart(): Promise<void>;
   next(): Promise<void>;
@@ -469,6 +549,50 @@ interface ReaderEngine {
 
 ReaderEngine の各操作に対応する foliate-js の手段と、アダプタが吸収する振る舞い（失敗が例外にならないこと、同じ章の中のリンクの移動、`close` の扱いなど）は、`docs/spikes/SP-00.md` の「ReaderEngine と foliate-js の対応」に確定した。アダプタは、これに従う。章の読み込みと画面の大きさの通知が重なると、foliate-js が、本文がまだ無い文書を描こうとして、捕まえられない例外を出すことがある。表示は、読み込みの終わりに整う（SP-00 ⑤）。
 
+**アダプタの作り：入れ物・開く・閉じる・通知（M3-06a。`src/renderer/adapters/foliate/foliate-engine.ts`）**
+
+- **`element()` は、入れ物を返す。** 入れ物は、アダプタが作る `<div>` で、アダプタが生きているあいだ、同じもの。UI層は、これを1回だけ置けばよい。本を開くたびに、入れ物の中へ新しい `<foliate-view>` を作り、閉じるときに外す（SP-00「本の開閉」。同じ要素に別の本を開くと、前の本の表示が残るため）。
+- **`open(bookUrl, options?)`：** 前の本が開いたままなら、先に閉じる。`<foliate-view>` を入れ物に置いてから、`view.open(bookUrl)` を呼び、そのあと、位置を渡されなければ、`view.init({ showTextStart: true })` を呼ぶ（`showTextStart` は、目次の標識〔`bodymatter`〕の本文の先頭を開く。無ければ最初の章の先頭。`positionRestore` は `'start'`）。位置（`options.lastLocation`）を渡されたら、下の「位置の復元」の手順で開く。取得の失敗（`ResponseError`）、空（`NotFoundError`）、EPUB でないもの（`UnsupportedTypeError`）、章の読み込みの失敗は、どれも `ENGINE` の `Result` で返し、`detail` に、例外のクラス名とメッセージを入れる（画面には出さない）。章の読み込みの失敗は、foliate-js が例外にせず（`view.goTo` は、失敗を握って、何も返さない）、何も表示されないまま成功で終わることがあるので、`view.init` のあとに、表示している章があること（`view.renderer.getContents()` が空でないこと）を確かめ、無ければ、`ENGINE`（`detail`：「本文が表示されなかった」）にする。作りかけの `<foliate-view>` は片付ける。本があるかどうかは、呼ぶ側（`ReaderService`）が、`open` の前に調べる。目次は、`{ label, href, subitems }` を `TocItem` に直す（`subitems` が無い項目は `children: []`）。
+- **`close()`：** 何かを表示しているとき（`view.renderer.getContents()` が空でないとき）だけ、`view.close()` を呼ぶ。表示していない `view.close()` は TypeError になる（SP-00）。続けて `book.destroy()` を呼び、`<foliate-view>` を入れ物から外す。何も開いていないとき、二度目は、何もしない。
+- **`open`・`close` と、移動（`goToCfi`・`goToHref`・`goToStart`・`next`・`prev`・`nextSection`・`prevSection`）は、呼んだ順に、1つずつ処理する。** 同時に呼ばれても（`open` を待たずに続けて呼ぶ、`open` の途中で `close` を呼ぶ、頁をめくる `next` を待たずに `goToHref` を呼ぶ）、表示が重ならず、片付けが取りこぼされない。あとの呼び出しは、前の呼び出しが終わってから動く（`close` は、動いている `open` が終わってから閉じる）。移動も同じ列に並べるのは、foliate-js の paginator が、頁めくりの最中（動きの終わりと、そのあとの約 100 ms。`#locked`）に呼ばれた `goTo` を、何も言わずに捨てるため。捨てられると、`Result` は成功なのに、表示が動かない。2つの移動が重なったときも、最後に表示されるのが、読み込みの終わる順で決まり、呼んだ順と合わなくなる。あえてやらなかったこと：あとの呼び出しが、前の `open` を取り消すこと。foliate-js の読み込みは、途中で止められない。頁めくりを、動いている間は捨てること（キーを押し続けて、離したあとも動き続けるのを防ぐため）。アダプタは、呼ばれたものを、順に、すべて行う。押し続けの間引きは、キーを受ける側（UI。M3-12）が、前の操作が終わるまで次を呼ばないことで行う。重ねて呼ばない責任は、呼ぶ側（読書の窓口。M3-07）にもあるが、アダプタは、重ねて呼ばれても壊れないようにする。
+- **片付けの途中で例外が出ても、`<foliate-view>` は、必ず入れ物から取り除く。** 例外は、握りつぶさず、`close` の呼び出し側に渡す（列は止まらず、あとの `open`・`close` は動く）。残った表示は、次に開く本の表示と重なるため。
+- **通知を聞くとき：** `open` の中で、`view.init` を呼ぶ前に、聞き始める。章名を決める道具も、同じ時機（`view.open` のあと・`view.init` の前）に作る（下の「章名」）。位置は、`view.renderer` の `relocate`（`reason` を持つ）を聞き、そのとき `view.lastLocation` から読む。`lastLocation` の `fraction` が有限でない仮の通知は、捨てる（SP-00）。`navigation`・`anchor` の `cause` は、いま動いている操作で決める。`open` の最中は、どちらも `restore`（本を開くことも、位置の復元の一部。保存しない）。移動（`goToCfi`・`goToHref`・`goToStart`）の最中は、`navigation`・`anchor` とも `layout`（保存しない。進捗の表示は、これで更新される）。移動の `jump` は、移動が終わったあとに、別に1回出す（下の「移動の通知」）。頁めくり・章の移動（`next`・`prev`・`nextSection`・`prevSection`）の最中は、`navigation` は `user`（章をまたぐ頁めくりは、`navigation` で届く。利用者の操作として、見えている範囲の始点を保存する）、`anchor` は `layout`。どの操作も動いていないときは、どちらも `layout`（組み直し。保存しない）。上の表にない `reason`（foliate-js の更新で増えたもの）は、`layout`（保存しない側）にする。閉じた `view` から届いた通知は、捨てる。
+- **移動：本が開いていないとき。** `goToCfi`・`goToHref` は、`NOT_FOUND`（`detail`：「本が開かれていない」。`NOT_FOUND` の意味に、対象の本がない、を含む）。`goToStart`・`next`・`prev`・`nextSection`・`prevSection` は、何もしない（本を閉じる途中に、キーの押下が届いても、例外にしない）。
+- **`goToCfi(cfi)`・`goToHref(href)`：** 表示を動かす前に、`view.resolveNavigation(target)` で、移動先を解く。何も返らない（解釈できない・本にない）、または章の番号が負（EPUB は、spine にない章や資源を `-1` にする）ときは、表示を動かさずに、`NOT_FOUND`。解けたら、`view.goTo(target)` を呼ぶ。`view.goTo` は、失敗を握って、何も返さないので、何も返らなかったとき（移動先の道筋が壊れている）も、`NOT_FOUND`。返ってきても、移動先の章が表示されていないとき（章の読み込みに失敗した。`view.renderer.getContents()` に、その章の番号がない）も、`NOT_FOUND`。移動したあと、表示した文書の中に、移動先の節点が無いとき（`href` の `#id` が、文書に無い）も、`NOT_FOUND`（章の先頭が表示される）。失敗した移動は、`jump` の通知を出さない。あえてやらなかったこと：失敗したときに、元の位置へ戻すこと。壊れた位置への移動は、保存した位置が壊れているときだけ起きる。章の先頭が表示されても、保存済みの位置は、通知が出ない（出ても `layout`）ので、書き換わらない。章の読み込みに失敗した移動では、foliate-js の paginator が、章の番号を失い（`undefined`）、表示は移動前の章のままになる。`foliate-view` 自身の聞き手が、捕まえていない例外を出す（`getCFI` の `TypeError`。アダプタでは防げない）。位置の通知は、出なくなる（移動前の章の中の頁めくりは、できる）。目次などで、別の章へ移ると、元に戻る。章の文書だけが壊れた本は、取り込みの検査（§9。ZIP・container.xml・OPF・spine の構造）では見つからない。この場合の手当ては、ここでは `NOT_FOUND` を返すところまでにして、元の章へ戻す処理は作らない（作ると、移動の失敗ごとに、元の位置を覚えて戻す仕組みが要る）。
+- **`goToStart()`：** `view.goToTextStart()`（目次の標識〔`bodymatter`〕の本文の先頭。無ければ最初の章の先頭）。通知は `jump`。移動先の節点が無くても、失敗にはしない（章の先頭を、移動先の始点にする）。`view.goToTextStart()` が何も返さないとき（本文の先頭へ移れなかった）は、`ENGINE` の `error` の通知を出す（戻り値に、失敗を表す場所がないため）。このとき `jump` は出さない。
+- **`next()`・`prev()`・`nextSection()`・`prevSection()`：** `view.next()`・`view.prev()`・`view.renderer.nextSection()`・`view.renderer.prevSection()`。通知の `cause` は `user`。最後の章の先の `nextSection`、最初の章の手前の `prevSection` は、行き先がないので、何も起きない（foliate-js が、何もしない）。本の端での `next()`・`prev()` は、次の項目。
+- **本の端での `next()`・`prev()`（#107。見分ける部品は `src/renderer/adapters/foliate/turn-guard.ts`）：** スクロール表示で、本の最後の章の終わり、または最初の章の先頭にいるときは、`view.next()`・`view.prev()` を、foliate-js へ渡さず、何もしない（通知も届かず、本文も動かない。端では何も起きない、という約束どおり）。foliate-js は、スクロール表示で、章の端に着いたあとの頁めくりが、隣の章へ移る呼び出しをする。隣の章がないと、章の番号が `undefined` のまま呼んで、例外になり、頁めくりの排他（foliate-js の内側にあり、外から戻せない）が取り残される。そのあとは、頁めくりも、章の移動・目次・位置の移動も、何も起きなくなる（本を閉じるまで）。頁をめくる表示は、端で、foliate-js が何もせずに戻る（例外も、取り残しもない）。判定は、頁めくりを呼ぶ直前に、同じ呼び出しの中で行い、次の3つが重なるとき、渡さない。①描画部が、スクロール表示で、本文を表示している（縦書きの本は、アダプタが、常にスクロール表示にする）。②進む：章の終わりまでの残り（`viewSize - end`）が `SCROLL_END_TOLERANCE_PX`（2px。foliate-js が、章の終わりと見なす距離と同じ）以下。戻る：表示範囲の始まり（`start`）が 0。③その向きに、本の流れに入る章（`linear` が `no` でない章）がない（いまの章が、最後・最初の章であるか、その向きの章が、すべて `linear="no"`）。`nextSection`・`prevSection` は、端で、foliate-js が何もしないので、見分けない。
+  - あえてやらなかったこと：描画部の `atStart`・`atEnd` で見分けること（スクロール表示では、章の端でなくても、最後の1画面の手前から真になり、最後の1画面を「進む」で読めなくなる）。例外を捕まえて済ませること（排他は、捕まえても、戻らない）。`vendor/foliate-js/` を直すこと、パッチを置くこと（まず、アダプタで防ぐ。CLAUDE.md の決まり。防げなくなったら、`patches/foliate-js/` に、`#turnPage` が、隣の章があるかを確かめてから移る修正を置く）。端に着いたことを知らせる通知（端では、何も起きない約束）。
+  - foliate-js を更新するときは、`#turnPage`・`#scrollNext`・`#scrollPrev`・`#adjacentIndex` を読み直し、判定を合わせる。端での動きは、エンジン契約試験（`tests/engine/foliate-engine-book-ends.spec.ts`）が確かめる。`SCROLL_END_TOLERANCE_PX` が 2 であることは、単体試験（`tests/unit/foliate-turn-guard.test.ts`）が確かめる（値を変えるときは、この試験も、foliate-js の側の値に合わせて直す）。
+- **移動の通知（`jump`）：** 成功した移動のあとに、`relocate` を、**1回だけ**出す。`cause` は `jump`、`cfi` は、移動先の始点。進捗・章の番号は、移動が終わったあとの `view.lastLocation` から読む（仮の値のとき〔`fraction` が有限でない〕は、出さない）。章名は、移動先の始点で決める（下の「章名」）。移動の最中に paginator が出す `navigation` は、`layout`（保存しない）で、そのまま届く。保存する位置は、移動が終わったあとの、この1回だけが運ぶ（`view.goTo` が返す、解いた移動先〔`index` と `anchor`〕が、そのときに要るため）。移動先の始点は、表示している文書の中で、移動先の始まりに、折りたたんだ範囲を作り、`view.getCFI(index, range)` で CFI にする。移動先は、解いた `anchor`（表示した文書を渡すと、範囲・要素・数・何も無い、のどれかを返す）で決める。範囲なら、その始まり。要素なら、その要素の始まり（`range.setStart(要素, 0)`）。数（`href` に `#` がない、章の先頭）、何も無い、または `anchor` 自体が無い（章の番号だけの移動）ときは、本文（`body`）の始まり。この CFI で復元すると、移動先が画面に出ることは、F-03・F-04 で確かめる。あえてやらなかったこと：`view.lastLocation.cfi`（見えている範囲）を、そのまま保存すること（上の「保存する位置」）。移動の最中の `navigation` を、`jump` にすること。最中の通知の位置は、移動先が決まる前のもの（章の先頭の仮の位置など）で、移動先の始点ではない。保存の対象に混ざると、移動先でなく、手前の位置が残る。
+- **位置の復元（`open` の `options.lastLocation`）：** 保存した位置を、検査せずに `view.init({ lastLocation })` へ渡さない（SP-02 ⑤）。①`view.resolveNavigation(lastLocation)` が、何も返さない、または `index` が負（章が見つからない）なら、`view.init` を呼ばずに、失敗とする（呼ぶと、何も表示されないまま、見ていない位置が履歴に入る）。②`view.init({ lastLocation })` が、例外を出したら、失敗とする。③どちらでもなければ、`'restored'`。失敗のときは、`view.goToTextStart()` で、本文の先頭を表示し、`'failed'`。どちらのときも、このあと、表示している章があることを確かめる（上の `open` の項）。復元の最中と、そのあとに届く `anchor` は、`restore`・`layout` なので、保存する位置は書き換わらない（上の通知の項）。あえてやらなかったこと：復元の失敗を、`ENGINE` のエラーにすること。本は開け、先頭から読める。位置が使えなかったことは、`positionRestore: 'failed'` で、呼ぶ側（ReaderService）が、利用者に知らせる（`POSITION_RESTORE_FAILED`。§11.3）。復元の終わりを、時間や `view.init` の完了で区切ること（下の「通知の種類と、保存の対象」）。
+- **本の中で押されたキー（M3-10e。#171）：** 本の文書（iframe）にフォーカスがあるとき（本文をクリック・選択したあと）に押したキーの `keydown` は、ホストの文書へは届かない（別の文書のイベントは、外へ出ない）。そのままでは、本文を読んでいる間、キー操作（§11.5）が止まる。アダプタが、本の文書が表示される（`load`）たびに、その文書の `keydown` を受け、入れ物（`element()`）へ、同じ内容のイベントを転送する。
+  - 転送するイベント：`keydown`（`bubbles`・`cancelable` とも真）。写す項目：`key`・`code`・`location`・`repeat`・`isComposing`・`shiftKey`・`ctrlKey`・`altKey`・`metaKey`。入れ物から、ホストの `document` まで、バブリングで届く。受け側は、§11.5 の `installReaderKeys`（`target` は、入れ物になるので、要素の種類は `other`）。
+  - 転送先で `preventDefault()` された（転送したイベントの `defaultPrevented` が真）ときは、元のイベントにも `preventDefault()` を呼ぶ（`Space` で、本の文書が、自分でスクロールしない）。止められなかったときは、元のイベントに触らない。
+  - 変換中（`isComposing` が真）のキーも、そのまま転送する。捨てるかは、受ける側が決める（§11.5）。
+  - 本の文書の中の入力欄（`input`・`textarea`・`select`・`contenteditable`）で押されたキーは、転送しない。UI設計書§6.3「入力欄にフォーカスがある間は、文字入力を優先する」を、本の中の入力欄にも当てる（転送すると、受け側から見える `target` が入れ物になり、入力欄だと分からないので、アダプタが、送る前に見分ける）。
+  - 付けるのは、表示された本の文書ごとに1回（章を移して、文書が作り直されても、新しい文書に1回。同じ文書の `load` が重ねて届いても、1回）。受けるのをやめる処理は、持たない（文書といっしょに無くなる）。閉じた本（`view` が、いまの本でない）の `load` では、付けない。ホストの文書そのものを渡す作り物の `load`（試験）にも、付けない（転送先が、同じ文書になり、転送が止まらなくなる）。
+  - あえてやらなかったこと：キーの意味をアダプタが決めること（意味は、規則〔§11.6〕が決める。アダプタは、届けるだけ）。`keyup`・`keypress` の転送（受け側は `keydown` だけを使う）。転送先を、入れ物でなく `document` にすること（入れ物が画面に無いとき、キーを、画面の外へ漏らさない。入れ物が文書に入っていなければ、届かないのが正しい）。転送したキーを、アダプタが数えて間引くこと（繰り返しの間引きは、窓口の `move` が、すでにしている。§11.2）。本の中のボタン・リンクで押したキーを、転送しないこと（本の中のボタンは、スクリプトが動かないので、押しても何も起きない。リンクの `Enter` は、規則が使わないキー）。
+- **`applySettings(settings)`：本文の見た目（M3-06c-1）と、表示方式（M3-06c-2）。** 設定（`RenderSettings`）は、アダプタが覚える（本ごとに作り直さない）。本が開いていないときは、覚えるだけ。本を開くときは、`view.open()` のあと・`view.init` の前に当てる（最初の表示から、設定どおりに出す）。本が開いているときは、すぐ当てる。`open`・`close`・移動と同じ列に並べる（`open` の最中に呼ばれても、`open` が終わってから当てる）。当てかたは、`view.renderer.setStyles(css)` に、文字列を1つ渡す（SP-00 ⑤。書籍の CSS のあとに足されるので、書籍の CSS に勝つ。指定は、章を移っても残る）。`css` の宣言は、すべて `!important`。書籍の CSS の `!important` の規則にも、選択子の強さが同じか弱ければ勝つ（書籍の CSS のあとに足されるので、強さが同じなら、あとのものが勝つ）。
+  | 設定 | 当てる CSS |
+  |---|---|
+  | テーマの色 | `html, body`：背景 `--color-bg` と文字 `--color-text` を、**組で**指定する（片方だけを書籍の CSS が上書きして、読めなくなるのを避ける。UI設計書§4.3）。ダーク・セピアは、`body *` の文字色も `--color-text`（書籍の色〔見出しなど〕を置き換える。UI設計書§4.3 の【推測】）。ライトは、書籍の色を残す。リンク（`a:any-link`）は `--color-accent` |
+  | 文字の大きさ | `html { font-size: (BODY_BASE_FONT_SIZE_PX × fontScale)px }`（基準 18px。UI設計書§5） |
+  | 行間 | `html, body, body * { line-height: lineHeight }`（単位なしの倍率） |
+  | 余白 | `body { padding-inline: (margin × MARGIN_STEP_PX)px }`。`padding-inline` は、文書の組み方向に従う（横書きは左右、縦書きは上下。UI設計書§5） |
+  | 文字の種類 | `html, body, body * { font-family: … }`。`mincho` は `--font-body-mincho`、`gothic` は `--font-body-gothic`。`book` は、何も足さない（書籍の指定のまま） |
+
+  色と文字の値は、`tokens.css` の変数から、**実行時に読む**。入れ物（`element()`）の中に、`data-theme` に `settings.theme` を入れた、画面に出さない要素（`hidden`）を一時的に作り、その計算済みの変数（`--color-bg`・`--color-text`・`--color-accent`・`--font-body-mincho`・`--font-body-gothic`）を読んで、取り除く。読んだ値を、CSS の文字列に入れる（本文の iframe は、別の文書で、ホストの変数を継げない）。画面全体の `<html data-theme>` とは、関係なく決まる（設定を当てる順序に、依らない）。このため、`tokens.css` のテーマの規則は、`<html>` に限らず、`data-theme` を持つ要素に効く（§11.4）。変数が1つでも読めない（空）とき：色と文字の指定を足さず、`ENGINE` の `error` を通知する（`detail`：「テーマの変数が読めなかった」）。大きさ・行間・余白は、変数に依らないので、そのまま当てる。設定を変えても、利用者の位置は動かない（foliate-js が、組み直しのあと、見ていた位置へ戻す。通知は `anchor`〔`layout`〕で、保存の対象にならない）。
+  **表示方式（`flow`。M3-06c-2）：** CSS ではなく、`view.renderer` の `flow` 属性（`paginated`・`scrolled`）で当てる。文書ごとに、組み方向で決める。**縦書きの文書は、設定に依らず、常に `scrolled`。** 横書きの文書は、設定の `flow`（設定をまだ渡されていないときは、`DEFAULT_SETTINGS.horizontalFlow`）。縦書きを固定する理由は、下の「縦書きを `scrolled` に固定する理由」。当てる時機は3つ。
+  1. **本を開くとき：** `view.open()` のあと・`view.init` の前に、横書き用の値（設定の `flow`）を書く。まだ文書が無いので、組み直しは起きない。最初の章が横書きなら、最初の表示から、設定どおりに出る（頁をめくる表示から、スクロールへ、あとから切り替わらない）。
+  2. **本文の文書が表示されるたび（`load`）：** その文書の組み方向（`doc.body` の計算済み `writing-mode`）に合わせて、**次のフレーム**（アプリの `window` の `requestAnimationFrame`）で書く。`load` のハンドラの中では、同期的に書かない（SP-01）。次のフレームの時点で、その文書が、もう表示から外れていたら（章を続けて移したとき）、触らない。新しい文書の `load` が、自分で合わせる。本を閉じていたら、何もしない。縦横が混ざった本は、章を移るたびに、軸に合わせて当て直す。
+  3. **本が開いているときに `applySettings` が呼ばれたとき：** いま表示している文書の組み方向に合わせて、すぐ書く（`load` のハンドラの中ではないので、同期的でよい）。
+
+  書く値が、描画部がいま使っている値と同じときは、書かない（`flow` の属性が無いときは、頁をめくる表示と同じ。同じ値でも、書くと組み直しが走る）。設定を変えても、位置は動かない（foliate-js が、組み直しのあと、見ていた位置へ戻す。通知は `anchor`〔`layout`〕）。本を閉じたあとに、別の本を開くと、描画部が作り直されるので、前の本の `flow` は引き継がない（開くときの値と、`load` が決める）。縦書きの本のために、利用者の保存した `flow`（`horizontalFlow`）は、書き換えない（アダプタは、設定を読むだけ）。
+  あえてやらなかったこと：`load` のハンドラの中で、同期的に `flow` を書くこと（縦書きの章の、スクロールできる幅が、本文の幅よりずっと小さくなり、本文の大半に届かなくなる。SP-01）。本文の `window` の `setTimeout`・`requestAnimationFrame` で、次のフレームを待つこと（M3-06d のパッチで、本文の iframe の `sandbox` から `allow-scripts` を外すと、動かなくなる。アプリの `window` のものを使う）。縦書きの文書を、頁をめくる表示のまま開くこと。縦書きを、設定の画面で選べるようにすること（縦横を切り替える操作要素は、画面に出さない。AC-08・AC-10）。
+  あえてやらなかったこと：色の値を、TypeScript の定数にも持つこと（`tokens.css` との2か所になり、食い違う）。変数が読めないときに、既定の色を、アダプタに書くこと（CLAUDE.md の必ず守ること10）。foliate-js の属性（`gap`・`margin`・`max-inline-size`）で、余白を作ること。`gap` は、画面の幅に対する割合なので、余白の px を決めるには、画面の幅を測って、割合を計算し直し続ける必要がある。`margin` は、頁を組む向きの余白（横書きの上下）で、左右ではない。本の指定する絶対値の大きさ（px・pt）を書き換えること（`html` の `font-size` は、`em`・`rem`・`%` で指定された大きさに効く。絶対値で指定した本は、文字の大きさの設定が効かない）。ルビ（`rt`・`rp`）だけ、行間を変えないこと（ルビの表示は、M3-09 で確かめる。ずれたら、そこで直す）。画像の色を変えること（`color` は、画像に効かない）。選択子の強さを上げて、クラスや id を使う書籍の `!important` の規則にも勝たせること（`:not(#x)` を重ねる細工になり、読みにくい。実際の本で、そこまでの指定は少ないと見て、強さが同じか弱い規則に勝つことを、まず確かめる）。ダーク・セピアで、書籍の要素が持つ背景色（表や囲みの背景など）を消すこと。文字の色だけを置き換えるので、書籍が背景を持つ要素の中では、文字と背景が近い色になり、読めないことがある（本の作りを残すことを優先した。実際の本で見つかったら、そのときに、イシューを立てて直す）。
+- **注釈・検索：** `drawAnnotations`・`removeAnnotation`・`sectionTexts`・`textRangeToCfi`・`highlightSearchResult`・`clearSearchHighlight` と、`selection`・`annotation-click` の通知は、R2・R3（M4・M5）で作る。それまでは、呼ぶと例外を投げる（黙って空を返すと、作り忘れに気づけない）。
+
 組み方向（`SectionInfo.axis`）は、本文文書が表示されるたびに、`view` の `load` イベントの `doc` で決める。`doc.body`（本文ルート。用語集）の計算済み `writing-mode` が `vertical-` で始まれば `vertical`、そうでなければ `horizontal`。foliate-js の paginator が、`body` の計算済みの値を読むのと同じ見方で、`html` に指定しても、`body` に指定しても、同じ値になる（`-epub-writing-mode` も、foliate-js が接頭辞を外すので、効く）。`pageProgression` は、`view.book.dir`（spine の `page-progression-direction`。`null` は `default`）で、文書が変わっても変わらない。SP-01 で確かめた、アダプタの決まり：
 
 - **表示方式（`flow`）は、`load` のハンドラの中で、同期的に変えない。** 同期的に変えると、縦書きの章の、スクロールできる幅が、本文の幅よりずっと小さくなり（頁数が1になる）、本文の大半に届かなくなる。`load` の次のフレーム（`requestAnimationFrame`）以降に変える。縦書きの文書は `scrolled`、横書きの文書は、保存した横書き用の表示方式に戻す。
@@ -476,13 +600,50 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 - **縦中横：** 本の CSS の `-epub-text-combine: horizontal`（F-01）は、foliate-js が接頭辞（`-epub-`）を外すと `text-combine: horizontal` になり、Chromium が解釈しない（数字が縦に積まれる）。アダプタは、book の `transformTarget` の `data` イベント（`type` が `text/css`）で、`text-combine-upright: all` に書き換える。foliate-js の接頭辞外しのあとに働くよう、`view.open()` のあとで、リスナーを足す。
 - **進む操作：** `view.next()`・`view.prev()`（縦書きのスクロール表示では、進むと、最初の段落が右へ出て、後の段落が左から入る）。`goLeft()`・`goRight()` は使わない。この2つは、`book.dir` だけで向きを決め、文書の組み方向を見ない（F-05 の縦書きの章では、`goLeft()` が「戻る」になる）。キーの向きは、UI設計書§6.3 の表のとおり、`axis` と `pageProgression` から、UI が決める。
 
+**保存する位置（SP-02 ①〜③・⑥。M1-02a〔#102〕の試験で確かめた。記録は `docs/spikes/SP-02.md`）**：アダプタが `Relocation.cfi` に入れる位置は、foliate-js の `relocate` が運ぶ `cfi`（`view.lastLocation.cfi`）を、そのままは使わない。これは、いま見えている範囲（頁の始まりから終わり）の範囲CFIで、その始点は、移動先の段落より前にあることが多い（頁をめくる表示では、前の段落の終わりが、同じ頁の先頭に入るため）。文字サイズや画面幅が違う条件で開き直すと、頁の割れ方が変わり、この始点を含む頁に、目印の段落が入らないことがある。試験（F-03、目印9つ、保存と違う条件5通り、Linux の Chromium 158）では、頁をめくる横書きで、見えている範囲の始点を保存すると、45通りのうち14通りで、目印の段落の最初の行が画面の外に出た（文字 150% で6、幅 500 で3、幅 500 かつ文字 150% で5。文字 80% と幅 1000 は0。値は、この環境の一例で、フォントで変わる）。移動先の始点を保存すると、同じ45通りで、すべて画面に出た。縦書き（F-04、草枕）は、移動先の始点で、すべての条件で画面に出た。アダプタは、位置を次の規則で決める。
+
+- **移動先が決まる移動のあと**（`goToCfi`・`goToHref`・目次・しおり・検索結果・位置の復元・本の先頭）：移動先の始点。表示している文書の中で、移動先の要素（または範囲）の始まりに、折りたたんだ範囲を作り、`view.getCFI(index, range)` で CFI にする。
+- **利用者の操作で動いたあと**（頁めくり、スクロール、`next`・`prev`・章の移動）：見えている範囲の始点（`CFI.collapse(relocate の cfi)`）。
+- 復元は、この位置を `view.init({ lastLocation })` に渡す。
+
+**通知の種類と、保存の対象（SP-02 ④⑦。M1-02b〔#103〕の試験で確かめた。記録は `docs/spikes/SP-02.md`）**：foliate-js の paginator は、位置が変わるたびに `relocate` を出し、`detail.reason` に理由を入れる。`foliate-view` が出す `relocate` には `reason` がないので、アダプタは、`view.renderer`（paginator）の `relocate` を聞き、`reason` を `RelocationCause` に変える。位置は、そのとき `view.lastLocation` から読む（`view` 自身の聞き手が、paginator に先に登録されているので、先に更新される）。
+
+| `reason` | 届くとき | `cause` | 保存する位置 |
+|---|---|---|---|
+| `page` | 頁をめくる表示の `next`・`prev` | `user` | 見えている範囲の始点 |
+| なし（`null`）・`scroll` | スクロール表示の `next`・`prev`（なし。続けて `scroll`）と、利用者のスクロール（`scroll`。止まってから約250ms後） | `user` | 見えている範囲の始点 |
+| `snap` | タッチの頁めくりの位置合わせ（macOS のデスクトップでは使わない） | `user` | 見えている範囲の始点 |
+| `navigation` | 位置の復元。章をまたぐ頁めくり・章の移動（`next`・`nextSection` など）。移動（`goTo`）の最中にも届く | 復元は `restore`、頁めくり・章の移動は `user`、移動は `layout`（移動が終わったあとに、別に `jump` を出す） | `user` は見えている範囲の始点。`restore`・`layout` は保存しない。`jump` は移動先の始点（アダプタが決める。§5.4「移動の通知」） |
+| `anchor` | 組み直し：章の読み込み、文字の大きさ・画面の大きさ・表示方式の変更。復元の途中の章の先頭の仮の位置と、復元のあとの同じ位置の繰り返しも、これ | `layout`（復元の最中は `restore`） | 保存しない |
+| `selection` | 選択を見える位置へ動かす | `layout` | 保存しない |
+
+**既知の限界**：プログラムによる移動（復元、移動）の直後、約250ms 以内に始めた利用者のスクロールは、画面は動くのに、`scroll` の通知が届かない（foliate-js が、移動の直後の最初の `scroll` を捨てる）。次のスクロールの通知は、位置の全体を運ぶので、アダプタは回避しない（保存が次の通知まで遅れるだけで、読む位置は失われない）。`next()`・`prev()` の通知（理由なし）は、捨てられない。
+
+位置の復元（`view.init({ lastLocation })`）の間と、そのあとに届く通知は、`anchor` か `navigation` だけだった。順番は、章の読み込み → 章の先頭の仮の位置（`anchor`。割合は0）→ 移動（`navigation`。割合が仮の値のことがある）→ `view.init` が終わったあとの、同じ位置の `anchor`（数回）。`view.init` が終わったときに復元が済んだと見なすと、そのあとの `anchor` を保存してしまい、見えている範囲の始点（保存した位置より前にある）で、元の位置が上書きされる。だから、復元かどうかを、時間で区切らずに、`reason` で絞る。
+
+**位置の復元に失敗するとき（SP-02 ⑤）**：保存した位置を、`view.init` に、そのまま渡してはいけない。解釈できない文字列・空・`epubcfi()`・奇数の段階は、本の先頭の章が出るが、存在しない章（`view.resolveNavigation` が `index: -1` を返す。EPUB は、無い章を `-1` にする）は、何も表示されないまま成功で終わり（`view.close()` も例外を出す）、章はあるが道筋が壊れた位置や `!` がない位置は、`view.init` が例外で失敗する。章の読み込みが失敗する本も、`view.init` が例外で失敗し、何も表示されない。アダプタは、`view.resolveNavigation(cfi)` が空、`index` が負（章が見つからない）、または `view.init` が例外のときは、`view.goToTextStart()` で本文の先頭を表示し、`positionRestore: 'failed'` を返す。保存済みの位置は、利用者が動くまで書き換えない（§11.2）。
+
+利用者の操作で動いたあとの位置（見えている範囲の始点）を、条件を変えて復元したとき、保存した点の最初の文字が画面に出ることは、M1-02b の試験で確かめた（66通り。目印の段落は決めない。§5.3「保存した点の復元」。記録は `docs/spikes/SP-02.md`）。
+
+あえてやらなかったこと：`relocate` の `cfi` を、そのまま保存して、復元のときに頁の中の位置を補うこと。保存する値だけで決まる規則のほうが、試験でき、設定を変えたあとの再実行でも、同じ位置に戻れる。文字サイズなどを変えて foliate-js が位置を直すときの `relocate` と、復元の途中で届く仮の位置の `relocate`（章の先頭の頁）を、「いつまで」保存しないかという、時間の区切りで決めること。復元が済んだあとにも `anchor` が届くので、時間でなく、`reason`（`RelocationCause`）で決める（上の表。`PositionSaver` は §11.2）。
+
+**章名（M3-06f〔#152〕。`src/renderer/adapters/foliate/chapter-titles.ts`）**：`Relocation.chapterTitle` は、その通知の `cfi`（保存する位置）にある、目次の項目の名前にする。読書位置としおりは、位置と章名を組で保存するので、章名は、保存する位置で決める。
+
+- **決める規則：** 位置にある項目は、項目の場所が、位置の最初の内容より前か、同じ場所のものの、読む順で、いちばん後ろ。目次の項目が章の中の節を指すとき（`href` の `#id`）は、その `id` の要素の頭が、項目の場所。位置は、`jump` は移動先の始点、ほかは、見えている範囲（paginator の `relocate` の `detail.range`）の始点。位置の最初の内容は、始点から数えて最初の、文字列（空白だけの文字列と、`script`・`style` の中の文字列を除く）か、描かれる要素（`img`・`svg`・`video`・`canvas`・`object`・`embed`・`iframe`。文字を持たなくても、頁に描かれるもの）の頭。線（`hr`）・改行（`br`）・音声（`audio`。操作の部品が無いと描かれない）は、内容として数えない。始点が、文字列・描かれる要素の中なら、その場所のまま。始点より後ろに内容が1つも無い（画像だけの頁など）ときも、始点のまま。渡された範囲は動かさない（写しを使う）。その章の中に、位置より前の項目が無いときは、手前の章の最後の項目を引き継ぐ（目次の最初の項目より前の章など、引き継ぐ項目も無いときは `null`）。位置が無いとき（表示している文書が無い作り物の通知）も `null`。
+- **決める道具：** 本を開くとき（`view.open` のあと・`view.init` の前）に、foliate-js の `TOCProgress`（`progress.js`）を、アダプタ用に1つ作る。入力は、`foliate-view` が内部に持つものと同じ（`book.toc`・`book.sections` の `id`・`book.splitTOCHref`・`book.getTOCFragment`）。違うのは、`getProgress(章の番号, 範囲)` に渡す範囲だけで、見えている範囲の全体でなく、始点を最初の内容の場所にそろえた、折りたたんだ範囲にする。入力が足りない本（`splitTOCHref`・`getTOCFragment`・`sections` が無い）は、章名を `null` にする。本ごとに作り、`<foliate-view>` に結びつけて持つ（本を閉じたあとに、前の本の目次が残らない）。
+- **始点を、最初の内容の場所にそろえる理由：** 見出しを包む要素（`<section>` など）が、頁の先頭に来ると、範囲の始点は、その要素の頭（`section`, 0）で、見出しの頭（`h2`, 0）は、文書の上で、それより後ろの別の点になる。点どうしを、そのまま比べると、頁の先頭にある見出しが、頁の始点より後ろに数えられ、前の項目の名前が出る（短い章は、手前の章の名前が出る）。見出しの前の改行・インデント（空白だけの文字列）も同じ。始点を最初の内容の場所にそろえると、頁の先頭の見出しは、見出しの文字の頭になり、見出しの頭（要素の頭）は、それより前か、同じ場所になる。内容に、文字列だけでなく、描かれる要素を入れるのは、頁が絵から始まるとき、絵を飛ばして、あとの節の見出しの文字へ始点が動き、あとの頁の節の名前が、絵の頁の章名になるのを防ぐため（#154 のレビューの指摘）。絵に当たったら、そこで止める。動かす先は、文字列も絵も、その頭（中の0番目）。絵の手前にすると、目次の項目が絵の要素そのもの（`<img id="…">`）を指すとき、項目の場所（要素の頭）が、始点より後ろに数えられる。描かれているか（`display`・レイアウト）は、調べない。見出しの要素の側は、そろえない（`foliate-view` と同じ入力のまま）：始点が最初の内容の場所にあれば、要素の頭が始点より後ろかどうかは、要素の最初の内容に置き換えても、変わらないため（始点より後ろの内容が、要素の頭と、要素の最初の内容の間に入ることは、ない）。
+- **`view.lastLocation.tocItem` を使わない理由：** foliate-js の `tocItem` は、見えている範囲の**終わり**までに現れた、いちばん深い項目。章の先頭の頁に、節の見出しが入ると、章名が節の名前になる（1280×800・本文18px で、F-03 の第2章の先頭の頁が「2.1 砂浜」になった。AC-07 は、第2章の目印へ移動したとき、章名が第2章の目次名と一致することを求める）。
+- **結果：** 章の先頭の頁は、章の名前。節の見出しが頁の途中にあるあいだは、その頁の章名は、手前の項目のままで、見出しが頁の先頭に来る頁から、節の名前になる。目次から節へ移動（`jump`）したときは、移動先が見出しの始まりなので、移動した直後から、節の名前になる。
+
+あえてやらなかったこと：`view.lastLocation.tocItem` を使い続けて、章の先頭の頁だけ直すこと（節の変わり目の頁が、1頁早く、節の名前になる問題が残る）。`jump` のときだけ、移動先から決め直すこと（開き直しと頁めくりに、同じ不具合が残る）。foliate-js の `progress.js` を、パッチで変えること（`vendor/` は、パッチ経由でしか変えない。道具の入力を差し替えるだけで済む）。範囲の始点を、そろえずに、そのまま比べること（上のとおり、包む要素で、1頁ずれる）。見出しの要素の側も、最初の内容の場所にそろえること（そろえても、結果が変わらない）。始点を、絵を飛ばして、最初の文字へそろえること（絵から始まる頁に、あとの頁の節の名前が出る）。線・改行・音声で、探すのを止めること（頁の先頭の飾りの線や空行のあとに、見出しが続く頁は、見出しの頁）。描かれているかどうか（`display`・レイアウト）を調べて、止める場所を決めること（文書を作っただけの試験が、レイアウトを持たず、確かめられない。隠れた絵は、まれ）。目次の走査を、アダプタが自分で書くこと（章に項目が無いときの引き継ぎや、同じ章の中の並びの規則を、foliate-js と二重に持つことになる）。章の先頭の頁だけ、章の名前に固定すること（見出しの階層の深さは、本によって違う）。
+
 ## 6. IPC
 
 ### 6.1 方針
 
 - renderer から main への呼び出しは `ipcRenderer.invoke` / `ipcMain.handle` だけを使う。main から renderer への通知は、終了時の保存依頼（§7.4）だけ。
 - 経路名と入出力は `src/shared/ipc/` に1か所で定義し、main と preload の両方がそれを使う。
-- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数がスキーマに合うこと（実行時検証。Zodの採用は実装時に決める【推測】）、③bookId・token が有効であること。
+- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数が定義に合うこと（実行時検証。手書きの検証関数で行い、Zod は使わない。理由は§6.4）、③bookId・token が有効であること（token は、§6.5 の登録簿で調べる）。
 - 失敗は `Result` で返す。main の例外は捕まえて `IO` などに変換し、スタックトレースを renderer に渡さない。
 
 ### 6.2 経路一覧
@@ -529,7 +690,7 @@ interface ReaderApi {
   };
   import: {
     pick(): Promise<Result<ImportSource[], AppError>>;
-    fromDroppedFiles(files: File[]): Promise<Result<ImportSource[], AppError>>;
+    fromDroppedFiles(files: readonly File[]): Promise<Result<ImportSource[], AppError>>;
     run(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
   };
   backup: {
@@ -550,6 +711,130 @@ interface ReaderApi {
 
 `fromDroppedFiles` は preload の中で `webUtils.getPathForFile(file)` を呼び、得たパスを `import:fromPaths` に渡す。renderer はパスを受け取らない。Electron 32 で `File.path` は削除されている。
 
+**実装の決まり（M2-05c1）：** 場所は、`src/shared/ipc/reader-api.ts`（窓口の型 `ReaderApi`。上の定義。preload が作り、画面側のアダプタ〔M3-03〕が使う。関数は、`load(): …` でなく `readonly load: () => …` の形で書く。分割代入しても `this` を失わない形にし、`unbound-method` の検査に当たらないようにするため）、`src/preload/reader-api.ts`（`createReaderApi(deps)`。窓口の中身）、`src/preload/index.ts`（Electron とつなぐ部分だけ）。`createReaderApi` は、Electron を import せず、次の 3 つを受け取る（`ReaderApiDeps`）。試験が、本物の Electron なしに、偽物を渡して動かせる（§6.5 と同じ作り）。
+
+| 受け取るもの | 本物（`index.ts` が渡す） | 役目 |
+|---|---|---|
+| `invoke(channel, payload)` | `ipcRenderer.invoke` | 経路を 1 回呼ぶ。引数は、経路名と、1 つの `payload`（§6.4） |
+| `getPathForFile(file)` | `webUtils.getPathForFile` | ドロップされた `File` の、パスを返す |
+| `onPush(channel, listener)` | `ipcRenderer.on` | main からの通知を、受け始める。受けるのをやめる手段は、持たない（窓口は、画面が閉じるまで生きる） |
+
+- **窓口 → 経路：** 窓口の関数 1 つは、経路 1 つを、1 回だけ呼ぶ（`fromDroppedFiles` と `onFlushRequest` を除く）。`payload` は、§6.2 の「入力」の形の、1 つの値。引数が 2 つ以上の関数は、項目名をつけた 1 つのオブジェクトにまとめる。
+
+  | 窓口の関数 | 経路 | `payload` |
+  |---|---|---|
+  | `library.load()` | `library:load` | `undefined` |
+  | `library.markOpened(bookId, at)` | `library:markOpened` | `{ bookId, at }` |
+  | `library.delete(bookId)` | `library:delete` | `{ bookId }` |
+  | `settings.load()` | `settings:load` | `undefined` |
+  | `settings.save(s)` | `settings:save` | `s`（`Settings` そのもの） |
+  | `userdata.load(bookId)` | `userdata:load` | `{ bookId }` |
+  | `userdata.savePosition(bookId, p)` | `userdata:savePosition` | `{ bookId, position: p }` |
+  | `userdata.upsertBookmark(bookId, b)` | `userdata:upsertBookmark` | `{ bookId, bookmark: b }` |
+  | `userdata.deleteBookmark(bookId, id)` | `userdata:deleteBookmark` | `{ bookId, id }` |
+  | `userdata.upsertHighlight(bookId, h)` | `userdata:upsertHighlight` | `{ bookId, highlight: h }` |
+  | `userdata.deleteHighlight(bookId, id)` | `userdata:deleteHighlight` | `{ bookId, id }` |
+  | `import.pick()` | `import:pick` | `undefined` |
+  | `import.run(sources)` | `import:run` | `{ sources }` |
+  | `backup.pickZip()` | `backup:pickZip` | `undefined` |
+  | `backup.pickSave(suggestedName)` | `backup:pickSave` | `{ suggestedName }` |
+  | `backup.export(target)` | `backup:export` | `{ target }` |
+  | `backup.restore(source)` | `backup:restore` | `{ source }` |
+  | `file.pickSave(kind, suggestedName)` | `file:pickSave` | `{ kind, suggestedName }` |
+  | `file.writeText(target, text)` | `file:writeText` | `{ target, text }` |
+  | `shell.openExternal(url)` | `shell:openExternal` | `{ url }` |
+  | `shell.showDataFolder()` | `shell:showDataFolder` | `undefined` |
+  | `app.dataFolderPath()` | `app:dataFolderPath` | `undefined` |
+
+  `import.fromDroppedFiles(files)` と `lifecycle.onFlushRequest(handler)` は、下に書く。画面の値は、検証せずに送る（検証は main の受け口。§6.5。preload で検証しても、画面が preload を通らずに main へ送る道はないが、検証が 2 か所になり、食い違いの置き場が増える）。
+- **戻り値：** main が返した `Result` を、そのまま返す（main が作る値なので、形を検査しない。§6.4）。`invoke` が失敗したとき（登録のない経路を呼んだ〔Electron が「ハンドラがない」で失敗させる。§6.5〕、main が応じない、複製できない値を渡した）も、例外にせず、`IO` の失敗にそろえる。`detail` は固定の文言（`main への呼び出しに失敗した`）で、元のメッセージ・スタック・経路名は入れない（§6.1）。窓口の関数は、どんなときも、拒否される Promise を返さない。
+- **`import.fromDroppedFiles(files)`：** `files` の先頭から順に、`getPathForFile(file)` を呼ぶ。パスを取り出せないとき（例外が出る、または空の文字列。ブラウザから落としたファイルなど、ディスク上の実体がないもの。配列でないもの、`File` でない要素も同じ）は、そこで止めて、`VALIDATION`（`detail`：`files[<番号>]: パスを取り出せない`。配列でないときは `files: 配列でなければならない`）を返し、main は呼ばない。全部取り出せたら、パスの配列を `import:fromPaths`（`{ paths }`）に渡し、その `Result` を返す（`ImportSource[]`。token だけで、パスは入らない）。0 件の配列は、そのまま main に渡し、main の検証が断る（§6.4）。パスは、preload の外へ出ない。
+- **`lifecycle.onFlushRequest(handler)`：** main からの終了時の保存依頼（`lifecycle:flushRequest`。`{ requestId }`）を受ける。登録した `handler` の一覧を、`createReaderApi` が持つ。`createReaderApi` が、作られたときに 1 回だけ、通知を受け始める（`onPush`）。依頼を受けたら、内容を検証し（`parseIpcPush`。§6.4。不正なら、応えようがないので、何もしない）、そのとき登録されている `handler` を、すべて同時に呼び、すべてが終わるのを待つ。**すべて成功したとき（何も登録されていないときも）、`lifecycle:flushDone`（`{ requestId }`）で応える。**どれかが失敗した（例外・拒否）ときは、応えない（保存できていないのに、終わったと伝えないため。main は、時間切れ〔`FLUSH_TIMEOUT_MS`。§7.4〕で、終了を続ける）。戻り値は、登録を解除する関数（2 回呼んでも、害はない）。同じ関数を 2 回登録したら、2 回呼ぶ（登録ごとに、別のもの）。依頼が重なったら、依頼ごとに、別に処理する。
+- **窓口の形：** `createReaderApi` が返すのは、上の `ReaderApi` が持つ関数だけ（呼ぶたびに、新しいオブジェクト）。`index.ts` は、これを `contextBridge.exposeInMainWorld('readerApi', …)` で公開する。`ipcRenderer`・`webUtils`・経路名・`createReaderApi` の `deps` は、公開しない。preload は、最上位のフレームにだけ付く（§6.5）。
+- **あえてやらなかったこと：**
+  - 画面の値を、preload で検証すること：上に書いたとおり。検証は main の 1 か所（§6.5）。
+  - `invoke` の失敗の種類を見分けること（「ハンドラがない」と、複製できない値など）：メッセージの文面で見分けることになり、Electron の版で変わる。画面が知りたいのは「呼べなかった」ことだけ。
+  - 保存に失敗したときも `lifecycle:flushDone` で応えること：保存できていないのに、終わったと伝えることになる。失敗を main に伝える必要は、main の終了処理（M2-06）と、未保存の確認（UI設計書 D-04）を作るときに決める（要るなら、`flushDone` の内容を足して、§6.4 を直す）。
+  - 保存依頼の通知を、`onFlushRequest` が呼ばれてから受け始めること：何も登録がない画面にも、応える必要がある（応えないと、main が、毎回、時間切れまで待つ）。
+  - 窓口の関数を、経路の一覧から自動で作ること：経路名と引数の対応は、上の表のとおり、1 つずつ決めてある。自動で作ると、引数の名前と順序が、型から消える。
+
+### 6.4 入力の検証（M2-05a）
+
+場所：`src/shared/ipc/`（main と preload が、同じものを使う）。`channels.ts`（経路名の一覧と、経路名の型 `IpcChannel`）、`contract.ts`（経路名ごとの入力・出力の型 `IpcContract`・`IpcInput<C>`・`IpcOutput<C>`）、`input.ts`（経路名ごとの検証関数 `IPC_INPUT_PARSERS` と、`parseIpcInput(channel, payload)`）、`reader-api.ts`（窓口の型 `ReaderApi`。§6.3）。
+
+- **経路：** 呼び出し（`invoke`）が 24、main から画面への通知が 1（`lifecycle:flushRequest`。§7.4）。§6.2 の表のほかに、`lifecycle:flushDone`（`{ requestId }`。画面が、保存を終えたことを知らせる。`invoke`。§6.1 の「`invoke` だけを使う」に合わせた）。`requestId` は、1 以上の整数（main が数える。M2-06）。通知の内容の型は `IpcPushContract`・`IpcPushPayload<C>`（`contract.ts`）、検証は `parseIpcPush(channel, payload)`（`input.ts`。preload が、受けた通知を使う前に通す。M2-05c1）。いまある通知は、`lifecycle:flushRequest`（`{ requestId }`）だけで、`requestId` の規則は `lifecycle:flushDone` と同じ。
+- **入力は 1 つの値：** `ipcRenderer.invoke(channel, payload)` の `payload` だけ。入力のない経路は、`undefined` だけを通し、それ以外（`null`・`{}`・数・文字列）は断る。
+- **検証関数の形：** `(payload: unknown) => Result<入力の型, ValidationError>`。通ったときは、型の項目だけを写した、新しいオブジェクトを返す（知らない項目と、`__proto__` などの余計な名前は、捨てる）。文字列でない値は、文字列に直さずに断る。例外を投げない。`detail` は、どの項目が、どう不正かの種類だけで、入力の値は入れない（長い入力や、書名・本文の一部が、ログに残らない）。
+- **経路ごとの規則：**
+
+| 経路 | 入力の検証 |
+|---|---|
+| `library:load`・`settings:load`・`import:pick`・`backup:pickZip`・`shell:showDataFolder`・`app:dataFolderPath` | 入力なし（`undefined`） |
+| `settings:save` | `Settings`（`parseSettings`。§4.4） |
+| `userdata:load`・`library:delete` | `{ bookId }`（`parseBookId`） |
+| `userdata:savePosition` | `{ bookId, position }`（`parseReadingPosition`。§4.3） |
+| `userdata:upsertBookmark`・`userdata:upsertHighlight` | `{ bookId, bookmark }`・`{ bookId, highlight }`（`parseBookmark`・`parseHighlight`） |
+| `userdata:deleteBookmark`・`userdata:deleteHighlight` | `{ bookId, id }`（`parseBookmarkId`・`parseAnnotationId`） |
+| `library:markOpened` | `{ bookId, at }`（`parseIsoDateTime`） |
+| `import:fromPaths` | `{ paths }`：1 件以上の配列。各要素は、`/` で始まり、NUL を含まない、空でない文字列（macOS 専用なので、`\` の経路は考えない）。画面からは呼べない（preload の中だけ。§6.3）が、main は、ほかの経路と同じに検証する |
+| `import:run` | `{ sources }`：1 件以上の配列。各要素は `{ kind: 'token', token }`（`token` は `TOKEN_PATTERN`） |
+| `backup:export` | `{ target }`（`SaveTarget`。`{ kind: 'token', token }`） |
+| `backup:restore` | `{ source }`（`OpenSource`） |
+| `backup:pickSave` | `{ suggestedName }`：`FILE_NAME_MAX_LENGTH` 以下で、空でなく、`/`・`\`・制御文字（Cc）を含まない文字列 |
+| `file:pickSave` | `{ kind, suggestedName }`：`kind` は `'markdown'`、`suggestedName` は上と同じ |
+| `file:writeText` | `{ target, text }`：`target` は `SaveTarget`、`text` は文字列（長さの上限は決めない） |
+| `shell:openExternal` | `{ url }`：`EXTERNAL_URL_MAX_LENGTH` 以下の文字列で、`new URL()` が読め、スキームが `http:`・`https:`。返すのは、`URL.href`（改行やタブなどが取り除かれた形） |
+| `lifecycle:flushDone` | `{ requestId }`（1 以上の整数） |
+
+- **ここで見ないこと：** token が有効か（発行の記録にあるか、期限内か、使用済みでないか、用途が合うか）、送信元が自アプリの画面か、bookId が蔵書にあるか、位置の CFI が本の中で解けるか。これらは、main の受け口（M2-05b）と、処理の側が決める。形だけを、ここで見る。
+- **採った方法：Zod を使わず、手書きの検証関数。** 理由：①保存ファイルの検査（`parse*File`。§8.5）と書きかたをそろえる（呼ぶ側が、2 通りの書きかたを覚えない）。②実行時の依存を増やさない（preload は、サンドボックスの中で動き、読み込むコードを少なく保ちたい）。③失敗の `detail` に、入力の値を入れない決まり（`ValidationError`）を、検証の側で保てる（Zod の既定のメッセージは、受けた値を含む）。経路ごとに、検証関数と、型（`IpcContract`）が食い違わないことは、`satisfies` で、コンパイル時に調べる。
+- **あえてやらなかったこと：** 自由な文字列（`label`・`text`・`note`・`chapterTitle`・書き出す本文）の長さの上限（設計書に決まりがない。決めるなら、画面の入力欄の上限と同時に決める）。外部リンクの URL の、認証情報（`user:pass@`）の拒否（OS の既定のブラウザに渡すだけで、設計書にない）。`import:fromPaths` の配列の件数の上限（画面からは呼べない。token の発行側〔M2-05b〕にも、未使用の token の件数の上限は置かない。理由は §6.5）。出力の検証（main が作る値なので、信頼する）。
+
+### 6.5 main の受け口（M2-05b）
+
+場所：`src/main/ipc/`。`sender.ts`（送信元の検査 `createSenderCheck`）、`token-registry.ts`（token の登録簿 `createTokenRegistry`）、`register.ts`（経路の登録 `registerIpc`）、`report.ts`（処理の例外のログ用の 1 行 `createErrorReporter`・`errorMessage`）。どれも Electron を import しない。使う部分だけの型（`IpcMainLike`・`InvokeEventLike`）を受けるので、試験が、本物の Electron なしに、偽物を渡して動かせる（§7.2 と同じ作り）。本物の `ipcMain`・`event` は、そのまま渡せる（`src/main/index.ts` の型検査が確かめる。配線は下の「配線」）。
+
+- **呼び出しの流れ（`registerIpc`）：** 処理を渡された経路ごとに、`ipcMain.handle(channel, listener)` を登録する。listener は、次の順に調べる。1 つでも落ちたら、処理を呼ばずに、失敗の `Result` を返す。
+  1. 送信元（`isTrustedSender(event)`。下の「送信元の検査」）。落ちたら `VALIDATION`（`detail`：`sender: …`）。
+  2. 引数の数：0 個か 1 個。1 個目が `payload`。2 個以上は断る（`VALIDATION`。`detail`：`args: …`）。
+  3. 入力の検証（`parseIpcInput`。§6.4）。落ちたら、その失敗（`VALIDATION`）をそのまま返す。
+  4. 処理（経路ごとに渡された関数）。渡すのは、検証関数が返した新しい入力で、呼び出しの元の値ではない。token・bookId が、本当に有効か（発行の記録にあるか、蔵書にあるか）は、処理が決める（token は、下の登録簿で調べる）。
+
+  処理が投げた例外（同期も、非同期の失敗も）は、捕まえて、`IO` の失敗に変える。`detail` は固定の文言（`処理中に予期しない例外が起きた`）で、例外のメッセージ・スタック・パスは入れない。元の例外は `onUnexpectedError(channel, error)` に渡す（main のログ用。画面には渡らない）。処理が返した失敗の `Result` は、そのまま返す。
+- **処理を渡さなかった経路は、登録しない：** 経路の処理は、M2-07〜M2-10 で少しずつ足す。登録していない経路を呼ぶと、Electron が「ハンドラがない」で失敗させる。preload が、これも `Result` の失敗にそろえる（§6.3）。
+- **送信元の検査（`createSenderCheck({ trustedContentsId, devServerOrigin })` が返す `isTrustedSender(event)`）：** 次の 4 つが、すべて成り立つときだけ、信頼する。
+  1. `event.senderFrame` が `null` でない（フレームが消えたあとの呼び出しは断る）。
+  2. `event.sender.id` が、`trustedContentsId()` と等しい（メインウインドウの `webContents.id`。ウインドウがまだない間は `null` を返し、すべて断る）。
+  3. `senderFrame.parent` が `null`（最上位のフレーム。iframe は、本文の `blob:` のものも含めて断る）。
+  4. `senderFrame.url` が、自アプリの画面（`isTrustedPageUrl`。`app://ui/…`。ポート・認証情報がつくものは別のものとして断る）。開発時（`devServerOrigin` がある）だけ、開発サーバーのページも信頼する。これは、`isAllowedNavigation` が最上位のフレームに許す URL と同じ集合。
+
+  preload は、最上位のフレームにだけ付く（`nodeIntegrationInSubFrames` は、既定の `false` のまま）ので、本文の iframe は、もともと `window.readerApi` を持たない。この検査は、その前提が崩れたときの 2 重の守り。
+- **token の登録簿（`createTokenRegistry({ now, randomBytes })`）：** token の発行と消費を、main のメモリの中だけでする。
+  - `issue(purpose, path): string`：`randomBytes(TOKEN_BYTES)` を、小文字の 16 進 32 文字にして token とし、`{ purpose, path, expiresAt }` を記録して返す。`expiresAt` は `now() + TOKEN_TTL_MS`。できた token が `TOKEN_PATTERN` に合わなければ、例外を投げる（注入した乱数の長さの誤りなど、内部の不整合。受ける側の検証〔§6.4〕を、発行した token が通らなくなるのを防ぐ）。
+  - `consume(token, purpose): Result<string, ValidationError>`：成功したら、記録したパスを返し、記録を消す（使い捨て）。失敗は `VALIDATION` で、`detail` は、`token: 発行の記録にない`（使用済み・未発行・期限が切れて掃除されたもの）、`token: 期限切れ`、`token: 用途が違う`。期限切れは、記録を消す。用途が違うときは、消さない（その token は、使われていないので）。
+  - 期限：`now() < expiresAt` のあいだだけ有効。ちょうど `TOKEN_TTL_MS` 経ったときは無効。時計は、注入する単調増加の `now()`（ミリ秒。本番は `performance.now()`）。システムの時計を変えられても、期限が伸び縮みしない。
+  - 掃除：`issue` のたびに、期限切れの記録を、すべて消す。使われなかった token が、溜まり続けない。`consume` は、触れた token の記録だけを消す（使ったとき、期限切れだったとき）。`recordCount()` は、いま持っている記録の数を返す（期限切れで、まだ掃除していないものを含む。掃除が働くことを、試験が確かめるための窓口）。
+  - 用途（`TokenPurpose`）：`'import'`（`import:pick`・`import:fromPaths` が発行し、`import:run` が使う）、`'restore'`（`backup:pickZip` → `backup:restore`）、`'backup-save'`（`backup:pickSave` → `backup:export`）、`'markdown-save'`（`file:pickSave` → `file:writeText`）。保存先を 2 つに分けたのは、Markdown の保存先でバックアップの ZIP を書かせない（その逆も）ため。
+- **配線（`src/main/index.ts`。M2-05c2）：** 起動の順序（§7.1）の 4 で、`installAppProtocol` のあと、ウインドウを作る前に、`registerIpc({ ipcMain, isTrustedSender, handlers, onUnexpectedError })` を呼ぶ。
+  - `isTrustedSender`：`createSenderCheck({ trustedContentsId, devServerOrigin: securityOptions.devServerOrigin })`。`trustedContentsId` は、メインウインドウ（`createWindow` が作り、`index.ts` が参照を持つ）の `webContents.id` を返す。ウインドウがまだない間と、破棄されたあとは `null`（すべて断る）。参照は、ウインドウの `closed` で手放す。
+  - `handlers`：本番では、空（`{}`）。M2-07〜M2-10 が、経路ごとの処理を足す。だから、いまの本番は、どの経路も登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が `IO` の失敗にそろえる。§6.3）。試験用ビルドだけは、§7.1 の「IPC の処理の差し替え」を通す。
+  - `onUnexpectedError`：`createErrorReporter(write)` で作る。標準エラーに、`IPC の処理が、例外で終わった（<経路名>）：<メッセージ>` を 1 行で書く（`Error` はメッセージだけ。スタックは書かない。それ以外の値は、文字列にする。main のログ。画面には渡らない）。ロガーは、まだない。試験用ビルドは、これに加えて、試験が読む記録（`errors`。§7.1）にも残す。
+  - 本物の `ipcMain`・`IpcMainInvokeEvent` が、`IpcMainLike`・`InvokeEventLike` に代入できることは、`src/main/index.ts` の型検査が確かめる。
+- **失敗の種類：** 送信元・引数の数・入力の形・token：`VALIDATION`。処理の例外：`IO`。`AppErrorCode` に、新しい種類は足さない。
+- **あえてやらなかったこと：**
+  - token に、パス・用途・期限を詰めて、署名や暗号で守る案：main のメモリの登録簿で足りる。token は乱数だけで中身がなく、偽造や解析の余地がない。再起動をまたぐ token は要らない（期限は 60 秒）。
+  - 使用済みと未発行を、別の失敗にすること：区別するには、使用済みの token を覚え続けることになる。画面が知りたいのは「使えなかった」ことだけなので、どちらも「発行の記録にない」とする。
+  - 用途が違う token を、使ったことにして消すこと：使われていない token を失うだけで、安全は増えない。呼び出しの間違いのあとも、正しい用途で使える。
+  - 未使用の token の件数の上限：token は、利用者の操作（ファイルの選択・ドロップ）でだけ発行され、60 秒で消える。画面が、操作なしに増やせる経路はない（`import:fromPaths` は preload だけが呼ぶ。§6.3）。`issue` を失敗しうる形にすると、すべての呼び出し側が、起きない失敗を扱うことになる。
+  - token が衝突したときの再発行：16 バイトの乱数が、同時に有効な 1 万個の中で衝突する確率は、約 10⁻³¹ で、無視できる。
+  - 処理にイベントを渡すこと：処理が、送信元に依存しないようにする。送信元の検査は、登録の部品の中の 1 か所で済ませる。
+  - 経路ごとの送信元の違い（この経路は、この画面だけ、など）：画面は 1 つ、ウインドウは 1 つ（§7.1 の 5）。
+  - 失敗した呼び出しの記録（`observer`）を、本番に残すこと：本番に残る仕組みが増える。記録は、試験用ビルドだけが持つ（処理に届いた呼び出しと、処理が投げた例外。§7.1「IPC の処理の差し替え」）。本番で要ると分かった時点で足す。
+  - 本番に、何もしない仮の処理を置くこと：呼ぶ側（画面）に、「成功したが、何もしていない」と見える。登録しなければ、「処理がない」失敗になる。
+  - `registerIpc` を、`createWindow` の中で呼ぶこと：起動の順序（§7.1）が、ウインドウの作り方に埋もれる。
+  - メインウインドウの `webContents.id` を、作った時点の値で固定すること：ウインドウがない間は、すべて断る（呼び出しのたびに読む）。
+  - 例外のスタックを、ログに書くこと：パスや内部の名前が、長く並ぶ。メッセージだけで、経路と原因が分かる。
+
 ## 7. mainプロセス
 
 ### 7.1 起動の順序
@@ -557,7 +842,7 @@ interface ReaderApi {
 1. 試験用ビルドに限り、`app.setPath('userData', ...)` で、環境変数 `READER_TEST_USER_DATA` が指すフォルダへ切り替える（下の「試験用ビルド」）。本番ビルドでは、この処理は取り除かれている。
 2. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
 3. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
-4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。`webContents` ごとの設定（`guardWebContents`。§7.2）は、`app.on('web-contents-created')` で登録する。ウインドウより前（準備完了の前）に登録して、作られた直後の最初の読み込みから守る。
+4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6.5）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。`webContents` ごとの設定（`guardWebContents`。§7.2）は、`app.on('web-contents-created')` で登録する。ウインドウより前（準備完了の前）に登録して、作られた直後の最初の読み込みから守る。
 5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。表示するのは `app://ui/index.html`（`APP_UI_ENTRY_URL`。§7.3）。開発時（`pnpm dev`）だけ、開発サーバーを表示する。
 
 1 を 2 より前にする理由：単一インスタンスのロックのファイル（`SingletonLock`・`SingletonSocket`・`SingletonCookie`）は、そのときの `userData` の中に作られる（SP-07a で確認。`docs/spikes/SP-07a.md`）。切り替えがあとだと、試験が、製品のデータフォルダにロックを作る。製品のアプリが動いているあいだは試験が始まらず、試験が製品のデータフォルダにファイルを書く。切り替えを先にすれば、ロックが試験用のフォルダごとに取られ、製品と試験、試験どうしを、同時に動かせる。
@@ -573,7 +858,11 @@ interface ReaderApi {
 | 確認用のページ | 試験用ビルドだけに入る、本を表示するページ。`src/renderer/adapters/foliate/e2e-host.html`・`e2e-host.ts`（foliate-js を import してよい場所に置く。§3.1 D-04）。`electron.vite.config.ts` が、`--mode e2e` のときだけ、renderer の入り口に足す。出力は `out-e2e/renderer/adapters/foliate/e2e-host.html`、アプリからは `app://ui/adapters/foliate/e2e-host.html?book=<bookId>`。本番のウインドウは、これまでどおり `app://ui/index.html` を開き、試験が、このページへ移る（遷移の判定は、自アプリ（`app://ui/…`）への遷移を許すので止まらない）。ページは、`fetch('app://book/<bookId>')` で本を取り、`<foliate-view>` で開く。状態は `data-testid="host-status"` の `data-state`（`loading`・`ready`・`error`。`error` のときは本文に理由）。試験が操作するための入り口は、`globalThis.e2eHost` の `view`（`<foliate-view>`）と `Overlayer`（foliate-js の `overlayer.js` のもの。注釈の描画の試験が、`draw-annotation` の中で、図形を作るのに使う。M1-05e。型は、同じフォルダの `foliate-js.d.ts` が宣言する。型だけで、実行時のコードは無い）だけ。URL に `csp=<方針>` があれば、その方針を `<meta http-equiv="Content-Security-Policy">` として、`<head>` へ足す（M1-05e。本を開くより前に足す）。`style-src` を、製品の CSP より狭めたときの動きを、実Electronで確かめる試験（SP-05 ⑨）のため。メタ要素の方針は、ヘッダの方針に**重ねて**働くので、緩めることはできず、狭める方向にしか使えない。製品の CSP（§7.2。`csp.ts`）は変えない（CLAUDE.md 6）。このページは試験用ビルドだけに入るので、`csp=` の口も、本番には入らない。アダプタ（M3-06）ができたら、実際の画面を使う試験に置き換えて、取り除く |
 | 本の置き場（仮） | 試験用ビルドだけの `dataRoot`。`src/main/test-hooks/data-root.ts` の `testDataRoot(userData)` が、`<userData>/ReaderData/sets/e2e` を返し、`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で使う。本番では、これまでどおり、`dataRoot` は例外を投げる（M2-03 ができるまで）。試験は、`tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、`books/<bookId>/book.epub` を置く（`bookId` は、本のバイト列の SHA-256 の小文字16進。基本設計§7.1）。M2-03・M2-04 が、有効世代（`active.json`）を作ったら、この仮の置き場と、補助の置き方を、有効世代のレイアウトに直す |
 | 止めた記録 | 試験用ビルドだけの、main が止めた・断ったことの記録（§7.2 の `observer`）。`src/main/test-hooks/security-log.ts` の `installSecurityLog(globalThis)` が、記録を、main の `globalThis.__readerSecurityLog`（`SECURITY_LOG_KEY`。列挙されず、書き換えられない）に置き、`observer` を返す。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で、セキュリティの設定に渡す（画面の最初の読み込みより前に作る）。記録は `events()`（古い順の写し）と `clear()` を持ち、数の上限は付けない（上限を超えた分を捨てると、「0件」を確かめる試験が、黙って少なく数えて通ってしまう）。試験は `app.evaluate` で読む：起動の補助の `reader.security.events()`・`clear()`（テスト計画書§2.1）。試験用ビルドでなく、記録が無いときは、補助が、理由つきの例外にする。**記録が数えるのは、main まで届いたものだけ**：CSP や、本文の iframe の sandbox が、main に届く前に止めた攻撃は、入らない（§7.2）。だから、記録が空でも、攻撃が止まったことの証拠にはならず、「0件」の確認は、受け口の側（届いた要求と接続の数）と目印でも行う（SP-05。`docs/spikes/SP-05.md`） |
-| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。配布物の側の検査は、PKG で足す（M3-18） |
+| 強制終了の地点 | 試験用ビルドだけの、環境変数 `READER_TEST_CRASH_AT`（`TEST_CRASH_AT_ENV`）が指す地点に来たら、後始末をせずにプロセスを終える仕掛け（テスト計画書§7.1。M2-03c）。地点の名前は、`src/shared/constants.ts` の `CRASH_POINT_NAMES`（7 つ：取り込み 3、削除 1、userdata 1、復元 2）。保存の処理は、地点に来たところで `crashPoint(name)` を呼ぶ。`CrashPoint` 型（`(name: CrashPointName) => void`）と、何もしない `noCrashPoint` は、`src/main/storage/crash-point.ts` に置く（本番にも残る、型と空の関数だけ。環境変数は見ない）。中身の `createCrashPoint(env, kill?)` は `src/main/test-hooks/crash-point.ts`：`READER_TEST_CRASH_AT` が無い・空なら `noCrashPoint`、地点の名前なら、**その地点だけで** `kill` を呼ぶ関数を返す。地点の名前でない値（打ち間違い・大文字・前後の空白）は、`refused`（理由つき）で断る：打ち間違いのまま起動すると、強制終了が起きず、試験が「終わらなかった」ことに気づかないまま、別の結果を確かめてしまうため。`kill` の既定は、`process.kill(process.pid, 'SIGKILL')`（自分に `SIGKILL` を送る）。`exit` の処理も、`before-quit` も、書き込みの続きも、何も走らない。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で `createCrashPoint(process.env)` を呼び、`refused` のときは、`prepareTestBuild` と同じく、理由を標準エラーへ書いて、`EXIT_CODE_TEST_BUILD_MISUSE` で終了する。作った関数を、保存の処理へ渡す。本番は `noCrashPoint` を渡す（配線は M2-04）。地点を、実際の処理の中に置くのは、その処理を作るタスク（M2-08〜M2-10、M5-06）。 |
+| 採らなかった案（強制終了の地点） | ① 保存の処理の中に、`if (__READER_TEST_HOOKS__) crashPoint('…')` と直接書く案。地点が増えるたびに、同じ判定を書き、Vitest（定数が定義されない）でも、定義を足す必要がある。判定は `index.ts` の 1 か所に置き、保存の処理には、関数を渡す（注入）。② `process.exit()` で終える案。`exit` の処理が走り、本物の強制終了（電源断・kill）と違うものを試すことになる。③ `process.abort()` で終える案。OS の異常終了の報告が出て、自動の試験を止めることがある（macOS）。`SIGKILL` は、報告が出ず、後始末が走らないことが、確実。 |
+| IPC の処理の差し替え | 試験用ビルドだけの、IPC の処理を、試験が差し替える仕掛け（M2-05c2）。`src/main/test-hooks/ipc-handlers.ts` の `installIpcTest(globalThis, production)` が、**すべての経路**に処理を登録するための `handlers` と、`onUnexpectedError` を返す。登録する処理は、呼ばれると、①入力を `calls` に記録し、②試験が差し込んだ動き（`behaviors[経路名]`）があれば、その動き（`ok`：値を返す、`fail`：失敗の `Result` を返す、`throw`：例外を投げる）、なければ本番の処理（`production`）を呼び、③どちらもなければ `IO`（`detail`：`試験用ビルド：この経路の処理は、まだない`）の失敗を返す。試験の入り口は、main の `globalThis.__readerIpcTest`（`IPC_TEST_KEY`。列挙されず、書き換えられない）：`behaviors`（経路名 → 動き。試験が `app.evaluate` で差し込む）、`calls`（処理に届いた呼び出し `{ channel, input }`。古い順。送信元・引数・入力の検証で止まった呼び出しは入らない）、`errors`（`onUnexpectedError` が受けた `{ channel, message }`）。`src/main/index.ts` の `setUpIpc` が、`__READER_TEST_HOOKS__` が真のときだけ、本番の処理（いまは空）を渡して作り、`registerIpc` に渡す（本番のビルドでは、定数が偽に置き換わり、仕掛けは、バンドルから消える）。関数でなく、動きの名前を差し込む作りなのは、`app.evaluate` に渡す関数は、文字列にされて main に送られ、外の変数が見えないため |
+| 採らなかった案（IPC の処理の差し替え） | ① 試験が、`ipcMain.handle` で直接登録する案：`registerIpc` を通らないので、送信元の検査と入力の検証が、本物の配線で確かめられない（M2-05c1 の試験は、窓口だけを確かめるために、この方法を使う）。② 試験用ビルドだけが、本番の経路とは別の経路（`test:echo` など）を登録する案：経路の契約（§6.2）に、本番に残らない経路を足すことになり、`registerIpc` が `IPC_INVOKE_CHANNELS` だけを登録する作りも崩れる。③ 試験用の処理が、本番の処理を、常に上書きする案：M2-07 以降の、本番の処理を通す実Electronの試験が、試験用の処理に置き換わってしまう。差し替えは、試験が、その試験の中で、経路を指して行う（差し込まなければ、本番の処理が動く）。 |
+| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。IPC の処理の差し替えの置き場所（`__readerIpcTest`）と、仕掛けの関数（`installIpcTest`）も、本番のバンドルに 1 つもなく、試験用の `main/index.js` にだけあることを確かめる（M2-05c2）。配布物の側の検査は、PKG で足す（M3-18） |
 | 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
 | 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
 | 採らなかった案（止めた記録） | 記録を、ファイルや IPC で、main の外へ出す案。本番に残る仕掛け（IPC の経路）が増える。記録は main の配列だけに置き、試験が `app.evaluate` で読む。置き場所の名前を `READER_TEST_` で始める案も採らなかった：その接頭辞は、環境変数の名前の決まりで、本番に出てはならない名前の目印（`scripts/build-modes.test.ts`）。ここは globalThis のキー |
@@ -604,6 +893,8 @@ declare function installSecurity(session: Electron.Session, options: SecurityOpt
 declare function guardWebContents(contents: Electron.WebContents, options: SecurityOptions): void;
 /** 外部リンクの検査。OSへ渡してよければ、解析したあとのURL（URL.href）を返す。だめなら null */
 declare function parseExternalUrl(value: unknown): string | null;
+/** IPC の送信元として信頼する画面の URL か（自アプリの `app://ui/…`。開発時だけ、開発サーバーのページも。§6.5） */
+declare function isTrustedPageUrl(rawUrl: string, devServerOrigin: string | null): boolean;
 /** 開発サーバーのオリジンを決める（§7.1「開発サーバーの扱い」）。決まらなければ null */
 declare function resolveDevServerOrigin(input: {
   env: Readonly<Record<string, string | undefined>>;
@@ -734,11 +1025,23 @@ sequenceDiagram
 
 時間切れは `FLUSH_TIMEOUT_MS`（§13）。時間切れのときも、確定済みのデータは失われない（保存は原子的）。
 
+preload の側（M2-05c1）：画面が登録した保存の処理（`lifecycle.onFlushRequest`）が、すべて終わったとき（何も登録がないときも）に、`lifecycle:flushDone`（`{ requestId }`）で応える。どれかが失敗したときは、応えない（§6.3）。main の側の待ち（`before-quit` を止める、時間切れ）は M2-06。
+
 ## 8. 保存（main/storage）
 
 ### 8.1 データフォルダ
 
 `<userData>/ReaderData/`。レイアウトは基本設計§6.3。`userData` は macOS では `~/Library/Application Support/<productName>/`。
+
+**実装の決まり（M2-03a。場所：`src/main/storage/`）：**
+
+- **ファイルの置き場所：** `data-layout.ts`（名前とパスの組み立て）、`data-files.ts`（保存ファイルの型と検査）、`data-folder.ts`（`openDataFolder`）。
+- **名前：** `active.json`・`sets/`・`work/`（取り込み・復元の作業領域。基本設計§6.4。データフォルダと同じボリュームに置くため、`ReaderData/` の直下。起動時に、中身を消す〔§8.5 の 3。M2-03b〕）。世代の中は、`meta.json`・`library.json`・`settings.json`・`books/<bookId>/`・`userdata/<bookId>.json`。
+- **世代のフォルダは、`GenerationId` の規則（§4.1）に合う名前だけ。** 規則に合わない名前（Finder が作る `.DS_Store`、利用者が置いた別のフォルダ、試験用ビルドの仮の世代 `e2e`〔§7.1〕）は、世代と見なさない。
+- **保存ファイルの形：** §4.5 のとおり。JSON は、インデント 2 で書き、末尾に改行を付ける（利用者が Finder で見ても読める）。型は `ActiveFile`・`MetaFile`・`LibraryFile`（`{ schemaVersion, books: Book[] }`）。検査は、`parseActiveFile`・`parseMetaFile`・`parseLibraryFile`・`parseBook`。どれも、信頼できない入力として、`unknown` を受け、型・範囲・形を調べ、既知の項目だけを持つ新しいオブジェクトを返す（知らない項目は、捨てる）。失敗は `ValidationError` で、`detail` に、どの項目かの種類だけを書く（値は入れない）。
+- **`parseBook` の規則：** `id` は `parseBookId`。`title`・`originalFileName` は文字列（空でもよい）。`authors` は文字列の配列。`language` は文字列か `null`。`pageProgressionDirection` は `ltr`・`rtl`・`default`。`coverPath` は `null`、または `books/<id>/cover.<拡張子>`（`<id>` は、その本の `id`。拡張子は `COVER_EXTENSIONS`）。`fileSize` は 0 以上の安全な整数。`importedAt` は `IsoDateTime`、`lastOpenedAt` は `IsoDateTime` か `null`。`parseLibraryFile` は、同じ `id` が 2 件あれば断る。
+- **版の検査（`schemaVersion`）：** 整数で、1 以上。`SCHEMA_VERSION`（§13）より大きければ、`SCHEMA_UNKNOWN`（アプリが知らない版。形も知らないので、ほかの項目は見ない）。それ以外で、`SCHEMA_VERSION` より小さい版は、移行（§8.7）の対象。初版は版 1 だけで、移行は 0 件なので、いまは起きない。
+- **あえてやらなかったこと：** `Book` の項目を、見つからない・形が違うときに補って読むこと（壊れた索引を、黙って直さない。読めなければ、何も変えずに、失敗を返す〔§8.5〕）。日付の暦の検査。`settings.json`・`userdata/<bookId>.json` の検査（それぞれを読み書きする M2-10 が足す）。
 
 ### 8.2 原子的な書き込み
 
@@ -754,6 +1057,30 @@ declare function writeFileAtomic(path: string, data: string | Uint8Array): Promi
 
 `.bak` は持たない。世代方式（§8.6）と原子的な置き換えで一貫性を保つ【推測：基本設計v0.2の「古い `.bak` を単独で復活させない」に合わせた】。
 
+**実装の決まり（M2-02。場所：`src/main/storage/atomic-write.ts`）：**
+
+- **ファイルの操作は、差し替えられる形にする。** `writeFileAtomic(path, data, fs?)` の第3引数 `fs` は、次の4つの操作を持つ（`AtomicFs`）。省くと、`node:fs/promises` で動く実装（`nodeAtomicFs`）を使う。試験は、書く・`fsync`・`rename` などの、どの段階でも、失敗を起こせる（MT の失敗注入。テスト計画書§5.15）。
+  ```ts
+  interface AtomicFileHandle {
+    write(data: string | Uint8Array): Promise<void>;   // 文字列は UTF-8 で書く
+    sync(): Promise<void>;                              // `fsync`
+    close(): Promise<void>;
+  }
+  interface AtomicFs {
+    createExclusive(path: string): Promise<AtomicFileHandle>;  // 新しいファイルを作って開く。同じ名前がすでにあれば失敗する（`wx`）
+    rename(from: string, to: string): Promise<void>;
+    remove(path: string): Promise<void>;
+    syncDirectory(path: string): Promise<void>;                 // フォルダを開いて `fsync` し、閉じる
+  }
+  ```
+- **一時ファイルの名前：** `.<名前>.<16桁の16進の乱数>.tmp`（`名前` は、置き換え先のファイル名。乱数は `crypto.randomBytes(8)`）。置き換え先と同じフォルダに作る（`rename` が、同じ装置の中で完結するため）。同じ名前がすでにあれば（`EEXIST`）、作り直さず、失敗（`IO`）にする（64 ビットの乱数が重なることは、起きない）。
+- **一時ファイルの名前の見分けかた：** `isAtomicTempName(name)`（`atomic-write.ts` から出す）は、`^\..+\.[0-9a-f]{16}\.tmp$` に合う名前だけを `true` にする（先頭が `.`、末尾が `.<16桁の16進>.tmp`。桁数は、乱数のバイト数の 2 倍）。起動時の回収（§8.5）が、残った一時ファイルを見つけるのに使う。
+- **順序：** 作る → 書く → `fsync` → 閉じる → `rename` → フォルダを `fsync`。閉じるのは `rename` の前（開いたままの一時ファイルを置き換えない）。
+- **失敗したとき：** 置き換えの前なら、一時ファイルを閉じ（閉じていなければ）、消す。消せなくても、元の失敗を返す（消す失敗で、元の失敗を隠さない）。置き換え先のファイルは、置き換えの前の失敗では、変わらない。
+- **失敗の種類：** 例外の `code` が `ENOSPC` なら `DISK_FULL`、`EACCES`・`EPERM` なら `PERMISSION_DENIED`、それ以外（`code` のない例外も）は `IO`。`detail` には、`code` の文字列だけを入れる（`code` のない例外は `UNKNOWN`）。パスは入れない（ログに、利用者名などが残らないように）。
+- **フォルダの `fsync` が失敗したら、成功を返す。** 置き換えは済んでいて、電源が落ちたときに戻っても、古い完全な中身が残るだけで、壊れた中身にはならない（耐久性が、1回分、弱くなるだけ）。【決定（M2-02）：この `fsync` は、効果が限られる（上の【推測】）ので、失敗を書き込みの失敗にしない】
+- **あえてやらなかったこと：** 親フォルダを作ること（`ENOENT` は `IO`。データフォルダの用意は M2-03）。同じパスへの同時の書き込みを直列にすること（呼ぶ側が、§8.3 の `WriteQueue` で直列にする。直列にしなくても、`rename` が原子的なので、置き換え後の中身は、どれか1つの書き込みの、完全な中身になる）。一時ファイルを `0o600` で作ること（既定の権限のまま。データフォルダは、利用者のホームの下）。実Electronの試験用の環境変数（`READER_TEST_FS_FAIL`。テスト計画書§7.3）での失敗注入（容量不足・権限不足の E2E〔M4-06〕が、この `AtomicFs` の差し替えの上に足す）。
+
 ### 8.3 書き込みの直列化
 
 ```ts
@@ -767,6 +1094,14 @@ interface WriteQueue {
 
 `library.json` の更新、本ごとの `userdata` の更新は、それぞれのキーで直列化する。復元の間は全キーを止める（`BUSY` を返す）。
 
+**実装の決まり（M2-02。場所：`src/main/storage/write-queue.ts`。`createWriteQueue(): WriteQueue`）：**
+
+- **同じキーの処理は、呼んだ順に、1つずつ。** 前の処理が、成功でも失敗でも、終わってから、次を始める。違うキーの処理は、互いを待たずに動く。
+- **`run` は、処理の結果を、そのまま呼んだ側へ返す。** 処理が値を返せば、その値。処理が拒否されても、その場で例外を投げても、同じ例外で、`run` が拒否される。失敗した処理は、同じキーのあとの処理を止めない。
+- **`drain()` は、呼んだ時点で動いている処理と待っている処理が、すべて終わるのを待つ。** 待つあいだに足された処理も待つ（終わった時点で、どのキーにも、処理がない）。処理が失敗しても、`drain` は拒否されない（失敗は、その処理を呼んだ側が受け取る）。処理がなければ、すぐ終わる。
+- **空になったキーの記録は、残さない。** 本ごとのキー（`userdata:<bookId>`）が、使い終わっても、記録として残り続けない。
+- **あえてやらなかったこと：** 処理の中から、同じキーに処理を足して、終わりを待つこと。足した処理は、いまの処理が終わってから動くので、いまの処理が終わらず、止まる（検出はしない。呼ぶ側が避ける）。全キーを止めて、`BUSY` を返す仕組み（バックアップの書き出し・復元の間。M5-05・M5-06 が、必要になったときに、足す）。処理の時間切れ（終了時の待ちの時間切れは、`FLUSH_TIMEOUT_MS` で、呼ぶ側がかける。§7.4）。
+
 ### 8.4 userdata の部分更新
 
 `savePosition`・`upsert*`・`delete*` は、①現在の `BookUserData` を読む、②該当の部分だけを変える、③§8.2 で書く、を `userdata:<bookId>` のキューで行う。同じIDの `upsert` は置き換え（冪等）。
@@ -777,6 +1112,65 @@ interface WriteQueue {
 2. 有効世代の `meta.json` の `schemaVersion` を確かめる。新しい版（アプリが知らない版）なら `SCHEMA_UNKNOWN` を返し、読み取りも書き込みもせずに案内画面を出す。古い版なら移行（§8.7）。
 3. `library.json` に載っていない `books/<id>/`・`userdata/<id>.json` と、残った `.tmp`・作業フォルダを回収する（基本設計§6.4）。
 4. 有効世代以外の `sets/<世代>/` を回収する。ただし、検証できない状態（`active.json` が読めないなど）では消さない。
+
+**実装の決まり（M2-03a。1・2 の部分。3・4 は M2-03b。場所：`src/main/storage/data-folder.ts`）：**
+
+```ts
+declare function openDataFolder(options: {
+  root: string;                                  // `<userData>/ReaderData`
+  appVersion: string;                            // `meta.json` の `appVersion` に入れる
+  now?: () => Date;                              // 既定は `new Date()`
+  newGenerationId?: () => GenerationId;          // 既定は、日時＋乱数（`now` から）
+  fs?: AtomicFs;                                 // §8.2。試験が、失敗を起こす
+  removePath?: (path: string) => Promise<void>;  // 回収が、消す操作。試験が、失敗を起こす（M2-03b）
+}): Promise<Result<OpenedDataFolder, AppError>>;
+
+interface OpenedDataFolder {
+  root: string;
+  generationId: GenerationId;
+  generationRoot: string;                        // `root/sets/<世代ID>`。§7.3 の `dataRoot`
+  library: LibraryFile;                          // 読んで、検査した `library.json`
+  recovery: RecoveryReport;                      // 回収の結果（M2-03b。下）
+}
+```
+
+- **順序：** ①`active.json` を読む。②なければ、初期化する（下）。あれば、検査する。③`active.json` が指す世代の `meta.json`・`library.json` を、読んで、検査する。④検証が通ったときだけ、回収する（M2-03b。下）。⑤開いた結果を返す。起動時は、新規操作を受け付ける前に、これを呼ぶ（基本設計§6.4）。フォルダ（`root`・`sets/`）を作るのは、初期化のときだけ（読めない状態のときに、空のフォルダを足して、状態を変えない）。
+- **初期化（`active.json` がないとき）：** `sets/<新しい世代ID>/` に、`books/`・`userdata/`（空のフォルダ）、`meta.json`（`schemaVersion`・`createdAt`・`appVersion`）、空の `library.json`（`books: []`）、既定の `settings.json`（`DEFAULT_SETTINGS`）を、§8.2 で書く。**最後に** `active.json`（`schemaVersion`・`generationId`・`switchedAt`）を §8.2 で書く。これが確定点で、途中で終わったときは、`active.json` がないので、次の起動で、もう一度、初期化する（途中の世代のフォルダは、回収が消す。下）。途中で失敗したら（容量不足など）、作りかけの世代のフォルダを消して（消せなくても、元の失敗を返す）、失敗を返す。
+- **初期化してよいのは、本当に空のときだけ。** `active.json` がなくても、`sets/` に、本か userdata を持つ世代があれば、初期化しない（`active.json` だけを、利用者が消した場合に、空の世代を作って、あとの回収〔M2-03b〕が、元の世代を消すことを防ぐ）。何も作らず、何も消さずに、`IO`（`detail: 'ACTIVE_MISSING'`）を返す。「空の世代」は、`library.json` がないか、`books` が 0 件で、`books/`・`userdata/` に、何も入っていない世代。`library.json` が読めない世代は、空と見なさない。
+- **`active.json` の検査：** JSON として読めない、形が違う、`generationId` が規則に合わない、指す世代のフォルダ・`meta.json`・`library.json` がない・読めない・形が違う、のどれでも、何も変えずに、`IO` を返す。`detail` は、`ACTIVE_INVALID`・`GENERATION_MISSING`・`META_INVALID`・`LIBRARY_INVALID`（どのファイルかの種類だけ）。画面への案内（復元を勧める。基本設計§6.4）は、この `detail` を使う側が決める。
+- **`SCHEMA_UNKNOWN`：** `active.json`・`meta.json`・`library.json` のどれかの版が、`SCHEMA_VERSION` より大きければ、`SCHEMA_UNKNOWN` を返す。何も作らず、何も書かず、何も消さない（案内画面は、「データは変更していません」。UI設計書§8）。
+- **読み書きの失敗：** `ENOSPC`・`EACCES`・`EPERM` は、§8.2 と同じく、`DISK_FULL`・`PERMISSION_DENIED`。それ以外は `IO`。読み取りの失敗にも同じ対応を使うため、§8.2 の `errnoCodeOf`・`appErrorOf`（`src/main/storage/atomic-write.ts`）を、そのフォルダの外へ出す（`export`）。同じ対応を、2 か所に書かない。
+- **世代 ID の作りかた：** `<UTC の日時 yyyyMMddTHHmmssZ>-<乱数 4 バイトの16進>`（`crypto.randomBytes(4)`）。同じ名前のフォルダがすでにあれば、作り直さずに、失敗にする（32 ビットの乱数が、同じ秒に重なることは、起きない）。
+- **あえてやらなかったこと：** 世代のフォルダを、一時の名前で作って、最後に名前を替えること（`active.json` が確定点なので、途中の世代は、参照されない）。`active.json` が壊れているときに、新しい世代を作って、先へ進むこと（復元を案内するために、そのまま止める）。`library.json` の `books` と、`books/` の中身の突き合わせ（回収の仕事。M2-03b）。ログへの出力。
+
+**実装の決まり（M2-03b。3・4 の部分。場所：`src/main/storage/recovery.ts`）：**
+
+```ts
+declare function recoverDataFolder(
+  target: { root: string; generationId: GenerationId; library: LibraryFile },   // 開いた結果（`OpenedDataFolder`）を、そのまま渡せる
+  options?: {
+    removePath?: (path: string) => Promise<void>;                              // 既定は `rm(path, { recursive: true, force: true })`
+    listDirectory?: (path: string) => Promise<Dirent[]>;                       // 既定は `readdir(path, { withFileTypes: true })`。リンクでないと調べたあとに呼ぶ
+  },                                                                           // どちらも、試験が、失敗を起こす（権限の失敗は、root で動く環境で、起こせない）
+): Promise<RecoveryReport>;                                                    // 拒否しない
+
+interface RecoveryReport {
+  removed: number;   // 消せたものの数（フォルダも、ファイルも、1 つと数える）
+  failed: number;    // 消せなかったもの・一覧を読めなかったフォルダの数（次の起動で、もう一度）
+}
+```
+
+- **呼ぶ場所：** `openDataFolder` が、検証が通ったあと（初期化の完了も含む）に、呼ぶ。結果は `OpenedDataFolder.recovery`。検証できない状態（`active.json` が読めない・形が違う、指す世代がない・読めない・形が違う、`SCHEMA_UNKNOWN`、読み書きの失敗、`ACTIVE_MISSING`）では、呼ばない。何も消さない（基本設計§6.4・§6.5）。
+- **消すもの（5 種類。順序は決めない。1つずつ、直列に消す）：**
+  1. 残った一時ファイル（`isAtomicTempName`。§8.2。ふつうのファイルだけ）：`ReaderData/` の直下、有効世代の直下、有効世代の `userdata/`、索引に載る本の `books/<id>/` の直下。
+  2. `ReaderData/work/` の中身。ここの中身は、すべて、アプリが置いたものなので、種類を問わず消す（リンクは、リンクだけが消え、リンク先は、たどらない）。`work/` 自体は残す。
+  3. 索引（`library.json`）に載らない `books/<id>/`（`<id>` が `BookId` の規則に合う名前の、フォルダ）。
+  4. 索引に載らない `userdata/<id>.json`（`<id>` が `BookId` の規則に合う名前の、ふつうのファイル）。
+  5. 有効でない世代（`sets/` の直下の、世代 ID の規則〔§4.1〕に合う名前の、フォルダで、有効世代でないもの）。
+- **消さないもの：** 上の規則に合わない名前（`.DS_Store`、`e2e`、`books/`・`userdata/` に置かれた知らないファイル）と、型が違うもの（フォルダであるべき名前のファイル、ファイルであるべき名前のフォルダ）。シンボリックリンク（`work/` の中身を除く。たどらず、消さない）。`work` がフォルダでないとき（ファイル・リンク）。索引に載る本のフォルダの中の、一時ファイル以外（`book.epub`・`cover.*`・知らないファイル）。有効世代の `active.json`・`meta.json`・`library.json`・`settings.json`。フォルダの途中がリンクのとき：`sets/` か、有効世代のフォルダ自体が、シンボリックリンクのときは、何も消さない（たどった先を、消さない）。有効世代の `books/`・`userdata/` が、リンクのときは、その先を読まず、何も消さない（`failed` に数えて、ほかを続ける）。リンクの先が、データフォルダの外でも、外を消さないため（Codex の指摘〔PR #192〕：一覧を読む操作は、リンクをたどり、読んだ名前の型の検査では、親がリンクだと分からない）。データフォルダそのもの（`root`。アプリが渡す）は、リンクでもよい（利用者が、保存先を別のディスクへ移すために、リンクにすることがある）。
+- **失敗：** 消す操作や、一覧を読む操作（権限・入出力の失敗）が失敗しても、残りを続ける。失敗は `failed` に数える（`ENOENT`〔一覧を読むフォルダがない〕は、回収するものがないだけなので、数えない。フォルダであるべき名前が、ファイル・リンクのときは、一覧を読めないので、数える）。回収の失敗で、データフォルダを開くのを止めない。回収は、何度実行しても、同じ結果になる（消せなかったものは、次の起動で、もう一度消す）。
+- **戻り値に、名前・パスを入れない。** パスには利用者名が入る。件数だけを返す（呼ぶ側が、ログに残せる）。
+- **あえてやらなかったこと：** 消す前に、別の場所（ごみ箱・隔離フォルダ）へ退避すること（基本設計§6.4 は、回収と定める。退避の置き場の容量と、その片づけが、新しい仕事になる）。回収の失敗を、画面へ知らせること（利用者が直せることが、ない）。並べて（並列に）消すこと（回収は、起動時に1回で、件数が少ない。直列のほうが、失敗の数え方と、試験が、単純になる）。「同じ ID の再登録の前に、回収を完了する」（基本設計§6.4 の削除の行）：削除・取り込み（M2-08・M2-09）が、自分の本のフォルダの扱いとして、持つ。索引にある本の `book.epub`・`cover.*` が、あるかの検査（欠けた本の扱いは、蔵書の側の仕事）。
 
 ### 8.6 バックアップ（main/backup）
 
@@ -844,6 +1238,8 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 | 8 | spine が1項目以上あり、各 `itemref` が manifest を参照している | `CORRUPT` |
 | 9 | レイアウト：`rendition:layout` が package で `pre-paginated`、または spine の `itemref` の `properties` に `rendition:layout-pre-paginated` が1つでもある | `FIXED_LAYOUT` |
 | 10 | 書誌（タイトル、著者、言語、ページ進行方向、表紙）を読む。表紙は `properties="cover-image"` の項目 | 欠落は正常として扱う |
+
+3 の「ZIPとして開ける」は、まず、ファイルの先頭の 4 バイトが ZIP の署名（`PK\x03\x04`）かで分ける（M2-07a の決め。拒否用の本 F-11〔docs/05 §3.10〕の期待値は、これに従う）。署名がない（PDF など、ZIP でないファイル。空のファイルも）ときは `NOT_EPUB`（基本設計§7.1「非対応形式」）。署名はあるが、ZIP として開けない（途中で切れている、中央ディレクトリが壊れている）ときは `CORRUPT`（同「EPUBが破損している」）。署名があるだけでは、ZIP とは決めない。
 
 ### 9.3 保護の判定
 
@@ -937,7 +1333,32 @@ declare function createElectronPorts(api: ReaderApi): Ports;
 declare function createMemoryPorts(seed?: MemorySeed): Ports;   // UI試験用
 ```
 
-`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。
+`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。Electron 用（`createElectronPorts`）は M2 で作る。それまでは、`window.readerApi` の有無に関わらず、メモリ用を使う（M3-07b-2。本を取り込む画面〔M3-03〕がないので、蔵書は空のまま）。
+
+```ts
+interface MemorySeedBook {
+  book: Book;
+  epub?: Uint8Array;                        // 本の中身。`bookUrl` が `blob:` の URL にする。なければ、中身が空
+  userData?: BookUserData;                  // なければ、空（位置なし・しおりなし・注釈なし）
+}
+
+interface MemorySeed {
+  books?: MemorySeedBook[];                 // 蔵書（入れた順）
+  settings?: Settings;                      // なければ `DEFAULT_SETTINGS`（§13）
+  imports?: Record<string, ImportOutcome>;  // token ごとの、`importBooks` の結果
+  now?: IsoDateTime;                        // `clock` が返す日時。なければ、現在の日時
+  createEngine?: () => ReaderEngine;        // なければ、`createEngine` を呼ぶと例外（組み立ての誤りなので、Result にしない）
+}
+```
+
+**メモリ用のポートの振る舞い**（場所：`src/renderer/adapters/memory/`。データはメモリの中だけで、ファイルには書かない。基本設計§8.1）：
+
+- `StoragePort`：§5.2 の契約のとおり。`loadLibrary` は、蔵書を入れた順に返す（並び替えは UI の側。`domain/ordering.ts`）。`bookUrl` は、本ごとに1つの `blob:` の URL（同じ本には同じ URL。媒体の種類は `application/epub+zip`。蔵書にない本は、中身が空）。`deleteBook` は、その本の URL も使えなくする（取得すると失敗する）。`coverUrl` は、常に `null`（表紙の画像は持たない。必要になったタスクで足す）。`exportBackup`・`restoreBackup` は `IO`（バックアップに対応しない）。`dataFolderPath` は、メモリ上であることを示す固定の文字列。
+- `importBooks`：`imports` の表のとおりに、結果を返す。`imported` は、蔵書に加わり、空の読書データができる。`duplicate`・`rejected` は、蔵書を変えない。`imported` の本がすでに蔵書にあるときも、蔵書と読書データを変えない（読書データを、空に戻して失わないため）。表にない token と、使い済みの token（1回で無効。§5.3）は `VALIDATION`。1回の呼び出しに、同じ token が2つあるときと、無効な token が1つでも混ざるときも、全体を `VALIDATION` にして、有効な token も使わない。
+- `FilePort`：`pickEpubs`・`pickBackupZip`・`pickSaveTarget` は、利用者が取り消した（`CANCELLED`）。ダイアログの結果を決める仕組みは、使うタスクで足す（M3-04）。`fromDroppedFiles` は、ファイル名を token にする。`writeText` は成功する。
+- `ShellPort`：どちらも成功する。
+- `clock`・`newId`：`now` があれば固定の日時、なければ現在の日時。`newId` は UUID v4。
+- 値の受け渡し：シード（`MemorySeed`）も、`imports` の表も、読み込むときに複製する。同じシードを複数の試験で使い回しても、片方の操作がもう片方に影響しない。
 
 ### 11.2 サービス
 
@@ -949,9 +1370,17 @@ interface LibraryService {
 }
 
 interface ReaderService {
+  /** 本文を表示する要素（エンジンの入れ物）。UI が1回だけ置く。いつも同じ要素を返す（M3-07a） */
+  element(): HTMLElement;
   open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
-  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる
-  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える
+  close(): Promise<Result<void, AppError>>;          // 保留中の位置を保存してから閉じる（保存に失敗しても閉じる。M3-12a-1）
+  /** いまの設定を、エンジンへ渡す（設定や OS の外観が変わったとき。M3-07b-1）。エンジンがまだなければ、何もしない */
+  applySettings(): Promise<Result<void, AppError>>;
+  flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える。保留中の位置を保存して、結果を返す（M3-12a-1）
+  /** 開いている本を、1つ動かす（キー操作から。M3-10b）。本が開いていない・閉じ始めた・前の移動が終わっていないときは、何もしない */
+  move(move: EngineMove): Promise<void>;
+  /** 目次の項目を選んだとき、その場所（`TocItem.href`）へ動かす（M3-11b）。本が開いていない・閉じ始めたときは、何もしない。失敗は、書き込み先で知らせる */
+  goToHref(href: string): Promise<void>;
 }
 
 interface OpenedBook {
@@ -959,7 +1388,7 @@ interface OpenedBook {
   toc: TocItem[];
   userData: BookUserData;
   unresolvedHighlightIds: AnnotationId[];            // 位置不明
-  positionRestore: 'start' | 'restored' | 'failed';
+  positionRestore: PositionRestore;                  // ReaderEngine.open の戻り値（§5.4）を、そのまま渡す
 }
 
 interface PositionSaver {
@@ -968,6 +1397,15 @@ interface PositionSaver {
   setRestoring(restoring: boolean): void;
   flush(): Promise<Result<void, AppError>>;
 }
+
+// src/renderer/application/services/position-saver.ts（M3-12a-1）。本を開くたびに、その本のために1つ作る
+declare function createPositionSaver(deps: {
+  bookId: BookId;
+  storage: Pick<StoragePort, 'savePosition'>;
+  clock: () => IsoDateTime;               // `ReadingPosition.updatedAt` に入れる日時（`ports.clock`）
+  onSaved: () => void;                    // 保存に成功するたび
+  onFailure: (error: AppError) => void;   // 保存に失敗するたび
+}): PositionSaver;
 
 interface AnnotationService {
   addHighlight(input: { cfi: Cfi; text: string; color: HighlightColor; note: string }): Promise<Result<Highlight, AppError>>;
@@ -985,7 +1423,94 @@ interface ExportService {
 }
 ```
 
-**PositionSaver の規則（Q9）**：位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する。連続して変わり続けても、前回の保存から `POSITION_MAX_INTERVAL_MS` を超えたら必ず保存する。復元中（`setRestoring(true)` の間）の通知は捨てる。位置の解決に失敗して開いた本では、利用者が移動するまで保存しない（元のCFIを保つ）。
+**ReaderService の作り（M3-07a。場所：`src/renderer/application/services/reader-service.ts`）**：
+
+```ts
+/** ReaderService が、読書中の画面の状態を書き込む先。`state/reader-sink.ts` の `createReaderSink` が、readerStore と uiStore につなぐ */
+interface ReaderSink {
+  opened(book: Book, toc: TocItem[]): void;       // 本が開いた（前の本の状態は、初期値に戻す）
+  closed(): void;                                 // 本を閉じた
+  relocated(position: Relocation): void;          // 位置の通知（`cause` に関わらず、届いたまま）
+  sectionChanged(section: SectionInfo): void;     // 表示中の文書の組み方向・ページ進行方向
+  failed(error: AppError): void;                  // エンジンの `error` の通知
+  restoreFailed(): void;                          // 保存した位置が使えず、本文の先頭で開いた（M3-12a-1）
+  saveFailed(error: AppError): void;              // 位置の保存に失敗した（M3-12a-1）
+  saved(): void;                                  // 位置の保存に成功した。保存の失敗の通知が残っていれば消す（M3-12a-1）
+}
+
+declare function createReaderService(deps: {
+  ports: Ports;
+  sink: ReaderSink;
+  /** エンジンへ渡す、いまの設定。本を開く前と、`applySettings()` のたびに呼ぶ（M3-07b-1） */
+  renderSettings: () => RenderSettings;
+}): ReaderService;
+```
+
+- **層の決まり（D-02）：** `application` は `state` を import できない。サービスは、ストアを直接触らず、自分で定義した書き込み先の形（`ReaderSink`）に書く。つなぎ（`createReaderSink(stores)`。場所：`state/reader-sink.ts`）は、`state` に置く（`state` は `application` を import してよい）。`opened` は `readerStore.open`、`closed` は `readerStore.close`、`relocated` は `setPosition`、`sectionChanged` は `setSection`。`failed` は、`uiStore` の通知にする：`{ id: 'engine-error', code: error.code, detail: error.detail（あれば）, retryable: false, dismissible: true }`（通知の表示は M3-15）。位置の保存・復元の通知（M3-12a-1）：`restoreFailed()` は `{ id: 'position-restore-failed', code: 'POSITION_RESTORE_FAILED', retryable: false, dismissible: true }`、`saveFailed(error)` は `{ id: 'position-save-failed', code: error.code, detail: error.detail（あれば）, retryable: true, dismissible: false }`（UI設計書§3.2：消えるのは保存が成功したときだけ）、`saved()` は `id: 'position-save-failed'` の通知を消す。
+- **エンジンは、`ports.createEngine()` で、はじめて要るとき（`element()` か `open`）に1つだけ作る。** 以後、同じものを使う（アダプタの入れ物は、本を開くたびに作り直さないので、`element()` は、いつも同じ要素を返す。UI は、1回だけ置けばよい。§5.4）。エンジンを作れない組み立て（`MemorySeed.createEngine` がない）は、組み立ての誤りなので、例外のまま通す。
+- **`open(bookId)`：** ① `storage.loadLibrary()` で、蔵書にその本があるかを調べる（なければ `NOT_FOUND`。エンジンを呼ばない）。② `storage.loadUserData(bookId)` を読む。③ 前の本が開いていれば、閉じる（`close` と同じ手順）。閉じるのに失敗しても、次の本は開く（失敗は `sink.failed` で知らせる）。④ エンジンの通知を聞き始め、`engine.applySettings(renderSettings())` で、いまの設定を渡してから、`engine.open(storage.bookUrl(bookId), options)` を呼ぶ（最初の表示から、設定どおりに出る）。保存した位置があれば（`userData.position` が `null` でない）、その `cfi` を `options.lastLocation` に渡し、なければ `options` を渡さない。`applySettings` が例外を出したときも、`open` の失敗と同じに扱う（`ENGINE`）。⑤ 成功したら、この本の `PositionSaver` を作り、`setRestoring(true)` にして、`sink.opened(book, toc)` を呼び、開いている最中に届いた通知を、届いた順に sink へ渡す（位置の通知〔`relocate`〕は、`PositionSaver.onRelocate` にも渡すが、復元中なので、保存されない）。渡し終えたら、`setRestoring(false)` にする。そのあとの通知は、そのまま渡す（位置の通知は、`PositionSaver.onRelocate` にも渡す）。`positionRestore` が `'failed'` なら、`sink.restoreFailed()` を呼ぶ。失敗したら、聞くのをやめ、sink は呼ばない（読書の画面の状態は、閉じたまま）。戻り値は `OpenedBook`（`unresolvedHighlightIds` は、M4 まで空）。失敗は、`loadLibrary`・`loadUserData`・`engine.open` の `AppError` を、そのまま返す。エンジンが例外を出したときは、`ENGINE`（`detail`：例外の名前とメッセージ）にする。**エンジンを呼ぶ前にわかる失敗（①②）は、前の本を閉じる前に調べる**ので、そのときは、前の本が開いたまま残る。③以降（前の本を閉じたあと）に失敗したときは、前の本は戻らない（アダプタの `open` も、前の本を先に閉じる。§5.4）。
+- **`close()`：** 聞くのをやめ、`PositionSaver.flush()` で保留中の位置を保存し、`sink.closed()` を呼び、`engine.close()` を呼ぶ。保存の失敗は、`PositionSaver` が `sink.saveFailed` で知らせるので、`close` の戻り値には入れず、閉じる手順は先へ進める。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめること、位置の保存、`sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。前の本を閉じるとき（`open` の③）も、同じ手順で、位置を保存する。
+- **`flush()`：** 本が開いていれば、`PositionSaver.flush()` を呼んで、その結果を返す（保存に失敗したら、その `AppError`。同じ失敗は、`sink.saveFailed` でも知らせている）。本が開いていなければ、何もせず成功。`open`・`close` と同じ列に並べる（開いている最中の本の保存は、開き終わってから）。終了の依頼（M3-12b が、main の終了の通知から呼ぶ）と、通知帯の［再試行］（M3-15）が使う。
+- **`move(move)`（M3-10b）：** 本が開いていて（保存の仕組みがある間。閉じ始めたら、ない）、前の `move` が終わっているときだけ、エンジンの同名の操作（`next`・`prev`・`nextSection`・`prevSection`）を呼び、終わるまで待つ。本が開いていないとき（開いている最中も）と、前の `move` が終わっていないときは、何もせずに戻る（押しっぱなしの繰り返しで、頁めくりが溜まらない）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）の失敗にして、`sink.failed` で知らせる（キー操作には、結果を受け取る呼び出し側がない）。`open`・`close` の列には並べない（開いている最中の移動は、捨てる。閉じ始めたあとに、エンジンの列〔§5.4〕が、動いている移動の終わりを待ってから閉じる）。本の端で「進む」を呼んだときの守り（スクロール表示で、例外が出て移動が止まる不具合。#107）は、アダプタの仕事で、ここには持たない（持つと、アダプタを差し替えたとき、二重になる）。
+- **`goToHref(href)`（M3-11b）：** 本が開いていて（保存の仕組みがある間。閉じ始めたら、ない）、エンジンの `goToHref(href)` を呼び、終わるまで待つ。本が開いていないとき（開いている最中も）は、何もせずに戻る。`move` と違い、前の移動が終わっていなくても、捨てずに、呼んだ順に、エンジンへ渡す（目次の項目は、押しっぱなしで溜まる操作ではなく、選んだ場所へは、必ず動かしたい。動く順序は、アダプタの列〔§5.4〕が守る）。エンジンが `err` を返したら、その `AppError`（移動先が本にないときは `NOT_FOUND`）を、例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）の失敗にして、`sink.failed` で知らせる（目次の項目を選ぶ側に、結果を受け取る場所がない）。成功は、何も知らせない（移動先は、位置の通知〔`relocate`〕が伝える）。`open`・`close` の列には並べない（`move` と同じ）。呼んだ側へは、例外を返さない。
+- **`open` と `close` は、呼んだ順に、1つずつ処理する。** `open` の途中で `close` を呼ぶと、`open` が終わってから閉じる。操作が重なっても、表示と状態が食い違わないため。アダプタの列（§5.4）と同じ考え方を、サービスの側にも持つ（アダプタを差し替えても、状態が重ならない）。
+- **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。`relocate` は、`PositionSaver.onRelocate` にも渡す（M3-12a-1）。
+- **`applySettings()`（M3-07b-1）：** エンジンがまだなければ、何もせず成功（エンジンを作らない。開くときに、そのときの設定を渡す）。あれば、`engine.applySettings(renderSettings())` を、すぐ呼ぶ（呼び出しの列には並べない。アダプタが、自分の列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。§5.4）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す。
+- **UI が守る順序：** アダプタは、本文の色・文字を、入れ物（`element()` の要素）が置かれた場所の CSS の変数から読むので、UI は、`element()` を `reader-view` に置いてから `open` を呼ぶ（置く前だと、`ENGINE` の `error`〔テーマの変数が読めなかった〕が届き、本文の色が当たらない）。蔵書の画面から本を開く手順（M3-03）は、画面を切り替え、置かれるのを待ってから、`open` を呼ぶ。
+
+**設定のつなぎ（M3-07b-1）**：
+
+```ts
+// src/renderer/application/render-settings.ts
+declare function toRenderSettings(settings: Settings, systemIsDark: boolean): RenderSettings;
+
+// src/renderer/ui/settings-effects.ts
+declare function startSettingsEffects(deps: {
+  stores: Pick<Stores, 'settings'>;
+  readerService: Pick<ReaderService, 'applySettings'>;
+  root: Pick<HTMLElement, 'dataset'>;       // `<html>`
+  appearance: SystemAppearance;             // `matchMedia(DARK_APPEARANCE_QUERY)`
+  onFailure: (error: AppError) => void;     // `applySettings` の失敗の知らせ先（`createReaderSink(stores).failed`）
+}): () => void;                             // 返す関数で、すべての購読をやめる
+```
+
+- **`toRenderSettings`：** `theme` は `resolveTheme(settings.theme, systemIsDark)`（§11.4。`system` のときだけ、OS の外観で決まる）。`fontFamily`・`fontScale`・`lineHeight`・`margin` は、そのまま。`flow` は `settings.horizontalFlow`（縦書きの固定は、アダプタの仕事。§5.4）。
+- **`startSettingsEffects`：** ① 起動時に、OS の外観を `settingsStore.appearance` に入れ（`matches` が真なら `dark`）、設定のテーマを `<html data-theme>` に当てる（`applyThemePreference`）。② OS の外観が変わるたびに、`settingsStore.appearance` を入れ直す（設定が `system` でなくても聞く。エンジンへ渡す `RenderSettings` が、`appearance` から決まるため）。③ `settingsStore` の `settings` か `appearance` が変わるたび（同じ値を入れ直しただけのときは、呼ばない）、`settings.theme` が変わっていれば、前の `applyThemePreference` の返り値を呼んでから、つけ直し、`readerService.applySettings()` を呼ぶ。失敗（`Result` の失敗）は、`onFailure` に渡す。④ 返す関数は、③の購読と、②の聞き手と、最後の `applyThemePreference` の返り値を解く。`<html data-theme>` は、そのまま残す。
+- **`renderSettings` の組み立て（`mountApp`。M3-07b-2）：** `() => toRenderSettings(settings.getState().settings, settings.getState().appearance === 'dark')`。
+
+あえてやらなかったこと：
+- `ReaderService` が `settingsStore` を読むこと。`application` は `state` を import できない（D-02）。読み取りの関数（`renderSettings`）を、組み立てる側から渡す。
+- 設定が変わるたびに、エンジンへ渡す前に、まとめる（遅らせる）こと。連続する変更（スライダーなど）の扱いは、設定の画面を作る M3-14 で、必要なら足す。ここで遅らせると、試験が時間に頼る。
+- 設定のテーマが固定のとき、OS の外観の変化では、エンジンへ渡す値が変わらないなら、渡さないこと。渡す値を、ここでも組み立てて比べる仕事が増える。OS の外観が変わるのは日に数回で、同じ内容を当て直しても、位置は動かない（アダプタが戻す）。
+- `applySettings` の失敗を、サービスが `sink.failed` へ流すこと。呼んだ側が、結果を持っている（失敗を握りつぶす呼び出しは、この組み立てだけ）。サービスが流すと、呼び出し側の処理と二重になる。
+
+**偽エンジン（M3-07a。場所：`src/renderer/adapters/fake-engine/fake-engine.ts`）**：アプリケーション層の単体試験で使う、`ReaderEngine` の作り物。
+
+- `new FakeEngine(options?)`：`options.element`（`element()` が返す要素。単体試験は DOM を持たないので、渡されなければ、`element()` は例外）、`options.toc`・`options.positionRestore`（`open` が成功で返す値。既定は、空の目次と `'start'`）、`options.onOpen`（`open` の結果を、試験が決める。失敗を返す、終わる時機を決める、など。既定は成功）、`options.onClose`（`close` の中身を、試験が決める。例外を出す、など。既定は何もしない）。
+- `calls`：呼ばれた操作を、呼ばれた順に記録する（操作の名前と引数）。`emit(event)`：購読者へ、通知を、同期的に届ける。`subscriberCount`：いま聞いている数。
+- 移動・頁めくり・`applySettings` は、呼ばれたことを記録して、成功を返す。使わない操作（注釈・検索・`compareCfi`）は、呼ばれたら例外（黙って空を返すと、作り忘れに気づけない。アダプタと同じ決まり）。
+
+あえてやらなかったこと：
+- サービスが、`Stores` を直接受け取ること。`application` から `state` への import になり、D-02 に反する（型だけの import でも、依存の向きが逆になる）。
+- 通知を、サービスの `subscribe` で UI に渡して、UI がストアにつなぐこと。UI が、ストアとサービスの両方を見る仕事が増える。書き込み先を1つ決めて、サービスが書くほうが、つなぐ場所が1か所になる。
+- `move` を、`open`・`close` と同じ列に並べること。押しっぱなしで、キーの繰り返し（秒 30 回ほど）が、そのまま、頁めくりの列になり、キーを離したあとも、頁がめくれ続ける。移動の1回は、頁めくりの動きが終わるまでかかるので、終わっていなければ、捨てる。押した回数と、動いた回数は、押しっぱなしでは合わないが、1回ずつ押すときは合う（動きが終わるより早く、続けて押したときだけ、捨てる）。
+- `move` が、成功・失敗を返すこと。呼ぶのは、キーを受ける側で、結果を使う場所がない。失敗は `sink.failed` で、通知にする。
+- 偽エンジンの `element()` が、DOM を使って要素を作ること。単体試験は Node 環境で、DOM を置かない。要素が要る試験は、実際のアダプタを使う UI 試験の仕事。
+- `open` が失敗したとき、前の本を開き直すこと。アダプタが、`open` の初めに、前の本を閉じるので、戻せない。代わりに、エンジンを呼ぶ前にわかる失敗（蔵書にない・読書データが読めない）は、前の本を閉じる前に調べて、前の本をそのまま残す。
+
+**PositionSaver の規則（Q9。SP-02 ④⑦）**：保存の対象は、`Relocation.cause` が `user`（見えている範囲の始点）と `jump`（移動先の始点）の通知だけ（§5.4「通知の種類と、保存の対象」）。保存する値は、その `Relocation` の `cfi`・`progress`・`chapterTitle` と、保存を始める時刻（`clock()`）を `updatedAt` にした `ReadingPosition`。`restore` と `layout` の通知は、保存せず、保存済みの位置を保つ。位置が変わってから `POSITION_DEBOUNCE_MS` 後に保存する（変わるたびに、待ち直す）。変わり続けても、最初の未保存の変更から `POSITION_MAX_INTERVAL_MS` を超えては待たない（FR-NAV-04：強制終了で戻る位置は、最大5秒前まで。待ち時間の2つは、別々のタイマーで数える）。復元中（`setRestoring(true)` の間）に届いた通知は、`cause` に関わらず捨てる（復元中は画面の操作を受け付けないので、起きないはずの取りこぼしの保険）。保留中の位置には、触れない。ただし、復元の終わりを `view.init` の完了で区切るだけでは足りない（そのあとにも `anchor` が届く）ので、保存の対象は、`cause` で決める。位置の解決に失敗して開いた本も、復元の通知（`restore`）は保存しないので、利用者が移動する（`user`・`jump`）まで、元のCFIを保つ。
+
+保存の手順（M3-12a-1）：
+- 書き込みは1つずつ、位置が変わった順に行う（前の書き込みの終わりを待つ。古い位置が、新しい位置を上書きしない）。成功のたびに `onSaved()` を呼ぶ。
+- 失敗したら、その位置を保留に戻す。ただし、それより新しい位置を受けていたら（保留にあっても、待ち時間が過ぎて書き込みの列に入っていても、すでに書けていても）、戻さずに捨てる（古い位置を戻すと、新しい位置のあとに書き直して、最新の位置を上書きする）。位置には、受けた順の番号をつけて、失敗した位置が、いちばん新しいかを調べる。`onFailure(error)` を呼ぶ。待ち時間を延ばす再試行はしない。次の位置の変更か、`flush()` で、もう一度書く。`savePosition` が例外を出したときも（ポートの契約違反）、`IO`（`detail`：例外の名前とメッセージ）の失敗として同じに扱う。
+- `flush()`：2つの待ち時間をやめ、進行中の書き込みの終わりを待ち、保留中の位置があれば書いて、その結果を返す（失敗なら、その `AppError`）。保留中の位置がなければ、成功を返す。失敗のとき、`onFailure` も呼ぶ（呼ぶ側は、結果と `onFailure` のどちらか1つで知ればよい）。
+
+あえてやらなかったこと：
+- 保存の失敗が続くときの、待ち時間を延ばす再試行（バックオフ）。利用者の操作（位置の変更）と終了（`flush`）が、再試行の機会として十分で、タイマーを増やすと、試験が時間に頼る。
+- 直前に保存した位置と同じなら、書かないこと。同じ位置が続けて来るのは、利用者が行き来したときだけで、書き込みは数秒に1回に収まる。比べる仕事のほうが多い。
+- `updatedAt` を、位置が変わった時刻にすること。保存を始める時刻にしておけば、書き込みの順序と時刻の順が一致する。
+- 閉じた（`flush` を終えた）あとの通知を、受け付けない仕組み。`ReaderService` が、閉じる前に聞くのをやめるので、届かない。
+- 同じ本を開いたまま `open` し直すとき、前の本を閉じて保存したあとで、読書データを読み直すこと。読むのは、前の本を閉じる前（読めなかったときに、いまの本を開いたままにするため）。画面の遷移（蔵書 → 読書）は、先に `close` するので、保存したばかりの位置より古い位置で開くことは、ない。
 
 **注釈の保存の規則**：保存が成功してから描画と一覧に反映する（基本設計§7.3）。失敗したら入力を保持し、再試行できる。再試行は同じIDで送る。
 
@@ -1002,6 +1527,306 @@ interface ExportService {
 
 - ストアは表示用の状態だけを持つ。保存はサービスを通す。
 - エンジンのインスタンスはストアに入れない（`ReaderService` が持つ）。
+
+**作り方**（場所：`src/renderer/state/`。M3-01b。ライブラリは Zustand 5系。版は基本設計§9）：
+
+- ストアごとに、作る関数を1つ持つ（`createLibraryStore`・`createReaderStore`・`createAnnotationStore`・`createSearchStore`・`createSettingsStore`・`createUiStore`）。`zustand/vanilla` の `createStore` で作り、`StoreApi` を返す。`createStores(initial?)` が、6つをまとめて作る（`Stores`）。`initial` は、起動時に読んだ設定（`settings`）、OS の外観（`appearance`）、最初の画面（`screen`）を渡す。モジュールの中には、ストアのインスタンスを持たない。`main.tsx` が起動時に1組を作って、UI に渡す（React への渡し方は M3-07）。サービスが書く先（`ReaderSink`。§11.2）へのつなぎは、`state/reader-sink.ts` の `createReaderSink(stores)`（M3-07a）。
+- 状態と操作を、1つの型（`<名前>State`）に入れる。操作は、取り出して単独で呼べるように、プロパティの形（`open: (book, toc) => void`）で宣言する（メソッドの形にすると、`useStore(store, (state) => state.open)` が、lint の `unbound-method` に止められる）。
+- 操作は、状態を置き換えるだけにする。保存・通信・エンジンの呼び出しは、サービスの仕事（§11.2）。値は、受け取った参照のまま持ち、複製しない。配列は、書き換えずに、新しい配列で置き換える。
+- 採らなかった方式：(1) モジュールの中に、ストアを1つだけ持つ書き方。試験が、前の試験の状態を引きずり、並べる順で結果が変わる。(2) immer などの更新用の依存。置き換えるのは、小さい配列と値だけで、依存を増やす理由がない。
+
+**M3-01b で作る中身**（リーダーに要るものだけ。ほかは、使うタスクで足す）：
+
+| ストア | 状態（初期値） | 操作 |
+|---|---|---|
+| `readerStore` | `book: Book \| null`（`null`）、`toc: TocItem[]`（`[]`）、`position: Relocation \| null`（`null`。最後に届いた位置の通知。保存の対象かどうかは `cause`。§5.4）、`section: SectionInfo \| null`（`null`。表示中の文書の組み方向とページ進行方向）、`selection: EngineSelection \| null`（`null`）、`panel: ReaderPanel \| null`（`null`）、`unresolvedHighlightIds: AnnotationId[]`（`[]`） | `open(book, toc)`：本と目次を入れ、ほかを初期値に戻す。`close()`：すべて初期値に戻す。`setPosition`・`setSection`・`setSelection`・`setUnresolvedHighlightIds`：値を置き換える。`openPanel(panel)`：別のパネルが開いていれば、置き換える（同時に開くのは1つ。UI設計書§3.2）。`closePanel()`。`togglePanel(panel)`：開いているパネルと同じなら閉じ、違えば開く |
+| `settingsStore` | `settings: Settings`（`DEFAULT_SETTINGS` の複製）、`appearance: 'light' \| 'dark'`（`'light'`。OS の外観） | `setSettings(settings)`・`setAppearance(appearance)`：置き換える |
+| `uiStore` | `screen: 'library' \| 'reader' \| 'data'`（`'library'`）、`notices: Notice[]`（`[]`） | `showScreen(screen)`。`pushNotice(notice)`：同じ `id` があれば、同じ位置で置き換える。なければ、末尾に足す。`dismissNotice(id)`：消す。`id` がなければ、何もしない |
+| `libraryStore`（形だけ） | `books: Book[]`（`[]`）、`filter: string`（`''`）、`importing: boolean`（`false`）、`lastImport: ImportOutcome[] \| null`（`null`） | なし（M3-03・M3-04 で足す） |
+| `annotationStore`（形だけ） | `bookmarks: Bookmark[]`（`[]`）、`highlights: Highlight[]`（`[]`） | なし（M4 で足す。保存待ち・未保存の項目も、そのときに足す） |
+| `searchStore`（形だけ） | `query: string`（`''`）、`generation: number`（`0`）、`progress: { done: number; total: number } \| null`（`null`） | なし（M5 で足す。結果と選択中の結果は、`SearchHit`（§10.1）を作るときに足す） |
+
+```ts
+/** 同時に開くパネルは1つ。S-02a〜e（UI設計書§3.2） */
+type ReaderPanel = 'toc' | 'bookmarks' | 'annotations' | 'search' | 'settings';
+
+/** 通知帯（UI設計書§3.2、§8）。文言は、コードから `ui/messages.ts` が引く */
+type NoticeCode = AppErrorCode | 'POSITION_RESTORE_FAILED' | 'LINK_NOT_FOUND' | 'EXTERNAL_OPEN_FAILED';
+interface Notice {
+  id: string;            // 通知を区別する（同じ id は、置き換える）
+  code: NoticeCode;
+  detail?: string;       // 理由
+  retryable: boolean;    // ［再試行］を出す
+  dismissible: boolean;  // 閉じられる
+}
+```
+
+`uiStore` の `dialog`（D-01〜D-04）と `focusReturn`（フォーカスの戻り先）は、ダイアログとパネルを作るタスク（M3-04・M3-05・M3-10）で、必要な形を決めて足す（DOM の要素そのものは、ストアに入れない）。
+
+### 11.4 テーマ（M3-02）
+
+UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-theme>` で切り替える。規則の選択子は、`:root` に限らず `[data-theme]` にして、`data-theme` を持つ要素の中でも、同じ変数が効くようにする（M3-06c-1。エンジンが、入れ物の中に、テーマを指定した要素を作って、変数を読む。§5.4「`applySettings`」）。
+
+| 場所 | 中身 |
+|---|---|
+| `renderer/styles/tokens.css` | 色の変数（`--color-*`、`--color-highlight-*`）と、文字の変数（`--font-*`）。テーマごとの規則（`[data-theme='dark']` など。`<html>` に限らず、`data-theme` を持つ要素に効く。`<html>` に属性がないときは、ライト）。値を持つのは、このファイルだけ |
+| `renderer/styles/base.css` | `html`・`body` の文字・背景。`tokens.css` の変数だけを使う |
+| `renderer/styles/index.css` | 上の2つを、この順に読み込む。`main.tsx` が読み込む |
+| `renderer/domain/theme.ts` | `resolveTheme(preference: ThemePreference, systemIsDark: boolean): Theme`。`system` のときは、`systemIsDark` が真なら `dark`、偽なら `light`。ほかは、渡された値を返す |
+| `renderer/ui/theme.ts` | `applyThemePreference(root: Pick<HTMLElement, 'dataset'>, preference: ThemePreference, appearance: SystemAppearance): () => void`。`root.dataset.theme` に、決めたテーマを入れる。設定が `system` のときだけ、`appearance` の `change` のたびに、決め直す（`light`・`dark`・`sepia` のときは、聞かない）。返す関数で、聞くのをやめる。`SystemAppearance` は、`MediaQueryList` のうち、`matches` と、`change` の `addEventListener`・`removeEventListener` だけの型。実物の `MediaQueryList` を、そのまま渡せる。`DARK_APPEARANCE_QUERY`（`'(prefers-color-scheme: dark)'`）も、ここから出す |
+| `renderer/main.tsx` | 起動時に、`index.css` を読み込み、ポートと、設定と、DOM の部品を渡して `mountApp` を呼ぶ（§11.5）。テーマの適用と、設定の反映は、`startSettingsEffects`（§11.2）が受け持つ |
+
+あえてやらなかったこと：
+
+- テーマを、React の状態にして、部品へ渡すこと。色の変数と `data-theme` で足りる。状態にすると、テーマを変えるたびに、画面の全体が描き直される。
+- OS の外観を、CSS の `prefers-color-scheme` だけで切り替えること。設定の「ライト」「セピア」を、OS の外観より優先できなくなる。
+- 色の値を、TypeScript の定数にも持つこと。値の置き場所が2つになり、食い違う。試験は、CSS を読んで、値と、コントラスト比を確かめる。
+- `applyThemePreference` の引数を、`HTMLElement`・`MediaQueryList` そのままの型にすること。単体試験は Node 環境で動き（DOM を置かない。`vitest.config.ts`）、作り物を渡すのに、型の読み替え（`as`）が要る。使う部分だけの型にすれば、実物は、そのまま渡せ、作り物も、読み替えなしで渡せる。
+- テーマの規則の選択子を、`:root[data-theme='dark']` のまま、エンジンが、`<html>` の属性を読むこと。エンジンへ渡すテーマ（`RenderSettings.theme`）と、`<html>` の属性が、別々に決まるので、渡す順序で、色が食い違う。選択子を `[data-theme]` にすれば、エンジンは、渡されたテーマだけで色を決められる。
+- 描画の前に、`index.html` のインラインのスクリプトで、テーマを決めること。CSP の `script-src 'self'` を緩める必要がある（CLAUDE.md の必ず守ること6）。起動の一瞬の色は、ここでは扱わない（ウィンドウを作る側〔main〕の課題）。
+
+### 11.5 アプリの殻と S-02 の骨組み（M3-07b-2）
+
+| 場所 | 中身 |
+|---|---|
+| `renderer/ui/app.tsx` | `mountApp(container, deps)`：ストア・窓口・設定の反映を組み立て、React の根を作って、`App` を描く。`App`：`uiStore.screen` が `reader` なら `ReaderScreen`。`library`・`data` は、作るタスク（M3-03・M3-16）まで、仮の表示（`data-testid="hello"` の見出し。既存の UI 試験・E2E が、これを目印にしている。M3-03 が、S-01 に置き換えて、試験を直す） |
+| `renderer/ui/reader-actions.ts` | `createReaderActions({ stores, readerService, sink })`：画面をまたぐ操作。`openBook`・`backToLibrary` |
+| `renderer/ui/reader-screen.tsx` | `ReaderScreen`：S-02 の骨組み（上部バー、本文の領域、下部の進捗）。画面が出ている間だけ、キー操作（`installReaderKeys`）を受ける（M3-10b） |
+| `renderer/ui/reader-keys.ts` | `installReaderKeys`：`document` の `keydown` を受け、規則（§11.6）で操作を決め、窓口の `move` につなぐ。`keyInputOf`・`keyTargetOf`：イベントと要素から、規則への入力を作る（M3-10b） |
+| `renderer/styles/reader.css` | S-02 の配置と色。色は `var(--color-*)` だけ。`index.css` が読み込む |
+| `renderer/main.tsx` | 組み立ての根。ポート（メモリ用に、`createEngine: () => new FoliateEngine()` を渡す）・設定（`DEFAULT_SETTINGS`。保存した設定を読むのは M3-14）・`document.documentElement`・`matchMedia(DARK_APPEARANCE_QUERY)` を渡して、`mountApp` を呼ぶ |
+
+```ts
+interface AppDeps {
+  ports: Ports;
+  settings: Settings;                      // 起動時の設定
+  root: Pick<HTMLElement, 'dataset'>;      // `<html>`。`data-theme` を入れる先
+  appearance: SystemAppearance;            // `matchMedia(DARK_APPEARANCE_QUERY)`
+}
+
+interface MountedApp {
+  stores: Stores;
+  readerService: ReaderService;
+  actions: ReaderActions;
+}
+
+declare function mountApp(container: HTMLElement, deps: AppDeps): MountedApp;
+
+interface ReaderActionsDeps {
+  stores: Pick<Stores, 'ui'>;
+  readerService: Pick<ReaderService, 'open' | 'close'>;
+  sink: Pick<ReaderSink, 'failed'>;
+  /** 渡した更新を、描画が終わるまで終えてから戻る。実物は React の `flushSync`。 */
+  flush: (update: () => void) => void;
+}
+
+interface ReaderActions {
+  openBook: (bookId: BookId) => Promise<Result<OpenedBook, AppError>>;
+  backToLibrary: () => Promise<void>;
+}
+
+declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
+```
+
+- **`mountApp` の組み立て：** ① `createStores({ settings })`。② `sink = createReaderSink(stores)`（§11.2）。③ `readerService = createReaderService({ ports, sink, renderSettings })`。`renderSettings` は、`settingsStore` の、いまの設定と外観から、`toRenderSettings`（§11.2）で作る。④ `startSettingsEffects({ stores, readerService, root, appearance, onFailure: sink.failed })`。⑤ `createReaderActions({ stores, readerService, sink, flush: flushSync })`。⑥ `createRoot(container).render(<App … />)`。`App` に、`stores`・`readerService`・`actions` を渡す。
+- **`openBook(bookId)`（画面をまたぐ操作。蔵書の画面から呼ぶ）：** ① 画面を `reader` に切り替え、描画が終わるのを待つ（`flush` の中で `showScreen('reader')`。`ReaderScreen` が、`readerService.element()` を `reader-view` に置く）。② `readerService.open(bookId)`。エンジンは、置かれた場所から色の変数を読むので、置いたあとに開く（§11.2「UI が守る順序」）。③ 失敗したら、画面を `library` に戻し、失敗を `sink.failed` で通知にして、`Result` も返す（読書の画面を、空のまま残さない）。
+- **`backToLibrary()`：** ① `readerService.close()`。② 失敗したら、`sink.failed` で通知にする（片付けは済んでいるので、戻る）。③ 画面を `library` に切り替える。閉じ終わってから切り替えるのは、`reader-view` が先に取り除かれると、エンジンの入れ物が、開いたまま外れるため。
+
+**`ReaderScreen`（S-02。UI設計書§3.2）：**
+
+| 部品 | 要素と `data-testid` | 中身 |
+|---|---|---|
+| 全体 | `reader-screen` | 縦に3つ並べる（上部バー・本文の領域・下部の進捗）。画面いっぱいの高さ |
+| 上部バー | `header`、`reader-top-bar` | `back-to-library`（［← 蔵書］。ボタン）と、`book-title`（書名。`h1`）、`open-toc`（［目次］。ボタン。M3-11a。押されている状態を `aria-pressed` で示す）。ほかのパネルを開くボタン（`open-bookmarks` など）は、各パネルを作るタスクが、パネルと一緒に足す |
+| 本文の領域 | `main`、`reader-view` | `readerService.element()` を、1回だけ置く（残りの高さを使う）。置いたまま、画面を離れるまで動かさない（動かすと、本文の iframe が作り直される） |
+| 下部の進捗 | `footer`、`reader-progress-bar` | `chapter-title`（章名）と、`progress`（進捗）。「章名 ─ 42%」の形 |
+| パネル（M3-11a） | `aside`、`reader-panel`（`data-panel`） | `readerStore.panel` が、中身のある種類（いまは `toc`）のときだけ出す。本文の領域に、右端から重ねる（下の「パネル」） |
+
+- **進捗：** `readerStore.position` の `progress`（0〜1）を、百分率に丸めた整数に、`%` を付ける。位置の通知がまだないときは `0%`。
+- **章名：** `readerStore.position` の `chapterTitle`。`null`（目次にない節）や、位置の通知がまだないときは、空。
+- **書名：** `readerStore.book` の `title`。本がまだないときは、空。
+- **色・文字：** 色は `var(--color-*)` だけ（上部バーと下部の進捗は `--color-surface`、本文の領域は `--color-bg`、文字は `--color-text`〔進捗は `--color-text-sub`〕、境界は `--color-border`）。UI の文字は `--font-size-ui`（13px）、進捗は `--font-size-sub`（12px）。フォーカス枠は、`--color-accent` の2pxの線（UI設計書§6.4。マウス操作のときも消さない）。
+- **寸法：** 画面の幅いっぱい。上部バーと下部の進捗は、内容の高さ（上部バー 40px、下部の進捗 28px）で、本文の領域が、残りを使う。
+- **パネル（M3-11a。`ui/reader-panel.tsx`・`ui/toc-panel.tsx`）：**
+  - `ReaderPanelHost`（props：`stores`、`readerService`）：`readerStore.panel` を見て、中身を作ってある種類（いまは `toc`）のときだけ、`aside`（`reader-panel`、`data-panel` に種類）を出し、その中に、種類ごとの部品を置く。中身が無い種類（`bookmarks` など。作るタスクまで）のときは、何も出さない。`togglePanel` で、ストアの状態は、それらの種類にもなれるが、見た目は変わらない（開く手段だけがあって、中身が空の枠を、先に出さない。ほかのパネルのキーは、パネルを作るタスクがつなぐ）。
+  - 配置：`ReaderScreen` の中の、`main` のあと、`footer` の前。`position: absolute` で、上部バーの下・下部の進捗の上の、右端に、幅 320px で重ねる。上部バー・下部の進捗の高さは、CSS の変数（`--reader-top-bar-height`〔40px〕・`--reader-progress-bar-height`〔28px〕）で1か所に決め、パネルの位置も、それを使う。本文の領域（`reader-view`）は、動かさず、縮めない。背景は `--color-surface`、左の境界は `--color-border` の 1px、文字は `--color-text`。中身が長いときは、パネルの中で縦にスクロールする（`overflow-y: auto`）。
+  - `TocPanel`（props：`toc: TocItem[]`、`currentLabel: string | null`、`onSelect: (href: string) => void`）：見出し「目次」（`h2`）と、入れ子の一覧（`nav` の中の `ul`・`li`）。項目は、ボタン（`button`、`type="button"`、`toc-item`。`data-depth` に階層。最上位が 1）。押す（キーボードでは、フォーカスして `Enter`・`Space`）と、`onSelect(項目の href)` を呼ぶ（M3-11b）。一覧の字下げは、階層ごとに 16px。`toc` が空なら、一覧の代わりに `toc-empty`（「目次がありません」）。
+  - 項目を選ぶ（M3-11b）：`ReaderPanelHost`（props：`stores`、`readerService: Pick<ReaderService, 'goToHref'>`）が、`onSelect` を `readerService.goToHref(href)` につなぐ（結果は待たない。失敗は、窓口が、通知〔`sink.failed`〕で知らせる）。選んでも、パネルは閉じない（続けて、別の項目を選べる）。階層も変えない。強調は、位置の通知の章名で決まる（現在の章の規則。下）ので、選んだ項目に移るとは限らない（別の章から節へ移ったあと、移動前の頁の先頭を指す組み直しの通知が、あとから届くことがある。#183）。マウスで押したとき、項目にフォーカスは移さない（`mousedown` の既定の動作を止める）。ボタンにフォーカスがあると、`Space` は、キー操作の規則〔§11.6〕で、頁をめくらず、そのボタンを押す。マウスで選んだあとに `Space` で読み進めると、同じ場所へ、移り直してしまうため。キーボードで項目に移った（`Tab`）ときは、ボタンのふつうの動作のまま、フォーカスは、項目に残る（本文へ戻す規則は M3-10c）。
+  - 現在の章：`currentLabel`（`readerStore.position.chapterTitle`）と同じ `label` の、読む順（深さ優先）で最初の項目に、`aria-current="true"` を付ける。`null` なら、どれにも付けない。強調は、太字と、左の 3px の線（`--color-accent`）。
+  - ［目次］ボタン：`readerStore.panel === 'toc'` のとき `aria-pressed="true"`。押すと `togglePanel('toc')`。キー `Cmd+1` も、同じ `togglePanel('toc')`（上の「キー操作のつなぎ」）。
+  - あえてやらなかったこと：項目の `href` で、現在の章を決めること（位置の通知に `href` を持たせると、通知の型が変わり、アダプタと全試験に波及する。同名の項目が並ぶ本が実際に出たら足す）。項目を選んだあとに、パネルを閉じること（UI設計書§3.2「項目を選ぶと移動し、パネルは開いたまま」）。項目を選んだあとに、フォーカスを本文へ戻すこと（フォーカスの規則は M3-10c）。項目の見た目を、ボタンの既定（枠・背景・中央そろえ）のままにすること（一覧の見た目は、M3-11a のまま変えない。画像比較の基準画像を、これ以上作り直さないため）。パネルを、本文の領域の外側に並べて、本文を縮めること（本文の幅が変わると、組み直しの通知が起きる）。開いたときに、フォーカスをパネルへ移すこと（フォーカスの規則は M3-10c）。パネルの閉じるボタン（開くボタンとキーで閉じる。`Esc` は M3-10c）。開閉のアニメーション（§9.2）。
+- **装飾の記号：** 蔵書へ戻るボタンの「←」と、章名と進捗のあいだの「─」は、`reader.css` の疑似要素（`::before`・`::after`）で足す。`content` の代替テキストは空（`'←' / ''`）にして、読み上げに出さない。要素にしない理由は、axe（`color-contrast`）が、記号だけを中身に持つ要素を「確かめられなかった」（`incomplete`）に数えるため。`aria-hidden` を付けても同じだった。
+
+**キー操作のつなぎ（M3-10b。場所：`src/renderer/ui/reader-keys.ts`）：** 読書の画面が出ている間だけ、キーを受けて、規則（§11.6）で決めた操作を、窓口の `move` につなぐ。
+
+```ts
+/** 要素から、種類を決めるのに要る項目。DOM の `Element` が、そのまま当てはまる（試験が、作り物を渡せる） */
+interface KeyTargetElement {
+  tagName: string;
+  isContentEditable?: boolean;
+  getAttribute(name: string): string | null;
+}
+
+/** 受けるキーのイベントの、使う項目。DOM の `KeyboardEvent` が、そのまま当てはまる */
+interface ReaderKeyEvent {
+  key: string;
+  shiftKey: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  isComposing: boolean;
+  defaultPrevented: boolean;
+  target: unknown;
+  preventDefault(): void;
+}
+
+/** `keydown` を受ける先。DOM の `document` が、そのまま当てはまる */
+interface KeyEventTarget {
+  addEventListener(type: 'keydown', listener: (event: ReaderKeyEvent) => void): void;
+  removeEventListener(type: 'keydown', listener: (event: ReaderKeyEvent) => void): void;
+}
+
+interface ReaderKeysDeps {
+  stores: Pick<Stores, 'reader' | 'settings'>;
+  readerService: Pick<ReaderService, 'move'>;
+}
+
+declare function keyInputOf(event: ReaderKeyEvent): KeyInput;
+declare function keyTargetOf(target: unknown): KeyTarget;
+declare function keyLayoutOf(stores: Pick<Stores, 'reader' | 'settings'>): KeyLayout | null;
+/** `keydown` を受け始める。返す関数で、受けるのをやめる */
+declare function installReaderKeys(target: KeyEventTarget, deps: ReaderKeysDeps): () => void;
+```
+
+- **受ける場所：** `document` の `keydown`（バブリング）。`ReaderScreen` が、出ている間（`useEffect`）だけ、`installReaderKeys(document, { stores, readerService })` で受け始め、画面を離れるとき（蔵書へ戻る）に、やめる。蔵書の画面では、受けない。本の中（iframe）で押されたキーは、アダプタが、入れ物へ転送するので、ここへ届く（§5.4「本の中で押されたキー」。M3-10e）。
+- **手を出さないキー：** 変換の途中（`isComposing`）と、ほかが処理した（`defaultPrevented`）イベント。
+- **本の表示（`keyLayoutOf`）：** 押した時点の、読書のストアの `section` が `null` なら `null`（本の文書が、まだ表示されていない。本を閉じると、ストアが初期値に戻り、`null` になる）。そうでなければ、`axis`・`pageProgression` は `section` のとおり。`flow` は、縦書きなら `scrolled`、横書きなら、設定（`settingsStore`）の `horizontalFlow`（`RenderSettings.flow` と同じ。縦書きをアダプタが `scrolled` に固定することも、同じ）。聞き始めるときでなく、キーを受けるたびに読む（章が変わると、縦書き・横書きが変わるので）。`flow` を使う操作（少しずつ動く）は、M3-10f まで、つないでいない。
+- **要素の種類（`keyTargetOf`）：** イベントの `target` が、`tagName`（文字列）・`getAttribute`（関数）を持つ要素なら、次の表で決める。要素でなければ（`document`・`window`・`null` など）、`other`。`role` がある要素は、`role` を先に見る（`<button role="tab">` は、`widget`）。`role` は、先頭の語を、小文字にして見る（`role="slider button"` は `slider`）。タグ名・`input` の `type` も、小文字にして見る。
+
+  | 要素 | 種類 |
+  |---|---|
+  | `role` が `textbox`・`searchbox`・`combobox` | `text` |
+  | `role` が `radio`・`checkbox`・`tab`・`slider`・`option`・`treeitem`・`menuitem`・`menuitemcheckbox`・`menuitemradio`・`listbox`・`tree`・`tablist`・`spinbutton`・`switch` | `widget` |
+  | `role` が `button`・`link` | `control` |
+  | `textarea`、`isContentEditable` が真の要素、`input`（`type` が下の2行以外。`type` がなければ、文字の欄） | `text` |
+  | `select`、`input` の `type` が `radio`・`checkbox`・`range` | `widget` |
+  | `button`、`summary`、`href` を持つ `a`、`input` の `type` が `button`・`submit`・`reset`・`image`・`color`・`file` | `control` |
+  | それ以外 | `other` |
+
+- **操作のつなぎ：** 規則の操作のうち、`next`・`prev`・`next-section`・`prev-section` を、`readerService.move('next'｜'prev'｜'nextSection'｜'prevSection')` につなぐ。`toggle-panel` のうち、目次（`panel` が `toc`）を、`readerStore.togglePanel('toc')` につなぐ（M3-11a）。つないだ操作だけ、`preventDefault()` を呼ぶ（`Space`・`PageDown`・矢印で、ホストの文書が動かないように）。つないでいない操作は、何もせず、`preventDefault()` も呼ばない（キーは、ブラウザに残る）。つないでいない操作：少しずつ動く（M3-10f）、目次以外のパネルの開閉・検索・設定（パネルを作るタスクが、つなぐ）、しおり（M4）、文字の大きさ（M3-14）、`Esc`（M3-10c）、蔵書へ戻る（`Cmd+W`。メニューの設計のあと）。つなぐ操作を増やすときは、この表を直す。
+
+あえてやらなかったこと：
+- `ReaderScreen` の要素（React の `onKeyDown`）で受けること。何も選んでいないとき、フォーカスは `body` にあり、そこで押されたキーの `keydown` は、`ReaderScreen` の中の要素には届かない。
+- 規則の入力（`KeyInput`）を、イベントの変換で作らず、`KeyboardEvent` をそのまま規則に渡すこと。規則（`domain`）が、DOM の型に依存する（D-01）。
+- 要素の種類を、`closest` で祖先まで調べること。フォーカスは、いつも、その要素自身にあり、キーのイベントの `target` は、フォーカスのある要素になる。
+- `Cmd+W`（蔵書へ戻る）を、ここでつなぐこと。Electron のメニューが、先にキーを受ける可能性があり、メニューの設計（M2・M3）を決めてからにする。
+- 受けたキーの、繰り返し（`repeat`）を、ここで間引くこと。間引きは、窓口の `move` が、動きの終わるまで捨てることで、すでにしている（§11.2）。
+
+あえてやらなかったこと：
+- ストアやサービスを、React の Context で渡すこと。画面が1つで、props で足りる。画面が増え、受け渡しが深くなったら足す。
+- `ReaderScreen` が、自分で `open` を呼ぶこと。開く順序（置いてから開く）を、画面をまたぐ操作（`openBook`）に集める。画面ごとに順序を守る仕組みを持つと、守り忘れる。
+- 上部バーに章名も出すこと。章名が2か所に出ると、識別子（`chapter-title`）が重なり、試験が決まらない。章名は、下部の進捗に出す（UI設計書§3.2 の略図から、変えた点）。
+- `mountApp` が `unmount` を返すこと。使う試験も、使う場面もない。
+- `openBook` が、`flushSync` を直接呼ぶこと。単体試験は Node 環境（DOM なし）で動くので、「描画が終わってから開く」順序を、確かめられなくなる。`flush` を、引数で受け取り、試験が、作り物を渡す。
+- 通知帯（`notice`）を、この画面に出すこと（M3-15）。失敗の通知は、`uiStore` に入るが、描画はまだない。
+- パネルを開くボタンを、押しても何も起きないまま、先に置くこと。
+- `main.tsx` が、`window.readerApi` の有無で、ポートを選ぶこと。Electron 用のポートがまだない。ないものを選ぶ分岐を、先に書かない（M2 で足す）。
+
+### 11.6 読書のキー割り当て（M3-10a）
+
+場所：`src/renderer/domain/reader-keys.ts`（純粋な規則。DOM を使わない。D-01）。UI設計書§6.3 の表のとおりに、キーの入力から、読書の操作を決める。キーを受ける配線（DOM のイベントを `KeyInput` に写す、要素の種類を調べる、操作をサービスにつなぐ）は、UI層（M3-10b）。
+
+```ts
+/** 規則に要る項目だけを、`KeyboardEvent` から写したもの */
+interface KeyInput {
+  key: string;        // `KeyboardEvent.key`（' '〔Space〕・'ArrowRight'・'PageDown'・']'・'Escape' など）
+  shiftKey: boolean;
+  metaKey: boolean;   // macOS の Cmd
+  ctrlKey: boolean;
+  altKey: boolean;
+}
+
+/** キーを受けた要素の種類。要素から調べる仕事（DOM）は、UI層 */
+type KeyTarget =
+  | 'text'      // 文字を入力する欄（`input`〔文字系〕・`textarea`・`contenteditable`）。文字の入力と、その中の移動を優先する
+  | 'widget'    // 矢印キー・Space・PageUp・PageDown を、自分で使う部品（`select`、`input` の radio・checkbox・range、`role` が radio・tab・slider・option・treeitem・menuitem・listbox・tree・tablist・spinbutton の要素）
+  | 'control'   // Space・Enter で動かす部品（`button`、`a[href]`、`summary`、`role` が button・link）。Space は部品に任せる
+  | 'other';    // それ以外（本文、`body`）
+
+/** 表示中の文書の組み方向と表示方式。本が開いていない、または、まだ通知がないときは `null` を渡す */
+interface KeyLayout {
+  axis: 'horizontal' | 'vertical';             // `WritingAxis`（§5.4）と同じ並び
+  pageProgression: PageProgressionDirection;   // `ltr`・`rtl`・`default`（`shared`）
+  flow: 'paginated' | 'scrolled';              // 実効の表示方式（`EngineFlow`。縦書きは、いつも `scrolled`）
+}
+
+type ReaderKeyAction =
+  | { type: 'next' }                           // 進む（頁をめくる表示では1頁、スクロール表示では1画面）
+  | { type: 'prev' }
+  | { type: 'scroll-down' }                    // 横書きのスクロール表示で、少しずつ動く
+  | { type: 'scroll-up' }
+  | { type: 'next-section' }                   // 次の章（spine の順。向きに関係しない）
+  | { type: 'prev-section' }
+  | { type: 'toggle-panel'; panel: 'toc' | 'bookmarks' | 'annotations' | 'search' }   // パネルを開く・閉じる
+  | { type: 'open-search' }                    // 検索パネルを開いて、入力欄へ
+  | { type: 'open-settings' }                  // 表示設定を開く
+  | { type: 'add-bookmark' }
+  | { type: 'font-larger' }
+  | { type: 'font-smaller' }
+  | { type: 'font-reset' }
+  | { type: 'back-to-library' }
+  | { type: 'escape' };                        // ポップアップ、パネルの順に閉じる
+
+declare function readerKeyAction(
+  input: KeyInput,
+  layout: KeyLayout | null,
+  target: KeyTarget,
+): ReaderKeyAction | null;                     // 割り当てがなければ `null`
+```
+
+`KeyLayout.axis`・`KeyLayout.flow`・`toggle-panel` の `panel` は、ポートとストアの型（`WritingAxis`・`EngineFlow`・`ReaderPanel`）と同じ値の並び。`domain` は、`application`・`state` を import できない（D-01）ので、同じ並びを書き、型の食い違いは、試験の型検査（互いに代入できること）が見つける。
+
+**規則（上から順に、最初に合うものを使う）：**
+
+1. `Alt` か `Ctrl` が押されていたら、`null`（OS・ブラウザのキーに任せる）。
+2. `Escape`（`Cmd` と `Shift` なし）は、`escape`。入力欄の中でも使う（検索欄から、パネルを閉じられる）。
+3. `Cmd` が押されているとき（`Shift` の扱いは、下の表のとおり。`target` と `layout` に関係なく使う）：
+
+   | キー | 操作 | `Shift` |
+   |---|---|---|
+   | `]`・`[` | `next-section`・`prev-section` | なし |
+   | `1`・`2`・`3`・`4` | `toggle-panel`（目次・しおり・注釈・検索） | なし |
+   | `f` | `open-search` | なし |
+   | `d` | `add-bookmark` | なし |
+   | `,` | `open-settings` | なし |
+   | `=`・`+` | `font-larger` | どちらでもよい（US 配列は `=`、JIS 配列は `Shift` つきの `=` や `+`） |
+   | `-` | `font-smaller` | なし |
+   | `0` | `font-reset` | なし |
+   | `w` | `back-to-library` | なし |
+
+   英字は、大文字小文字を区別しない（Caps Lock）。割り当てのない `Cmd` の組み合わせは `null`。
+4. `Cmd` なしのキーは、次のとおり。`layout` が `null`（本が表示されていない）なら、`null`。`target` が `text` か `widget` のときも、`null`（文字入力と、部品の操作を優先する）。
+   - **進む・戻る：**
+
+     | 表示中の文書 | 進む | 戻る |
+     |---|---|---|
+     | 横書き・左開き（`ltr`・`default`） | `→` | `←` |
+     | 横書き・右開き（`rtl`） | `←` | `→` |
+     | 縦書き（`axis` が `vertical`。`pageProgression` に関係なく、右から左へ） | `←` | `→` |
+
+     `Space`・`PageDown` は、進む。`Shift`＋`Space`・`PageUp` は、戻る（向きに関係しない）。矢印キーに `Shift` を足したものは `null`（本文の選択の操作に任せる）。
+   - **使える `target`：** `Space` は `other` のときだけ（`control` のときは、部品を動かす）。矢印キー・`PageUp`・`PageDown` は、`other`・`control` のとき。
+   - **少しずつ動く：** 横書きで、`flow` が `scrolled` のとき、`↓`・`↑` は `scroll-down`・`scroll-up`。そのほか（頁をめくる表示、縦書き）の `↓`・`↑` は、`null`。
+   - `Home`・`End`・`Enter` など、ほかのキーは `null`。
+
+**あえてやらなかったこと：**
+
+- foliate-js の `goLeft()`・`goRight()` を使うこと。向きを、ページ進行方向だけで決めるので、縦書きの文書でも、横書きの向きになる（M1-01c）。向きは、組み方向（`axis`）とページ進行方向から、ここで決める。
+- キーの割り当てを、利用者が変えられるようにすること。利用者は1人で、UI設計書§6 の表で足りる。
+- `KeyboardEvent.code`（物理キー）で割り当てること。配列（US・JIS）が違っても、`Cmd+[`・`Cmd+=` などは、刻印された文字で覚えるので、`key` で割り当てる。
+- `Cmd+O`（取り込み）・`Cmd+Q`（終了）をここに入れること。画面を問わないアプリ全体のキーで、読書の規則ではない（M3-03・M2 のメニュー）。
+- `isComposing`（変換の途中）を、規則で見ること。変換の途中のキーは、UI層が、規則に渡す前に捨てる（M3-10b）。規則を、DOM のイベントの事情から離しておく。
+- `control` の要素で、矢印キーを使わせないこと。ボタンは矢印キーを使わないので、本文を動かしてよい。矢印キーを使う部品は、`widget` として分ける。
 
 ## 12. Markdown書き出し
 
@@ -1032,34 +1857,48 @@ interface ExportService {
 
 ## 13. 定数
 
-場所：`src/shared/constants.ts`。【Q7】の値は SP-06 の実測後に決める。それまでは下の仮の値を使い、試験はこの定数を参照する。
+場所：`src/shared/constants.ts`。【Q7】の値は SP-06 の実測後（検索以外の分。M3-19）に決める。それまでは下の仮の値を使い、試験はこの定数を参照する。
 
 | 名前 | 仮の値 | 意味 |
 |---|---|---|
 | `SCHEMA_VERSION` | 1 | 保存形式の版 |
+| `MIN_SCHEMA_VERSION` | 1 | 保存形式の、最初の版。これより小さい版は、ありえない（壊れている。§8.1。M2-03a）。値は仮ではなく、確定 |
 | `IMPORT_MAX_FILE_BYTES` | 200 MB【Q7】 | 取り込める最大のファイルサイズ |
 | `ZIP_MAX_ENTRIES` | 10,000【Q7】 | EPUB・バックアップZIPの最大エントリ数 |
 | `ZIP_MAX_ENTRY_BYTES` | 200 MB【Q7】 | 1エントリの最大展開サイズ |
-| `ZIP_MAX_TOTAL_BYTES` | 書籍は 1 GB、バックアップは 50 GB【Q7】 | 合計の最大展開サイズ |
+| `ZIP_MAX_TOTAL_BYTES_BOOK`・`ZIP_MAX_TOTAL_BYTES_BACKUP` | 1 GB【Q7】・50 GB【Q7】 | 合計の最大展開サイズ（書籍・バックアップ） |
 | `POSITION_DEBOUNCE_MS` | 1,000 | 位置の保存をまとめる待ち時間 |
 | `POSITION_MAX_INTERVAL_MS` | 5,000 | 連続移動中の最大保存間隔（Q9） |
 | `FLUSH_TIMEOUT_MS` | 3,000 | 終了時の保存待ちの上限 |
 | `SEARCH_DEBOUNCE_MS` | 250 | 検索語の入力が止まってから検索を始めるまで |
 | `SEARCH_CONTEXT_CHARS` | 30 | 検索結果の前後の文脈の文字数 |
 | `TOKEN_TTL_MS` | 60,000 | ファイル選択の識別子の有効期間 |
+| `TOKEN_BYTES` | 16 | ファイル選択の識別子（token）を作る乱数のバイト数（M2-05b）。`TOKEN_PATTERN` の長さ（16進 32 文字）と対になる。値は仮ではなく、確定 |
 | `EXTERNAL_URL_MAX_LENGTH` | 2,048 | 外部に渡すURLの最大長 |
+| `CFI_MAX_LENGTH` | 4,096 | CFI の最大の長さ（UTF-16 の単位。§4.1）。保存ファイルと IPC に、巨大な文字列を入れさせない。foliate-js が作る CFI は、数十〜数百文字の見込み【推測】 |
 | `EXPORT_TITLE_MAX_CHARS` | 80 | 書き出しファイル名の書名部分の最大文字数 |
 | `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
 | `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
 | `MARGIN_RANGE` | 0〜5の段階 | 余白 |
+| `BODY_BASE_FONT_SIZE_PX` | 18 | 本文の文字の基準の大きさ（px）。文字サイズの倍率を掛けて、`html` の `font-size` にする（UI設計書§5。§5.4「`applySettings`」）。値は仮ではなく、確定 |
+| `MARGIN_STEP_PX` | 16 | 余白の1段階の大きさ（px）。段階を掛けて、本文の `padding-inline` にする（UI設計書§5）。値は仮ではなく、確定 |
+| `DEFAULT_SETTINGS` | §4.4 の既定値（`schemaVersion` は `SCHEMA_VERSION`、`theme` は `system`、`fontFamily` は `book`、`fontScale` は 1、`lineHeight` は 1.7、`margin` は 2、`horizontalFlow` は `paginated`） | 設定ファイルがないときの、設定の初期値。値は仮ではなく、確定 |
 | `TEST_USER_DATA_ENV` | `'READER_TEST_USER_DATA'` | 試験用ビルドで、データフォルダを指す環境変数の名前（§7.1）。値は仮ではなく、確定 |
 | `EXIT_CODE_TEST_BUILD_MISUSE` | 64 | 試験用ビルドが、データフォルダの指定を受けられずに終了するときの終了コード（§7.1）。値は仮ではなく、確定 |
+| `TEST_CRASH_AT_ENV` | `'READER_TEST_CRASH_AT'` | 試験用ビルドで、強制終了の地点を指す環境変数の名前（§7.1）。値は仮ではなく、確定 |
+| `CRASH_POINT_NAMES` | `['import:after-copy', 'import:after-place', 'import:after-index', 'delete:after-index', 'userdata:before-rename', 'restore:before-switch', 'restore:after-switch']` | 強制終了の地点の名前（テスト計画書§7.1 の表。順も同じ）。`CrashPointName` 型の元。値は仮ではなく、確定 |
 | `APP_SCHEME` | `'app'` | アプリ専用のURLのスキーム（§7.3）。値は仮ではなく、確定 |
 | `APP_HOST_UI`・`APP_HOST_BOOK`・`APP_HOST_COVER` | `'ui'`・`'book'`・`'cover'` | `app:` の経路のホスト名（§7.3）。値は仮ではなく、確定 |
 | `APP_UI_ENTRY_URL` | `'app://ui/index.html'` | ウインドウが最初に表示するURL（§7.1）。値は仮ではなく、確定 |
 | `DEV_SERVER_URL_ENV` | `'ELECTRON_RENDERER_URL'` | 開発サーバーのURLを指す環境変数の名前（`electron-vite dev` が設定する。§7.1）。値は仮ではなく、確定 |
 | `BOOK_ID_PATTERN` | `/^[0-9a-f]{64}$/` | BookId の規則（§4.1）。`parseBookId`（M2-01）と、プロトコルの経路の判定（§7.3）が、同じものを使う。値は仮ではなく、確定 |
 | `COVER_EXTENSIONS` | `['jpg', 'jpeg', 'png', 'gif', 'webp']` | 表紙の保存名の拡張子。この順に探す（§7.3）。取り込み（M2-08）が保存名を決めるときも、これを使う。値は仮ではなく、確定 |
+| `GENERATION_ID_PATTERN` | `/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/` | GenerationId の規則（§4.1）。`parseGenerationId`（M2-03a）が使う。値は仮ではなく、確定 |
+| `UUID_V4_PATTERN` | `/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/` | `BookmarkId`・`AnnotationId` の規則（§4.1）。`parseBookmarkId`・`parseAnnotationId`（M2-05a）が使う。値は仮ではなく、確定 |
+| `TOKEN_PATTERN` | `/^[0-9a-f]{32}$/` | ファイル選択の識別子（token）の形（§5.3）。乱数 16 バイトの小文字の16進。M2-05a の検証と、M2-05b の発行が、同じものを使う。値は仮ではなく、確定 |
+| `FILE_NAME_MAX_LENGTH` | 255 | 保存ダイアログへ渡す、ファイル名の候補の最大の長さ（UTF-16 の単位。macOS の `NAME_MAX` と同じ。§6.4）。値は仮ではなく、確定 |
+
+表の MB・GB は、2進の単位（1 MB＝1,048,576 バイト、1 GB＝1,073,741,824 バイト）。名前の末尾で単位が分かる：`_MS` はミリ秒、`_BYTES` はバイト、`_CHARS` は文字数、`_LENGTH` は UTF-16 の単位の長さ。範囲を持つ定数（`FONT_SCALE_RANGE`・`LINE_HEIGHT_RANGE`・`MARGIN_RANGE`）は、`{ min, max, step }` の形で持つ。`LINE_HEIGHT_RANGE` の刻み 0.1 は、2進の小数で正確に表せないので、値が刻みに合うかの判定には、誤差を許す（設定の検証。M2-05）。
 
 ## 14. エッジケース
 
@@ -1102,10 +1941,10 @@ interface ExportService {
 | `style-src 'unsafe-inline'` を外すか（いまは外せない。外すには、foliate-js のパッチ（CSSOM の `adoptedStyleSheets`）と、本のインラインのスタイルの扱いの決定が要る。得られるのはスタイルのインラインの禁止だけ。SP-05 ⑨、§7.2） | M3-06（パッチの費用と一緒に決める） |
 | 本文の iframe の `sandbox` から `allow-scripts` を外す（外しても動くことは、SP-05 ⑧で確かめた。foliate-js が `sandbox` を直接書いているので、`patches/foliate-js/` のパッチが要る。§7.2） | M3-06 |
 | 本文の無害化（基本設計§8.1 層2）が、`<meta http-equiv="refresh">` を取り除くか（取り除かないと、CSP が入れ替えを止めても、その章が、エラーのページになる。§7.2） | M3-06 |
-| 章の読み込み中に画面の大きさの通知が重なると出る foliate-js の例外（SP-00 ⑤）を、許すか、`patches/foliate-js/` で直すか（直すなら、`View.render` が、本文のない文書では何もしない） | M3-06 |
+| 章の読み込み中に画面の大きさの通知が重なると出る foliate-js の例外（SP-00 ⑤）を、許すか、`patches/foliate-js/` で直すか（直すなら、`View.render` が、本文のない文書では何もしない。これとは別の、遅れて動く処理の例外〔本を閉じたあと・本文が無い文書〕は、パッチ 0001 で直した。§3.3） | M3-06 |
 | 半角カナと濁点の書記素の扱い（§10.2） | 単体試験 |
 | 保護の判定のアルゴリズム値・名前空間（§9.3） | 実装前に仕様で確認 |
-| §13 の【Q7】の値 | SP-06 |
+| §13 の【Q7】の値 | SP-06（検索以外の分。M3-19） |
 
 ## 参考資料
 

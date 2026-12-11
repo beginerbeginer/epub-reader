@@ -35,9 +35,9 @@
 | 要件 | 優先度 | 段階 | 設計 | AC | 試験の層 | タスク |
 |---|---|---|---|---|---|---|
 | FR-RD-01 リフロー型の表示 | Must | R1 | 基本§4.4、詳細§5.4 | AC-04 | EC | M3-06 |
-| FR-RD-02 横書きのページ送り | Must | R1 | 基本§5.3、UI§3.2 | AC-04, 28 | EC、VRT | M3-08 |
-| FR-RD-03 スクロール表示 | Must | R1 | 基本§5.3 | AC-05 | EC、E2E | M3-08 |
-| FR-RD-04 キー操作 | Must | R1 | UI§6.3 | AC-04, 28, 33 | UI、EC | M3-10 |
+| FR-RD-02 横書きのページ送り | Must | R1 | 基本§5.3、UI§3.2 | AC-04, 28 | EC、UI、VRT | M3-08 |
+| FR-RD-03 スクロール表示 | Must | R1 | 基本§5.3 | AC-05 | EC、UI、E2E | M3-08 |
+| FR-RD-04 キー操作 | Must | R1 | UI§6.3 | AC-04, 28, 33 | UT、UI、EC | M3-10 |
 | FR-RD-05 本文内リンク | Must | R1 | 詳細§5.4（イベント）、§14 | AC-06 | E2E | M3-13 |
 | FR-RD-06 外部リンク | Must | R1 | 基本§8.1、詳細§7.2 | AC-06 | E2E、MT | M3-13 |
 | FR-RD-07 進捗・章名 | Must | R1 | UI§3.2 | AC-07 | UI、EC | M3-07 |
@@ -49,12 +49,12 @@
 
 | 要件 | 優先度 | 段階 | 設計 | AC | 試験の層 | タスク |
 |---|---|---|---|---|---|---|
-| FR-JP-01 横書き | Must | R1 | 基本§5.3 | AC-08 | EC、VRT | M3-08 |
-| FR-JP-02 縦書き | Must | R1 | 基本§5.3 | AC-08 | EC、VRT | M3-08 |
-| FR-JP-03 組み方向の自動判定・縦横混在 | Must | R1 | 基本§5.3、詳細§5.4（`section-change`） | AC-08, 28 | EC、VRT | M3-08 |
+| FR-JP-01 横書き | Must | R1 | 基本§5.3 | AC-08 | EC、UI、VRT | M3-08 |
+| FR-JP-02 縦書き | Must | R1 | 基本§5.3 | AC-08 | EC、UI、VRT | M3-08 |
+| FR-JP-03 組み方向の自動判定・縦横混在 | Must | R1 | 基本§5.3、詳細§5.4（`section-change`） | AC-08, 28 | EC、UI、VRT | M3-08 |
 | FR-JP-04 ルビ | Must | R1 | SP-01 | AC-09 | EC、VRT | M3-09 |
 | FR-JP-05 縦中横 | Must | R1 | SP-01 | AC-09 | EC、VRT | M3-09 |
-| FR-JP-06 縦書きのスクロール | Must | R1 | 基本§5.3、UI§6.3 | AC-10, 28 | EC、VRT | M3-08 |
+| FR-JP-06 縦書きのスクロール | Must | R1 | 基本§5.3、UI§6.3 | AC-10, 28 | EC、UI、VRT | M3-08 |
 | FR-JP-07 縦書きでの各機能 | Must | R2・R3 | SP-02〜04 | AC-17 | EC、E2E | M4-07、M5-03 |
 
 ### 1.4 目次・しおり・読書位置（NAV）
@@ -64,8 +64,8 @@
 | FR-NAV-01 目次 | Must | R1 | UI§3.2（S-02a） | AC-11 | EC、UI、VRT | M3-11 |
 | FR-NAV-02 しおりの追加・削除 | Must | R2 | UI§3.2（S-02b） | AC-12, 25 | UI、E2E | M4-05 |
 | FR-NAV-03 しおりの一覧と移動 | Must | R2 | UI§3.2（S-02b） | AC-12, 29 | UI、E2E | M4-05 |
-| FR-NAV-04 読書位置の保存と再開 | Must | R1 | 基本§6.4・§7.2、詳細§11.2（PositionSaver） | AC-13, 25, 29 | UT、E2E | M3-12 |
-| FR-NAV-05 CFIで保存 | Must | R1 | 詳細§4.3 | AC-13, 29 | EC、E2E | M3-12 |
+| FR-NAV-04 読書位置の保存と再開 | Must | R1 | 基本§6.4・§7.2、詳細§11.2（PositionSaver） | AC-13, 25, 29 | UT、UI、E2E | M3-12 |
+| FR-NAV-05 CFIで保存 | Must | R1 | 詳細§4.3 | AC-13, 29 | EC、UI、E2E | M3-12 |
 | FR-NAV-06 しおりの名前 | Should | R2 | UI§3.2（S-02b） | AC-12 | UI | M4-05 |
 
 ### 1.5 ハイライト・メモ（HL）
