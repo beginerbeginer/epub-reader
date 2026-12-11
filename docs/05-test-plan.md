@@ -1154,6 +1154,18 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
 - **直す試験の補助：** `tests/e2e/support/page-fetch.ts`（新規）：画面から URL を `fetch` して、状態・種類・大きさ・SHA-256 を返す（M2-04 の試験が、同じ内容を、自分のファイルに持っている。そちらは、直さない）。
 - **ここでは確かめないこと：** 蔵書の画面と取り込みの画面（M3-03・M3-04）、AC-01・22・31 の全体（画面を通す）。強制終了の地点（M2-08e2）。取り込み中の進み具合と取り消し（要件にない）。本物の OS のファイル選択ダイアログ（実Electronの試験は、置き換える。§2.1）。
 
+### 5.31 Electron 用のポートの単体試験（M3-01c）
+
+詳細設計§11.1「Electron 用のポートの振る舞い」（`src/renderer/adapters/electron/electron-ports.ts`）の単体試験（UT）。Electron も DOM も使わない。窓口（`ReaderApi`。§6.3）は、呼ばれた関数の名前と引数を記録し、関数ごとに決めた `Result` を返す偽物（`tests/unit/support/fake-reader-api.ts`）。
+
+- **`tests/unit/electron-ports.test.ts`（新規、UT）：**
+  - 対応：ポートの関数ごとに（`pickSaveTarget` は種類ごとに）、窓口の関数がちょうど 1 つ、1 回だけ呼ばれ（ほかは呼ばれない）、引数がそのまま（同じ値のまま）渡り、返ってきた `Result` が、そのまま（同じ値のまま）返る。ポートの関数を 1 つ足して、試験の表に足し忘れると、落ちる（表の項目と、ポートの関数の一覧を突き合わせる）。
+  - 失敗：窓口が返す失敗（`IO`・`VALIDATION`・`CANCELLED`。`detail` つき）が、そのまま返る。
+  - 引数の受け渡し：`fromDroppedFiles` は、渡した `File` の配列を、複製せずに、そのまま渡す。`importBooks` は、`sources` の順をそのまま渡す。
+  - URL：`bookUrl(bookId)` は `app://book/<bookId>`、`coverUrl(bookId)` は `app://cover/<bookId>`。どちらも、窓口を呼ばない。
+  - 時計・識別子・エンジン：`clock()` は、タイムゾーン付きの現在の日時。`newId()` は、UUID v4 で、呼ぶたびに違う。`createEngine()` は、渡された作り方が返すものを、呼ぶたびに返す。
+- **ここでは確かめないこと：** 本物の preload・main との通し（M3-04c の E2E）。`main.tsx` の選択（型検査と、既存の UI 試験・E2E の合格で確かめる）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |

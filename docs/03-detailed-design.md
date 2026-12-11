@@ -78,7 +78,7 @@ epub-reader/
 │     │  ├─ ports/              StoragePort, FilePort, ShellPort, ReaderEngine（§5）
 │     │  └─ services/
 │     ├─ adapters/
-│     │  ├─ electron/           ポートのElectron実装（preloadの窓口を呼ぶ）
+│     │  ├─ electron/           ポートのElectron実装（preloadの窓口を呼ぶ。electron-ports.ts。§11.1）
 │     │  ├─ memory/             UI試験用のメモリ実装
 │     │  ├─ foliate/            ReaderEngineのfoliate-js実装
 │     │  └─ fake-engine/        単体試験用の偽エンジン
@@ -711,7 +711,7 @@ interface ReaderApi {
 
 `fromDroppedFiles` は preload の中で `webUtils.getPathForFile(file)` を呼び、得たパスを `import:fromPaths` に渡す。renderer はパスを受け取らない。Electron 32 で `File.path` は削除されている。
 
-**実装の決まり（M2-05c1）：** 場所は、`src/shared/ipc/reader-api.ts`（窓口の型 `ReaderApi`。上の定義。preload が作り、画面側のアダプタ〔M3-03〕が使う。関数は、`load(): …` でなく `readonly load: () => …` の形で書く。分割代入しても `this` を失わない形にし、`unbound-method` の検査に当たらないようにするため）、`src/preload/reader-api.ts`（`createReaderApi(deps)`。窓口の中身）、`src/preload/index.ts`（Electron とつなぐ部分だけ）。`createReaderApi` は、Electron を import せず、次の 3 つを受け取る（`ReaderApiDeps`）。試験が、本物の Electron なしに、偽物を渡して動かせる（§6.5 と同じ作り）。
+**実装の決まり（M2-05c1）：** 場所は、`src/shared/ipc/reader-api.ts`（窓口の型 `ReaderApi`。上の定義。preload が作り、画面側のアダプタ〔M3-01c。§11.1〕が使う。関数は、`load(): …` でなく `readonly load: () => …` の形で書く。分割代入しても `this` を失わない形にし、`unbound-method` の検査に当たらないようにするため）、`src/preload/reader-api.ts`（`createReaderApi(deps)`。窓口の中身）、`src/preload/index.ts`（Electron とつなぐ部分だけ）。`createReaderApi` は、Electron を import せず、次の 3 つを受け取る（`ReaderApiDeps`）。試験が、本物の Electron なしに、偽物を渡して動かせる（§6.5 と同じ作り）。
 
 | 受け取るもの | 本物（`index.ts` が渡す） | 役目 |
 |---|---|---|
@@ -2077,11 +2077,15 @@ interface Ports {
   newId(): string;              // UUID v4
 }
 
-declare function createElectronPorts(api: ReaderApi): Ports;
+interface ElectronPortsOptions {
+  createEngine: () => ReaderEngine;   // 組み立ての根（`main.tsx`）が渡す。foliate-js を import してよい場所は、`adapters/foliate` だけ（§3.1 D-04）
+}
+
+declare function createElectronPorts(api: ReaderApi, options: ElectronPortsOptions): Ports;
 declare function createMemoryPorts(seed?: MemorySeed): Ports;   // UI試験用
 ```
 
-`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。Electron 用（`createElectronPorts`）は M2 で作る。それまでは、`window.readerApi` の有無に関わらず、メモリ用を使う（M3-07b-2。本を取り込む画面〔M3-03〕がないので、蔵書は空のまま）。
+`main.tsx` は、`window.readerApi` があれば Electron 用、なければメモリ用（Vite開発サーバー上のUI試験）を組み立てる。メモリ用は、試験から初期データ（`MemorySeed`）を渡せるようにする。Electron 用（`createElectronPorts`）は、M3-01c で作った（下の「Electron 用のポートの振る舞い」）。`window.readerApi` は、preload が公開する（§6.3）ので、Vite 開発サーバー上の画面には、ない。
 
 ```ts
 interface MemorySeedBook {
@@ -2107,6 +2111,39 @@ interface MemorySeed {
 - `ShellPort`：どちらも成功する。
 - `clock`・`newId`：`now` があれば固定の日時、なければ現在の日時。`newId` は UUID v4。
 - 値の受け渡し：シード（`MemorySeed`）も、`imports` の表も、読み込むときに複製する。同じシードを複数の試験で使い回しても、片方の操作がもう片方に影響しない。
+
+**Electron 用のポートの振る舞い**（M3-01c。場所：`src/renderer/adapters/electron/electron-ports.ts`。`window.readerApi`〔§6.3〕を、`Ports` につなぐだけの薄い層。規則は、持たない）：
+
+- **呼び方：** ポートの関数 1 つは、窓口の関数を、ちょうど 1 つ、1 回だけ呼ぶ。引数は、そのまま渡し、返ってきた `Result` は、そのまま返す（作り直さない。失敗の形も変えない）。窓口は、拒否される Promise を返さない（§6.3）ので、ここで例外を捕まえない。
+
+  | ポートの関数 | 呼ぶ窓口の関数 |
+  |---|---|
+  | `storage.loadLibrary()` | `library.load()` |
+  | `storage.markOpened(bookId, at)` | `library.markOpened(bookId, at)` |
+  | `storage.deleteBook(bookId)` | `library.delete(bookId)` |
+  | `storage.loadSettings()`・`storage.saveSettings(settings)` | `settings.load()`・`settings.save(settings)` |
+  | `storage.loadUserData(bookId)` | `userdata.load(bookId)` |
+  | `storage.savePosition`・`upsertBookmark`・`deleteBookmark`・`upsertHighlight`・`deleteHighlight` | `userdata` の、同じ名前の関数 |
+  | `storage.importBooks(sources)` | `import.run(sources)` |
+  | `storage.exportBackup(target)`・`storage.restoreBackup(source)` | `backup.export(target)`・`backup.restore(source)` |
+  | `storage.dataFolderPath()` | `app.dataFolderPath()` |
+  | `file.pickEpubs()` | `import.pick()` |
+  | `file.fromDroppedFiles(files)` | `import.fromDroppedFiles(files)` |
+  | `file.pickBackupZip()` | `backup.pickZip()` |
+  | `file.pickSaveTarget('backup', suggestedName)` | `backup.pickSave(suggestedName)` |
+  | `file.pickSaveTarget('markdown', suggestedName)` | `file.pickSave('markdown', suggestedName)` |
+  | `file.writeText(target, text)` | `file.writeText(target, text)` |
+  | `shell.openExternal(url)`・`shell.showDataFolder()` | `shell.openExternal(url)`・`shell.showDataFolder()` |
+
+- **URL：** `storage.bookUrl(bookId)` は `app://book/<bookId>`、`storage.coverUrl(bookId)` は `app://cover/<bookId>`（カスタムプロトコル。§7.3。`APP_SCHEME`・`APP_HOST_BOOK`・`APP_HOST_COVER`）。窓口は呼ばない。`coverUrl` は、本に表紙があるかを知らないので、常に URL を返す（`null` を返さない）。表紙のない本は、`Book.coverPath` が `null` なので、画面（M3-03c）が、その本には `coverUrl` を呼ばず、代替表紙を描く。
+- **時計・識別子・エンジン：** `clock()` は、タイムゾーン付きの現在の日時（`new Date().toISOString()`）。`newId()` は、`crypto.randomUUID()`（UUID v4）。`createEngine()` は、`options.createEngine` を呼んで、その値を返す（呼ぶたびに呼ぶ）。
+- **`window.readerApi` の型と、選び方：** renderer の全域の宣言（`src/renderer/window.d.ts`）で、`Window.readerApi` を `ReaderApi | undefined` とする。`main.tsx` は、あれば `createElectronPorts(window.readerApi, { createEngine })`、なければ `createMemoryPorts({ createEngine })` を、アプリの殻（`mountApp`）に渡す。
+- **あえてやらなかったこと：**
+  - `coverUrl` が、蔵書を覚えて、表紙のない本に `null` を返すこと：覚えた蔵書が、取り込み・削除のあとで古くなる（状態を持つ層になる）。表紙の有無は、`Book.coverPath` が、すでに持っている。
+  - 失敗の再試行・通知・変換（`IO` を別の失敗にするなど）：`Result` を見て決めるのは、画面の側（M3-15 など）。
+  - 窓口に渡す前の、値の検証：検証は、main の受け口（§6.3・§6.5）。ここで検証すると、2 か所になって、食い違う。
+  - `createEngine` を、この層が持つこと：foliate-js を import してよい場所を増やさない。
+  - 時計・識別子の差し替え（`now`）：固定は、メモリ用のポートの役目（UI試験。§15）。実 Electron の試験は、いま、固定する必要がない。
 
 ### 11.2 サービス
 
@@ -2478,7 +2515,7 @@ declare function installReaderKeys(target: KeyEventTarget, deps: ReaderKeysDeps)
 - `openBook` が、`flushSync` を直接呼ぶこと。単体試験は Node 環境（DOM なし）で動くので、「描画が終わってから開く」順序を、確かめられなくなる。`flush` を、引数で受け取り、試験が、作り物を渡す。
 - 通知帯（`notice`）を、この画面に出すこと（M3-15）。失敗の通知は、`uiStore` に入るが、描画はまだない。
 - パネルを開くボタンを、押しても何も起きないまま、先に置くこと。
-- `main.tsx` が、`window.readerApi` の有無で、ポートを選ぶこと。Electron 用のポートがまだない。ないものを選ぶ分岐を、先に書かない（M2 で足す）。
+- `main.tsx` が、`window.readerApi` の有無で、ポートを選ぶこと（M3-07b-2 の時点）。Electron 用のポートがなかった。ないものを選ぶ分岐を、先に書かなかった（M3-01c で足した。§11.1）。
 
 ### 11.6 読書のキー割り当て（M3-10a）
 
