@@ -1,18 +1,25 @@
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 import type { FoliateEngine } from '../../../src/renderer/adapters/foliate/foliate-engine.ts';
-import type { TocItem } from '../../../src/renderer/application/ports/reader-engine.ts';
+import type {
+  SectionInfo,
+  TocItem,
+} from '../../../src/renderer/application/ports/reader-engine.ts';
 import type { MountedApp } from '../../../src/renderer/ui/app.tsx';
 import { DEFAULT_SETTINGS } from '../../../src/shared/constants.ts';
 import type { Result } from '../../../src/shared/result.ts';
 import type { Book } from '../../../src/shared/types/book.ts';
 import type { AppError } from '../../../src/shared/types/errors.ts';
 import type { BookId, IsoDateTime } from '../../../src/shared/types/ids.ts';
-import type { Settings, ThemePreference } from '../../../src/shared/types/settings.ts';
+import type {
+  HorizontalFlow,
+  Settings,
+  ThemePreference,
+} from '../../../src/shared/types/settings.ts';
 import { repositoryRoot } from '../../engine/support/sp02-common.ts';
 
 // 読書の画面（S-02）の UI 試験の足場（テスト計画書§5.7）。
 // Vite の開発サーバーが配るアプリ（`mountApp`）を、ページの中で import() して、実物のアダプタ（FoliateEngine）と、
-// 合成EPUB（F-03）で動かす。
+// 合成EPUB（既定は横書きの F-03。`book` で、縦書きの F-04、縦横混在の F-05、右開きの横書きの F-06 も選べる）で動かす。
 //
 // あえてやらなかったこと：
 // - 試験専用の HTML を、開発サーバーに足すこと。Vite の root（src/renderer）に、試験のためだけの入口が増え、
@@ -21,8 +28,11 @@ import { repositoryRoot } from '../../engine/support/sp02-common.ts';
 // - 窓口（ReaderService）に、移動の操作を足すこと。移動は、目次のパネル（M3-11）が必要とするときに足す。
 //   試験は、窓口が作ったエンジンを、`window.readerApp.engine()` で受け取って、直接動かす。
 
-/** 試験が使う合成EPUB。 */
-const BOOK_FILE = 'F-03';
+/** 読書の画面の試験が使う合成EPUB（テスト計画書§3.1）。 */
+export type UiBookId = 'F-03' | 'F-04' | 'F-05' | 'F-06';
+
+/** 既定の本。章名・進捗・配置・色の試験は、横書きの F-03 で足りる。 */
+const DEFAULT_BOOK: UiBookId = 'F-03';
 
 /** Vite の root（src/renderer）から見た、アプリの部品の場所。 */
 const APP_URL = '/ui/app.tsx';
@@ -48,11 +58,21 @@ declare global {
   }
 }
 
-/** 期待値のJSON（F-03.expected.json）のうち、この試験が使う部分。 */
+/** 期待値のJSON（F-03.expected.json など）のうち、この試験が使う部分。 */
 export interface ExpectedBook {
   title: string;
   creators: string[];
   toc: ExpectedTocItem[];
+  chapters: ExpectedChapter[];
+}
+
+/** 章（本文文書）。`writingMode` は、F-04・F-05 にだけある（F-03・F-06 の本文は、指定がなく、横書き）。 */
+export interface ExpectedChapter {
+  number: number;
+  href: string;
+  title: string;
+  writingMode?: 'horizontal-tb' | 'vertical-rl';
+  paragraphs: { id: string; text: string }[];
 }
 
 export interface ExpectedTocItem {
@@ -65,12 +85,16 @@ function generatedUrl(testInfo: TestInfo, name: string): string {
   return `/@fs${repositoryRoot(testInfo)}/tests/fixtures/generated/${name}`;
 }
 
-/** 合成EPUBの期待値。本の書名と、目次は、ここから読む（試験の対象のコードに頼らない、独立した正解）。 */
-export async function loadExpectedBook(page: Page, testInfo: TestInfo): Promise<ExpectedBook> {
-  const response = await page.request.get(generatedUrl(testInfo, `${BOOK_FILE}.expected.json`));
+/** 合成EPUBの期待値。本の書名と、目次、段落の並びは、ここから読む（試験の対象のコードに頼らない、独立した正解）。 */
+export async function loadExpectedBook(
+  page: Page,
+  testInfo: TestInfo,
+  id: UiBookId = DEFAULT_BOOK,
+): Promise<ExpectedBook> {
+  const response = await page.request.get(generatedUrl(testInfo, `${id}.expected.json`));
   expect(
     response.ok(),
-    `${BOOK_FILE}.expected.json が取れる（Playwright の globalSetup が生成する）`,
+    `${id}.expected.json が取れる（Playwright の globalSetup が生成する）`,
   ).toBe(true);
   return (await response.json()) as ExpectedBook;
 }
@@ -152,23 +176,26 @@ export interface BootOptions {
   theme: ThemePreference;
   /** 設定の、テーマ以外の値の上書き。 */
   settings?: Partial<Settings>;
+  /** 蔵書に入れる本。省略すると、横書きの F-03。 */
+  book?: UiBookId;
 }
 
-/** ページを開き直し、F-03 を蔵書に1冊だけ持つアプリを、入れ物に描く。本の番号を返す。 */
+/** ページを開き直し、1冊（既定は F-03）だけを蔵書に持つアプリを、入れ物に描く。本の番号を返す。 */
 export async function bootReaderApp(
   page: Page,
   testInfo: TestInfo,
   options: BootOptions,
 ): Promise<BookId> {
-  const expected = await loadExpectedBook(page, testInfo);
+  const file = options.book ?? DEFAULT_BOOK;
+  const expected = await loadExpectedBook(page, testInfo, file);
   await page.goto('/');
   const id = await page.evaluate(installReaderApp, {
-    epubUrl: generatedUrl(testInfo, `${BOOK_FILE}.epub`),
+    epubUrl: generatedUrl(testInfo, `${file}.epub`),
     settings: { ...DEFAULT_SETTINGS, ...options.settings, theme: options.theme },
     book: {
       title: expected.title,
       authors: expected.creators,
-      originalFileName: `${BOOK_FILE}.epub`,
+      originalFileName: `${file}.epub`,
     },
     appUrl: APP_URL,
     themeUrl: THEME_URL,
@@ -244,6 +271,41 @@ export function goToTocItem(page: Page, label: string): Promise<{ found: boolean
     const result = await engine.goToHref(item.href);
     return { found: true, ok: result.ok };
   }, label);
+}
+
+/** エンジンの、進む・戻る・章の移動の操作（`ReaderEngine`。詳細設計§5.4）。 */
+export type ReaderMove = 'next' | 'prev' | 'nextSection' | 'prevSection';
+
+/**
+ * 窓口が作ったエンジンの、進む・戻る・章の移動を、ページの中から呼ぶ。操作が終わるまで待つ。
+ * キー操作（M3-10）ができるまでの、進む操作の代わり。キーの向きは、ここでは決めない（M3-10 が、組み方向から決める）。
+ */
+export function moveReader(page: Page, move: ReaderMove): Promise<void> {
+  return page.evaluate(async (name) => {
+    const engine = window.readerApp.engine();
+    if (engine === null) throw new Error('エンジンが、まだ作られていない');
+    await engine[name]();
+  }, move);
+}
+
+/** 読書のストアの、表示中の文書の組み方向とページ進行方向。文書が一度も表示されていなければ null。 */
+export function readerSection(page: Page): Promise<SectionInfo | null> {
+  return page.evaluate(() => window.readerApp.mounted.stores.reader.getState().section);
+}
+
+/** 設定のストアの、横書きの表示方式を書き換える（設定の画面〔M3-14〕が、同じストアに書く）。 */
+export function setHorizontalFlow(page: Page, horizontalFlow: HorizontalFlow): Promise<void> {
+  return page.evaluate((flow) => {
+    const settings = window.readerApp.mounted.stores.settings;
+    settings.getState().setSettings({ ...settings.getState().settings, horizontalFlow: flow });
+  }, horizontalFlow);
+}
+
+/** 設定のストアの、横書きの表示方式。 */
+export function horizontalFlowOf(page: Page): Promise<HorizontalFlow> {
+  return page.evaluate(
+    () => window.readerApp.mounted.stores.settings.getState().settings.horizontalFlow,
+  );
 }
 
 /** 進捗の表示（「42%」）の数値。表示が「N%」の形でなければ、失敗にする。 */
