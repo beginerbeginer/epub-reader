@@ -1,6 +1,6 @@
-// データフォルダを開く（詳細設計§8.1・§8.5 の 1・2。M2-03a）：`active.json` がなければ、新しい世代を作って初期化し、
+// データフォルダを開く（詳細設計§8.1・§8.5。M2-03a・M2-03b）：`active.json` がなければ、新しい世代を作って初期化し、
 // あれば、有効世代の `meta.json`・`library.json` を検査する。読めない・形が違うときは、何も変えずに、失敗を返す。
-// 回収（§8.5 の 3・4）は、M2-03b。
+// 検証が通ったときだけ、回収（§8.5 の 3・4。`recovery.ts`）を呼ぶ。
 //
 // あえてやらなかったこと：
 // - 世代のフォルダを、一時の名前で作って、最後に名前を替えること。`active.json` が確定点で、それまでの世代は、参照されない
@@ -31,6 +31,8 @@ import {
   SETTINGS_FILE_NAME,
   USERDATA_DIR_NAME,
 } from './data-layout.ts';
+import { recoverDataFolder } from './recovery.ts';
+import type { RecoveryReport } from './recovery.ts';
 
 /** 世代 ID の乱数の、バイト数（16進で2倍の桁数。GENERATION_ID_PATTERN の末尾の桁数と合わせる）。 */
 const GENERATION_ID_RANDOM_BYTES = 4;
@@ -44,7 +46,12 @@ export interface OpenedDataFolder {
   generationId: GenerationId;
   generationRoot: string;
   library: LibraryFile;
+  /** 起動時の回収の結果（件数だけ。詳細設計§8.5）。 */
+  recovery: RecoveryReport;
 }
+
+/** 検証が通った状態（回収の前）。 */
+type VerifiedDataFolder = Omit<OpenedDataFolder, 'recovery'>;
 
 export interface OpenDataFolderOptions {
   /** `<userData>/ReaderData`。 */
@@ -57,6 +64,8 @@ export interface OpenDataFolderOptions {
   newGenerationId?: () => GenerationId;
   /** 書き込みのファイル操作。試験が、失敗を起こすために差し替える（詳細設計§8.2）。 */
   fs?: AtomicFs;
+  /** 回収が、消す操作。試験が、失敗を起こすために差し替える（詳細設計§8.5）。 */
+  removePath?: (path: string) => Promise<void>;
 }
 
 /** 世代 ID を作る：`<UTC の日時 yyyyMMddTHHmmssZ>-<乱数の16進>`（詳細設計§4.1）。 */
@@ -144,7 +153,7 @@ async function initialize(
   now: () => Date,
   newGenerationId: () => GenerationId,
   fs: AtomicFs,
-): Promise<Result<OpenedDataFolder, AppError>> {
+): Promise<Result<VerifiedDataFolder, AppError>> {
   try {
     await mkdir(setsPath(root), { recursive: true });
   } catch (error) {
@@ -207,7 +216,7 @@ async function writeGeneration(
 async function openGeneration(
   root: string,
   generationId: GenerationId,
-): Promise<Result<OpenedDataFolder, AppError>> {
+): Promise<Result<VerifiedDataFolder, AppError>> {
   const generationRoot = generationPath(root, generationId);
   try {
     if (!(await stat(generationRoot)).isDirectory()) return err(problem('GENERATION_MISSING'));
@@ -228,13 +237,10 @@ async function openGeneration(
   return ok({ root, generationId, generationRoot, library: library.value });
 }
 
-/**
- * データフォルダを開く。起動時に、新規操作を受け付ける前に呼ぶ（基本設計§6.4）。
- * 失敗のとき、何も作らず・書かず・消さない（途中まで作った新しい世代を除く）。
- */
-export async function openDataFolder(
+/** 初期化するか、有効世代を検査して開く（回収の前）。 */
+async function openOrInitialize(
   options: OpenDataFolderOptions,
-): Promise<Result<OpenedDataFolder, AppError>> {
+): Promise<Result<VerifiedDataFolder, AppError>> {
   const { root, appVersion } = options;
   const fs = options.fs ?? nodeAtomicFs;
   const now = options.now ?? ((): Date => new Date());
@@ -253,4 +259,21 @@ export async function openDataFolder(
   const active = parseActiveFile(activeFile.value);
   if (!active.ok) return err(asProblem(active.error, 'ACTIVE_INVALID'));
   return openGeneration(root, active.value.generationId);
+}
+
+/**
+ * データフォルダを開く。起動時に、新規操作を受け付ける前に呼ぶ（基本設計§6.4）。
+ * 失敗のとき、何も作らず・書かず・消さない（途中まで作った新しい世代を除く）。検証が通ったときだけ、回収する。
+ * 回収の失敗では、開くのを止めない（`recovery.failed` に数える）。
+ */
+export async function openDataFolder(
+  options: OpenDataFolderOptions,
+): Promise<Result<OpenedDataFolder, AppError>> {
+  const verified = await openOrInitialize(options);
+  if (!verified.ok) return verified;
+  const recovery = await recoverDataFolder(
+    verified.value,
+    options.removePath === undefined ? {} : { removePath: options.removePath },
+  );
+  return ok({ ...verified.value, recovery });
 }

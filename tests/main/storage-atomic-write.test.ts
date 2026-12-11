@@ -10,7 +10,11 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { nodeAtomicFs, writeFileAtomic } from '../../src/main/storage/atomic-write.ts';
+import {
+  isAtomicTempName,
+  nodeAtomicFs,
+  writeFileAtomic,
+} from '../../src/main/storage/atomic-write.ts';
 import type { AtomicFileHandle, AtomicFs } from '../../src/main/storage/atomic-write.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
 
@@ -239,6 +243,43 @@ describe('writeFileAtomic：順序と一時ファイルの名前', () => {
 
     expect(spy.created).toHaveLength(2);
     expect(spy.created[0]).not.toBe(spy.created[1]);
+  });
+});
+
+describe('isAtomicTempName：残った一時ファイルの名前の見分けかた（回収が使う。詳細設計§8.5）', () => {
+  it('writeFileAtomic が作る一時ファイルの名前は、そう見分ける', async () => {
+    const spy = spyFs();
+
+    await writeFileAtomic(join(base, 'library.json'), 'x', spy.fs);
+    await writeFileAtomic(join(base, `${'a'.repeat(64)}.json`), 'x', spy.fs);
+    await writeFileAtomic(join(base, 'active.json'), 'x', spy.fs);
+
+    expect(spy.created).toHaveLength(3);
+    for (const created of spy.created) expect(isAtomicTempName(basename(created))).toBe(true);
+  });
+
+  it('先頭が . でない・乱数が 16 桁の16進でない・末尾が .tmp でない・基本の名前がない名前は、そう見分けない', () => {
+    const notTemp: Record<string, string> = {
+      先頭が点でない: 'library.json.0123456789abcdef.tmp',
+      前に余分な文字: 'x.library.json.0123456789abcdef.tmp',
+      乱数が15桁: '.library.json.0123456789abcde.tmp',
+      乱数が17桁: '.library.json.0123456789abcdef0.tmp',
+      乱数が大文字: '.library.json.0123456789ABCDEF.tmp',
+      乱数が16進でない: '.library.json.0123456789abcdeg.tmp',
+      乱数の前の点がない: '.library.json0123456789abcdef.tmp',
+      乱数の前が点でない別の文字: '.library.json_0123456789abcdef.tmp',
+      '.tmp の前が点でない別の文字': '.library.json.0123456789abcdef_tmp',
+      末尾が別の拡張子: '.library.json.0123456789abcdef.bak',
+      '末尾に余分な文字（.tmpx）': '.library.json.0123456789abcdef.tmpx',
+      末尾に改行: '.library.json.0123456789abcdef.tmp\n',
+      基本の名前がない: '..0123456789abcdef.tmp',
+      乱数だけ: '.0123456789abcdef.tmp',
+      ふつうのファイル: 'library.json',
+      空: '',
+    };
+    for (const [label, name] of Object.entries(notTemp)) {
+      expect(isAtomicTempName(name), label).toBe(false);
+    }
   });
 });
 

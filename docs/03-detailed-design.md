@@ -927,6 +927,7 @@ declare function writeFileAtomic(path: string, data: string | Uint8Array): Promi
   }
   ```
 - **一時ファイルの名前：** `.<名前>.<16桁の16進の乱数>.tmp`（`名前` は、置き換え先のファイル名。乱数は `crypto.randomBytes(8)`）。置き換え先と同じフォルダに作る（`rename` が、同じ装置の中で完結するため）。同じ名前がすでにあれば（`EEXIST`）、作り直さず、失敗（`IO`）にする（64 ビットの乱数が重なることは、起きない）。
+- **一時ファイルの名前の見分けかた：** `isAtomicTempName(name)`（`atomic-write.ts` から出す）は、`^\..+\.[0-9a-f]{16}\.tmp$` に合う名前だけを `true` にする（先頭が `.`、末尾が `.<16桁の16進>.tmp`。桁数は、乱数のバイト数の 2 倍）。起動時の回収（§8.5）が、残った一時ファイルを見つけるのに使う。
 - **順序：** 作る → 書く → `fsync` → 閉じる → `rename` → フォルダを `fsync`。閉じるのは `rename` の前（開いたままの一時ファイルを置き換えない）。
 - **失敗したとき：** 置き換えの前なら、一時ファイルを閉じ（閉じていなければ）、消す。消せなくても、元の失敗を返す（消す失敗で、元の失敗を隠さない）。置き換え先のファイルは、置き換えの前の失敗では、変わらない。
 - **失敗の種類：** 例外の `code` が `ENOSPC` なら `DISK_FULL`、`EACCES`・`EPERM` なら `PERMISSION_DENIED`、それ以外（`code` のない例外も）は `IO`。`detail` には、`code` の文字列だけを入れる（`code` のない例外は `UNKNOWN`）。パスは入れない（ログに、利用者名などが残らないように）。
@@ -974,6 +975,7 @@ declare function openDataFolder(options: {
   now?: () => Date;                              // 既定は `new Date()`
   newGenerationId?: () => GenerationId;          // 既定は、日時＋乱数（`now` から）
   fs?: AtomicFs;                                 // §8.2。試験が、失敗を起こす
+  removePath?: (path: string) => Promise<void>;  // 回収が、消す操作。試験が、失敗を起こす（M2-03b）
 }): Promise<Result<OpenedDataFolder, AppError>>;
 
 interface OpenedDataFolder {
@@ -981,17 +983,47 @@ interface OpenedDataFolder {
   generationId: GenerationId;
   generationRoot: string;                        // `root/sets/<世代ID>`。§7.3 の `dataRoot`
   library: LibraryFile;                          // 読んで、検査した `library.json`
+  recovery: RecoveryReport;                      // 回収の結果（M2-03b。下）
 }
 ```
 
-- **順序：** ①`active.json` を読む。②なければ、初期化する（下）。あれば、検査する。③`active.json` が指す世代の `meta.json`・`library.json` を、読んで、検査する。④開いた結果を返す。起動時は、新規操作を受け付ける前に、これを呼ぶ（基本設計§6.4）。フォルダ（`root`・`sets/`）を作るのは、初期化のときだけ（読めない状態のときに、空のフォルダを足して、状態を変えない）。
-- **初期化（`active.json` がないとき）：** `sets/<新しい世代ID>/` に、`books/`・`userdata/`（空のフォルダ）、`meta.json`（`schemaVersion`・`createdAt`・`appVersion`）、空の `library.json`（`books: []`）、既定の `settings.json`（`DEFAULT_SETTINGS`）を、§8.2 で書く。**最後に** `active.json`（`schemaVersion`・`generationId`・`switchedAt`）を §8.2 で書く。これが確定点で、途中で終わったときは、`active.json` がないので、次の起動で、もう一度、初期化する（途中の世代のフォルダは、M2-03b が回収する）。途中で失敗したら（容量不足など）、作りかけの世代のフォルダを消して（消せなくても、元の失敗を返す）、失敗を返す。
+- **順序：** ①`active.json` を読む。②なければ、初期化する（下）。あれば、検査する。③`active.json` が指す世代の `meta.json`・`library.json` を、読んで、検査する。④検証が通ったときだけ、回収する（M2-03b。下）。⑤開いた結果を返す。起動時は、新規操作を受け付ける前に、これを呼ぶ（基本設計§6.4）。フォルダ（`root`・`sets/`）を作るのは、初期化のときだけ（読めない状態のときに、空のフォルダを足して、状態を変えない）。
+- **初期化（`active.json` がないとき）：** `sets/<新しい世代ID>/` に、`books/`・`userdata/`（空のフォルダ）、`meta.json`（`schemaVersion`・`createdAt`・`appVersion`）、空の `library.json`（`books: []`）、既定の `settings.json`（`DEFAULT_SETTINGS`）を、§8.2 で書く。**最後に** `active.json`（`schemaVersion`・`generationId`・`switchedAt`）を §8.2 で書く。これが確定点で、途中で終わったときは、`active.json` がないので、次の起動で、もう一度、初期化する（途中の世代のフォルダは、回収が消す。下）。途中で失敗したら（容量不足など）、作りかけの世代のフォルダを消して（消せなくても、元の失敗を返す）、失敗を返す。
 - **初期化してよいのは、本当に空のときだけ。** `active.json` がなくても、`sets/` に、本か userdata を持つ世代があれば、初期化しない（`active.json` だけを、利用者が消した場合に、空の世代を作って、あとの回収〔M2-03b〕が、元の世代を消すことを防ぐ）。何も作らず、何も消さずに、`IO`（`detail: 'ACTIVE_MISSING'`）を返す。「空の世代」は、`library.json` がないか、`books` が 0 件で、`books/`・`userdata/` に、何も入っていない世代。`library.json` が読めない世代は、空と見なさない。
 - **`active.json` の検査：** JSON として読めない、形が違う、`generationId` が規則に合わない、指す世代のフォルダ・`meta.json`・`library.json` がない・読めない・形が違う、のどれでも、何も変えずに、`IO` を返す。`detail` は、`ACTIVE_INVALID`・`GENERATION_MISSING`・`META_INVALID`・`LIBRARY_INVALID`（どのファイルかの種類だけ）。画面への案内（復元を勧める。基本設計§6.4）は、この `detail` を使う側が決める。
 - **`SCHEMA_UNKNOWN`：** `active.json`・`meta.json`・`library.json` のどれかの版が、`SCHEMA_VERSION` より大きければ、`SCHEMA_UNKNOWN` を返す。何も作らず、何も書かず、何も消さない（案内画面は、「データは変更していません」。UI設計書§8）。
 - **読み書きの失敗：** `ENOSPC`・`EACCES`・`EPERM` は、§8.2 と同じく、`DISK_FULL`・`PERMISSION_DENIED`。それ以外は `IO`。読み取りの失敗にも同じ対応を使うため、§8.2 の `errnoCodeOf`・`appErrorOf`（`src/main/storage/atomic-write.ts`）を、そのフォルダの外へ出す（`export`）。同じ対応を、2 か所に書かない。
 - **世代 ID の作りかた：** `<UTC の日時 yyyyMMddTHHmmssZ>-<乱数 4 バイトの16進>`（`crypto.randomBytes(4)`）。同じ名前のフォルダがすでにあれば、作り直さずに、失敗にする（32 ビットの乱数が、同じ秒に重なることは、起きない）。
 - **あえてやらなかったこと：** 世代のフォルダを、一時の名前で作って、最後に名前を替えること（`active.json` が確定点なので、途中の世代は、参照されない）。`active.json` が壊れているときに、新しい世代を作って、先へ進むこと（復元を案内するために、そのまま止める）。`library.json` の `books` と、`books/` の中身の突き合わせ（回収の仕事。M2-03b）。ログへの出力。
+
+**実装の決まり（M2-03b。3・4 の部分。場所：`src/main/storage/recovery.ts`）：**
+
+```ts
+declare function recoverDataFolder(
+  target: { root: string; generationId: GenerationId; library: LibraryFile },   // 開いた結果（`OpenedDataFolder`）を、そのまま渡せる
+  options?: {
+    removePath?: (path: string) => Promise<void>;                              // 既定は `rm(path, { recursive: true, force: true })`
+    listDirectory?: (path: string) => Promise<Dirent[]>;                       // 既定は `readdir(path, { withFileTypes: true })`。リンクでないと調べたあとに呼ぶ
+  },                                                                           // どちらも、試験が、失敗を起こす（権限の失敗は、root で動く環境で、起こせない）
+): Promise<RecoveryReport>;                                                    // 拒否しない
+
+interface RecoveryReport {
+  removed: number;   // 消せたものの数（フォルダも、ファイルも、1 つと数える）
+  failed: number;    // 消せなかったもの・一覧を読めなかったフォルダの数（次の起動で、もう一度）
+}
+```
+
+- **呼ぶ場所：** `openDataFolder` が、検証が通ったあと（初期化の完了も含む）に、呼ぶ。結果は `OpenedDataFolder.recovery`。検証できない状態（`active.json` が読めない・形が違う、指す世代がない・読めない・形が違う、`SCHEMA_UNKNOWN`、読み書きの失敗、`ACTIVE_MISSING`）では、呼ばない。何も消さない（基本設計§6.4・§6.5）。
+- **消すもの（5 種類。順序は決めない。1つずつ、直列に消す）：**
+  1. 残った一時ファイル（`isAtomicTempName`。§8.2。ふつうのファイルだけ）：`ReaderData/` の直下、有効世代の直下、有効世代の `userdata/`、索引に載る本の `books/<id>/` の直下。
+  2. `ReaderData/work/` の中身。ここの中身は、すべて、アプリが置いたものなので、種類を問わず消す（リンクは、リンクだけが消え、リンク先は、たどらない）。`work/` 自体は残す。
+  3. 索引（`library.json`）に載らない `books/<id>/`（`<id>` が `BookId` の規則に合う名前の、フォルダ）。
+  4. 索引に載らない `userdata/<id>.json`（`<id>` が `BookId` の規則に合う名前の、ふつうのファイル）。
+  5. 有効でない世代（`sets/` の直下の、世代 ID の規則〔§4.1〕に合う名前の、フォルダで、有効世代でないもの）。
+- **消さないもの：** 上の規則に合わない名前（`.DS_Store`、`e2e`、`books/`・`userdata/` に置かれた知らないファイル）と、型が違うもの（フォルダであるべき名前のファイル、ファイルであるべき名前のフォルダ）。シンボリックリンク（`work/` の中身を除く。たどらず、消さない）。`work` がフォルダでないとき（ファイル・リンク）。索引に載る本のフォルダの中の、一時ファイル以外（`book.epub`・`cover.*`・知らないファイル）。有効世代の `active.json`・`meta.json`・`library.json`・`settings.json`。フォルダの途中がリンクのとき：`sets/` か、有効世代のフォルダ自体が、シンボリックリンクのときは、何も消さない（たどった先を、消さない）。有効世代の `books/`・`userdata/` が、リンクのときは、その先を読まず、何も消さない（`failed` に数えて、ほかを続ける）。リンクの先が、データフォルダの外でも、外を消さないため（Codex の指摘〔PR #192〕：一覧を読む操作は、リンクをたどり、読んだ名前の型の検査では、親がリンクだと分からない）。データフォルダそのもの（`root`。アプリが渡す）は、リンクでもよい（利用者が、保存先を別のディスクへ移すために、リンクにすることがある）。
+- **失敗：** 消す操作や、一覧を読む操作（権限・入出力の失敗）が失敗しても、残りを続ける。失敗は `failed` に数える（`ENOENT`〔一覧を読むフォルダがない〕は、回収するものがないだけなので、数えない。フォルダであるべき名前が、ファイル・リンクのときは、一覧を読めないので、数える）。回収の失敗で、データフォルダを開くのを止めない。回収は、何度実行しても、同じ結果になる（消せなかったものは、次の起動で、もう一度消す）。
+- **戻り値に、名前・パスを入れない。** パスには利用者名が入る。件数だけを返す（呼ぶ側が、ログに残せる）。
+- **あえてやらなかったこと：** 消す前に、別の場所（ごみ箱・隔離フォルダ）へ退避すること（基本設計§6.4 は、回収と定める。退避の置き場の容量と、その片づけが、新しい仕事になる）。回収の失敗を、画面へ知らせること（利用者が直せることが、ない）。並べて（並列に）消すこと（回収は、起動時に1回で、件数が少ない。直列のほうが、失敗の数え方と、試験が、単純になる）。「同じ ID の再登録の前に、回収を完了する」（基本設計§6.4 の削除の行）：削除・取り込み（M2-08・M2-09）が、自分の本のフォルダの扱いとして、持つ。索引にある本の `book.epub`・`cover.*` が、あるかの検査（欠けた本の扱いは、蔵書の側の仕事）。
 
 ### 8.6 バックアップ（main/backup）
 
