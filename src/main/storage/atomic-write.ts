@@ -87,6 +87,14 @@ export function appErrorOf(error: unknown): AppError {
   }
 }
 
+/** 一時ファイルの名前の形：`.<名前>.<乱数の16進>.tmp`。桁数は、乱数のバイト数の 2 倍。 */
+const TEMP_NAME_PATTERN = new RegExp(`^\\..+\\.[0-9a-f]{${String(TEMP_RANDOM_BYTES * 2)}}\\.tmp$`);
+
+/** 残った一時ファイルの名前か（起動時の回収が使う。詳細設計§8.5）。 */
+export function isAtomicTempName(name: string): boolean {
+  return TEMP_NAME_PATTERN.test(name);
+}
+
 /**
  * ファイルを、原子的に書く。途中で失敗しても、`path` の元のファイルは変わらず、一時ファイルは残らない。
  * `fs` は、試験が差し替える。

@@ -19,7 +19,7 @@ import type { GenerationId } from '../../src/shared/types/ids.ts';
 
 // データフォルダを開く（詳細設計§8.1・§8.5 の 1・2）。一時フォルダに、実際のファイルを作って確かめる。
 // 書き込みの失敗は、AtomicFs（詳細設計§8.2）を差し替えて起こす。読み取りの失敗は、実際の状態（ファイルの代わりにフォルダ、
-// 壊れた JSON など）で起こす。回収（M2-03b）と、強制終了の地点（M2-03c）は、ここでは確かめない。
+// 壊れた JSON など）で起こす。回収の中身（M2-03b。tests/main/storage-recovery.test.ts）と、強制終了の地点（M2-03c）は、ここでは確かめない。
 //
 // あえてやらなかったこと：権限がない状態（chmod）で、PERMISSION_DENIED を起こすこと。root で動く環境では、権限の検査が
 // 効かず、結果が環境で変わる。errno の対応は、M2-02 の試験（tests/main/storage-atomic-write.test.ts）が確かめている。
@@ -140,6 +140,7 @@ describe('データフォルダの初期化（active.json がないとき）', (
         generationId: FIRST_GENERATION,
         generationRoot: generationPath(FIRST_GENERATION),
         library: { schemaVersion: SCHEMA_VERSION, books: [] },
+        recovery: { removed: 0, failed: 0 },
       },
     });
     const generation = generationPath(FIRST_GENERATION);
@@ -255,8 +256,9 @@ describe('データフォルダの初期化が、途中で失敗したとき', (
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.generationId).toBe(SECOND_GENERATION);
-    // 前の空の世代には、触らない（回収は M2-03b）
-    expect(existsSync(generationPath(FIRST_GENERATION))).toBe(true);
+    // 前の空の世代は、初期化のあとの回収が消す
+    expect(existsSync(generationPath(FIRST_GENERATION))).toBe(false);
+    expect(result.value.recovery).toStrictEqual({ removed: 1, failed: 0 });
   });
 
   it('世代のフォルダだけ（中身が何もない）、meta.json だけ、が残っていても、次の起動で、新しく初期化できる', async () => {
@@ -276,7 +278,9 @@ describe('データフォルダの初期化が、途中で失敗したとき', (
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.generationId).toBe(SECOND_GENERATION);
-    expect(existsSync(generationPath(half))).toBe(true);
+    expect(existsSync(generationPath(half))).toBe(false);
+    expect(existsSync(generationPath(FIRST_GENERATION))).toBe(false);
+    expect(result.value.recovery).toStrictEqual({ removed: 2, failed: 0 });
   });
 
   it('データフォルダの場所が、ふつうのファイルなら、IO（何も壊さない）', async () => {
@@ -377,6 +381,7 @@ describe('データフォルダを開く（active.json があるとき）', () =
         generationId: FIRST_GENERATION,
         generationRoot: generationPath(FIRST_GENERATION),
         library: { schemaVersion: SCHEMA_VERSION, books: [] },
+        recovery: { removed: 0, failed: 0 },
       },
     });
     expect(ids.calls()).toBe(0);
@@ -402,7 +407,7 @@ describe('データフォルダを開く（active.json があるとき）', () =
     expect(result.value.library.books[1]?.title).toBe('坊っちゃん');
   });
 
-  it('active.json が指す世代を開く（ほかの世代があっても、触らない。回収は M2-03b）', async () => {
+  it('active.json が指す世代を開く（ほかの世代があっても、指す世代を開き、ほかの世代は、回収が消す）', async () => {
     await open();
     const second = generationPath(SECOND_GENERATION);
     mkdirSync(join(second, 'books'), { recursive: true });
@@ -418,7 +423,7 @@ describe('データフォルダを開く（active.json があるとき）', () =
       generationId: SECOND_GENERATION,
       switchedAt: AT,
     });
-    const before = snapshot(root);
+    const before = snapshot(generationPath(SECOND_GENERATION));
 
     const result = await open();
 
@@ -426,7 +431,9 @@ describe('データフォルダを開く（active.json があるとき）', () =
     if (!result.ok) return;
     expect(result.value.generationId).toBe(SECOND_GENERATION);
     expect(result.value.library.books).toHaveLength(1);
-    expect(snapshot(root)).toStrictEqual(before);
+    expect(result.value.recovery).toStrictEqual({ removed: 1, failed: 0 });
+    expect(existsSync(generationPath(FIRST_GENERATION))).toBe(false);
+    expect(snapshot(generationPath(SECOND_GENERATION))).toStrictEqual(before);
   });
 });
 
