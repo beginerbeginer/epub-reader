@@ -323,8 +323,15 @@ interface FakeScenario {
   position: FakePosition | null;
 }
 
-/** 作り物の文書の、決めた位置にある項目の名前。部品が作れないときは、`'<道具なし>'`。 */
-async function titleInFakeDocument(page: Page, scenario: FakeScenario): Promise<string | null> {
+interface FakeResult {
+  /** 決まった章名。部品が作れないときは、`'<道具なし>'`。 */
+  title: string | null;
+  /** 渡した範囲が、呼び出しのあとも、同じか（始点も終わりも）。範囲を渡さないときは `null`。 */
+  rangeUnchanged: boolean | null;
+}
+
+/** 作り物の文書の、決めた位置にある項目の名前と、渡した範囲が動かなかったか。 */
+async function runInFakeDocument(page: Page, scenario: FakeScenario): Promise<FakeResult> {
   await page.goto('/');
   return page.evaluate(
     async ({ url, target }) => {
@@ -341,8 +348,10 @@ async function titleInFakeDocument(page: Page, scenario: FakeScenario): Promise<
         splitTOCHref: (href) => href?.split('#') ?? [],
         getTOCFragment: (owner, id) => (id === undefined ? null : owner.getElementById(id)),
       });
-      if (titles === null) return '<道具なし>';
-      if (target.position === null) return titles.titleAt(target.index, undefined);
+      if (titles === null) return { title: '<道具なし>', rangeUnchanged: null };
+      if (target.position === null) {
+        return { title: titles.titleAt(target.index, undefined), rangeUnchanged: null };
+      }
 
       const range = doc.createRange();
       const position = target.position;
@@ -357,10 +366,18 @@ async function titleInFakeDocument(page: Page, scenario: FakeScenario): Promise<
         range.setStart(node, position.offset);
       }
       range.setEnd(doc.body, doc.body.childNodes.length);
-      return titles.titleAt(target.index, range);
+      const before = [range.startContainer, range.startOffset, range.endContainer, range.endOffset];
+      const title = titles.titleAt(target.index, range);
+      const after = [range.startContainer, range.startOffset, range.endContainer, range.endOffset];
+      return { title, rangeUnchanged: before.every((value, i) => value === after[i]) };
     },
     { url: CHAPTER_TITLES_URL, target: scenario },
   );
+}
+
+/** 作り物の文書の、決めた位置にある項目の名前。部品が作れないときは、`'<道具なし>'`。 */
+async function titleInFakeDocument(page: Page, scenario: FakeScenario): Promise<string | null> {
+  return (await runInFakeDocument(page, scenario)).title;
 }
 
 /** 章A（節A1・節A2を持つ）と、章B の目次。 */
@@ -459,7 +476,7 @@ test.describe('章名を決める部品（作り物の文書）', () => {
     expect(title).toBe('節A1');
   });
 
-  test('目次の項目が指す要素が空（目印だけ）のとき、その次の文字の場所が、項目の場所 @AC-07', async ({
+  test('目次の項目が指す要素が空（目印だけ）でも、目印を含む要素の頭からは、その項目の名前。目印より前の段落は、手前の項目の名前 @AC-07', async ({
     page,
   }) => {
     const at = async (position: FakePosition): Promise<string | null> =>
@@ -494,6 +511,49 @@ test.describe('章名を決める部品（作り物の文書）', () => {
     });
 
     expect(title).toBe('節A1');
+  });
+
+  test('始点より後ろに、文字が1つも無いとき（画像だけの頁・本文の終わり）も、例外にならず、始点にある項目の名前 @AC-07', async ({
+    page,
+  }) => {
+    const imageOnly = await titleInFakeDocument(page, {
+      toc: [{ label: '表紙', href: 'cover.xhtml' }],
+      sections: ['cover.xhtml'],
+      index: 0,
+      body: '<img id="pic" alt="">',
+      position: { element: '#pic', offset: 0 },
+    });
+    const atEnd = await titleInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: FLAT_BODY,
+      position: { element: '#p3', offset: 1 },
+    });
+
+    expect(imageOnly, '画像だけの章').toBe('表紙');
+    expect(atEnd, '最後の文字列を過ぎた始点').toBe('節A2');
+  });
+
+  test('渡された範囲を、動かさない（始点が、最初の文字の場所より手前でも、始点も終わりも、そのまま） @AC-07', async ({
+    page,
+  }) => {
+    const result = await runInFakeDocument(page, {
+      toc: FAKE_TOC,
+      sections: FAKE_SECTIONS,
+      index: 0,
+      body: [
+        '<h1 id="a">章A</h1>',
+        '<section id="w1">\n    <h2 id="s1">節A1</h2>\n    <p>段落</p>\n</section>',
+        '<h2 id="s2">節A2</h2>',
+      ].join('\n'),
+      position: { element: '#w1', offset: 0 },
+    });
+
+    expect(result.title, '始点は、見出しの文字の頭にそろえて判定する').toBe('節A1');
+    expect(result.rangeUnchanged, '渡した範囲は、paginator が持ち続ける範囲。動かさない').toBe(
+      true,
+    );
   });
 
   test('章の中に、位置より前の項目が無いとき、手前の章の最後の項目を引き継ぐ。見出しに届いたら、その章の名前 @AC-07', async ({

@@ -80,9 +80,7 @@ async function openAndWait(page: Page, title: string): Promise<void> {
 }
 
 test.describe('S-02 読書の画面', () => {
-  // 第2章の章名は、ここでは確かめない。第2章には節があり、章の先頭へ移動しても、エンジンが返す章名は、最初のページに
-  // 入った節の名前（「2.1 砂浜」）になる（#152。章名を、表示範囲の先頭を基準に決める）。直したら、この試験に足す。
-  test('章名と進捗：開くと第1章の目次名が出る。第2章を経て、第3章の目印へ移動すると、進捗の数値が増え続け、章名が第3章の目次名と一致する @AC-07', async ({
+  test('章名と進捗：開くと第1章の目次名が出る。第2章、第3章の目印へ移動すると、章名がそれぞれの目次名と一致し、進捗の数値が増え続ける @AC-07', async ({
     page,
   }, testInfo) => {
     const expected = await loadExpectedBook(page, testInfo);
@@ -99,6 +97,8 @@ test.describe('S-02 読書の画面', () => {
 
     expect(await goToTocItem(page, chapter2.title)).toStrictEqual({ found: true, ok: true });
 
+    // 第2章の最初のページには、節（2.1）の見出しも入る。章名は、ページの先頭の位置で決まるので、節の名前にならない（#152）
+    await expect(ui.chapter).toHaveText(chapter2.title);
     await expect
       .poll(() => progressPercent(ui.progress), { message: '第2章の進捗' })
       .toBeGreaterThan(atChapter1);

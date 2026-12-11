@@ -2,21 +2,25 @@ import { TOCProgress } from '../../../../vendor/foliate-js/progress.js';
 import type { FoliateBook } from './foliate-types.ts';
 
 // 章名（`Relocation.chapterTitle`）を決める部品（M3-06f。詳細設計§5.4「章名」）。
-// 章名は、位置の始点にある、目次の項目の名前。位置の始点より前か、同じ場所から始まる項目のうち、読む順で、いちばん後ろのもの。
-// 項目の場所は、項目が指す要素（目次の `href` の `#id`）の、最初の文字の場所。位置の始点も、最初の文字の場所にそろえて比べる。
+// 章名は、位置の始点にある、目次の項目の名前。項目の場所（目次の `href` の `#id` が指す要素の頭）が、位置の始点より前か、
+// 同じ場所のものの、読む順で、いちばん後ろ。位置の始点は、最初の文字の場所にそろえてから比べる。
 //
 // 目次の項目を引く部分は、foliate-js の `TOCProgress` に任せる。章に項目が無いときの引き継ぎ（手前の章の最後の項目）と、同じ
 // 章の中の並びの規則は、`foliate-view` が内部に持つものと、同じにしたいので、自分では書かない。入力も、`foliate-view` と
-// 同じ（`book.toc`・`book.sections` の `id`・`book.splitTOCHref`・`book.getTOCFragment`）。違うのは、見出しの要素を、最初の
-// 文字に置き換える `getFragment` だけ。
+// 同じ（`book.toc`・`book.sections` の `id`・`book.splitTOCHref`・`book.getTOCFragment`）。違うのは、判定に渡す範囲だけ
+// （`foliate-view` は、見えている範囲の全体。ここは、始点を最初の文字の場所にそろえた、折りたたんだ範囲）。
 //
 // あえてやらなかったこと：
 // - `view.lastLocation.tocItem` を使うこと。foliate-js は、見えている範囲の終わりまでに現れた項目を返すので、章の先頭の頁に
 //   節の見出しが入ると、章名が節の名前になる（#152）。
 // - 目次の走査を、自分で書くこと。引き継ぎの規則が、foliate-js と二重になる。
-// - 点（要素の頭）どうしを、そのまま比べること。見出しを包む要素（`<section>` など）の頭が、頁の先頭に来ると、範囲の始点
+// - 範囲の始点を、そろえずに、そのまま比べること。見出しを包む要素（`<section>` など）の頭が、頁の先頭に来ると、範囲の始点
 //   （`section`, 0）より、見出しの頭（`h2`, 0）が後ろの別の点になり、頁の先頭の見出しが、先頭より後ろに数えられる。
-//   見出しの前の改行・インデントや、空の目印（`<a id="…"></a>`）も同じ。最初の文字の場所にそろえると、どれも同じ点になる。
+//   見出しの前の改行・インデントも同じ。始点を最初の文字の場所にそろえると、どちらも、見出しの文字の頭になり、見出しの頭は、
+//   それより前か、同じ場所になる。
+// - 見出しの要素の側（`getFragment`）も、最初の文字の場所にそろえること。始点をそろえてあれば、「要素の頭が、始点より後ろ
+//   か」は、要素の最初の文字に置き換えても、変わらない（始点より後ろの文字が、要素の頭と、要素の最初の文字の間に入ること
+//   は、ない）。そろえても、試験の結果が変わらないこと（変異試験で、生き残る）も、確かめた。
 // - `foliate-js` の `progress.js` を、パッチで変えること（`vendor/` は、パッチ経由でしか変えない。入力の差し替えで足りる）。
 
 /** 章名を決める道具。本ごとに作る。 */
@@ -99,10 +103,7 @@ export async function createChapterTitles(
     toc: book.toc ?? [],
     ids: book.sections.map((section) => section.id),
     splitHref: (href) => book.splitTOCHref(href),
-    getFragment: (doc, id) => {
-      const element = book.getTOCFragment(doc, id);
-      return element === null ? null : (firstTextFrom(element, 0) ?? element);
-    },
+    getFragment: (doc, id) => book.getTOCFragment(doc, id),
   });
   return {
     titleAt(index, position) {
