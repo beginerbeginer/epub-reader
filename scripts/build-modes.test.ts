@@ -139,16 +139,22 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(production, /e2e-host/), []);
   });
 
-  test('確認用のページは、foliate-js（<foliate-view>）を読み込む。本番の renderer には、まだ入っていない', () => {
+  // M3-07b-2：本番の renderer にも、foliate-js が入る。`main.tsx` が、アダプタ（`FoliateEngine`）を作るため。
+  // 試験用ビルドには、確認用のページ（e2e-host）と、アダプタの両方から入る。
+  test('foliate-js（<foliate-view>）は、試験用ビルドにも、本番ビルドにも、renderer に入る', () => {
     // 検査の目が見えていることの確認：試験用ビルドの renderer に、foliate-js の要素の登録がある
     assert.ok(
       filesMatching(e2e, /foliate-view/, 'renderer/').length > 0,
       '試験用ビルドの renderer に、foliate-view が無い',
     );
-    // 本番の renderer に foliate-js が入るのは、アダプタ（M3-06）ができてから。それまでは、確認用のページのためだけに
-    // 入る。ここで、本番に入っていないことを確かめておくと、確認用のページの取り込みが、本番に漏れたときに気づける。
-    // M3-06 で、アダプタが入ったら、この検査は取り除く（確認用のページ自体の検査は、上のとおり残す）。
-    assert.deepEqual(filesMatching(production, /foliate-view/, 'renderer/'), []);
+    // 本番の renderer には、アダプタを通して入る。入っていないなら、本を表示する部品が、本番の画面に無い。
+    // あえてやらなかったこと：本番に、確認用のページ（e2e-host）の取り込みが漏れていないかを、ここで見直すこと。
+    // 上の試験が、本番に e2e-host を含む出力が無いことを見ている。foliate-js が入ることと、確認用のページが入ることは、
+    // 別のこと。
+    assert.ok(
+      filesMatching(production, /foliate-view/, 'renderer/').length > 0,
+      '本番の renderer に、foliate-view が無い（アダプタが、本番の画面から使われていない）',
+    );
   });
 
   test('本の置き場の仮実装（testDataRoot）は、試験用ビルドの main にだけある', () => {

@@ -96,6 +96,7 @@ flowchart LR
 └──────────────────────────────────────────────────────────────┘
 ```
 
+- 上部バーには、書名だけを出す（M3-07b-2）。章名は、下部の進捗に出す（章名が2か所に出ると、試験の識別子 `chapter-title` が重なる。上の略図の「書名 ─ 章名」を、変えた点）。
 - パネル（S-02a〜e）は右側に重ねて開く（幅 320px）。同時に開くパネルは1つ。開いている間も本文は読める。
 - 上部バーと下部の進捗は常に表示する【推測：読書中に隠す機能は後回し】。
 - 縦横の切替ボタンは置かない（FR-JP-03）。表示方式（ページ送り・スクロール）の切替は、横書きの文書を表示しているときだけ表示設定に出す。
@@ -291,7 +292,10 @@ flowchart LR
 | ドロップ領域 | `drop-zone` | S-01 |
 | 取り込み結果 | `import-result`、各行 `import-result-row` | D-01 |
 | 削除確認 | `confirm-delete`、`confirm-delete-ok`、`confirm-delete-cancel` | D-02 |
+| 読書の画面の全体 | `reader-screen` | S-02 |
+| 上部バー・下部の進捗（帯） | `reader-top-bar`、`reader-progress-bar` | S-02 |
 | 蔵書へ戻る | `back-to-library` | S-02 |
+| 書名 | `book-title` | S-02 |
 | 本文の領域 | `reader-view` | S-02 |
 | 章名・進捗 | `chapter-title`、`progress` | S-02 |
 | パネルを開くボタン | `open-toc`、`open-bookmarks`、`open-annotations`、`open-search`、`open-settings` | S-02 |
