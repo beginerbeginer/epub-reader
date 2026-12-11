@@ -1,3 +1,4 @@
+import type { Dirent } from 'node:fs';
 import {
   existsSync,
   lstatSync,
@@ -11,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -310,6 +311,68 @@ describe('recoverDataFolder：リンクと、有効世代のフォルダ', () =>
     });
     expect(snapshot(base)).toStrictEqual(before);
   });
+
+  it('有効世代の books/・userdata/ が、外のフォルダへのリンクのときは、先を読まず、外を消さない。失敗に数えて、ほかを続ける', async () => {
+    const target = await setup();
+    // 外の books/・userdata/：索引に載らない名前と、一時ファイルの名前が入っている
+    const outsideBooks = join(base, 'outside-books');
+    put(join(outsideBooks, ID_C, 'book.epub'));
+    const outsideUserdata = join(base, 'outside-userdata');
+    put(join(outsideUserdata, `${ID_C}.json`));
+    put(join(outsideUserdata, tmpName('x.json')));
+    rmSync(gen('books'), { recursive: true });
+    symlinkSync(outsideBooks, gen('books'));
+    rmSync(gen('userdata'), { recursive: true });
+    symlinkSync(outsideUserdata, gen('userdata'));
+    put(join(root, 'sets', OTHER, 'meta.json')); // ほかの残りものは、消す
+    const before = { books: snapshot(outsideBooks), userdata: snapshot(outsideUserdata) };
+
+    const report = await recoverDataFolder(target);
+
+    expect(report).toStrictEqual({ removed: 1, failed: 2 });
+    expect(snapshot(outsideBooks)).toStrictEqual(before.books);
+    expect(snapshot(outsideUserdata)).toStrictEqual(before.userdata);
+    expect(lstatSync(gen('books')).isSymbolicLink()).toBe(true);
+    expect(lstatSync(gen('userdata')).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(root, 'sets', OTHER))).toBe(false);
+  });
+
+  it('sets/ が、リンクのときは、何も消さない（リンク先に、有効世代と、残りものがあっても）', async () => {
+    const target = await setup();
+    const realSets = join(base, 'real-sets');
+    renameSync(join(root, 'sets'), realSets);
+    symlinkSync(realSets, join(root, 'sets'));
+    put(join(realSets, ACTIVE, 'books', ID_C, 'book.epub'));
+    put(join(realSets, OTHER, 'meta.json'));
+    put(join(root, 'work', 'import-1', 'book.epub'));
+    put(join(root, tmpName('active.json')));
+    const before = snapshot(base);
+
+    expect(await recoverDataFolder(target)).toStrictEqual({ removed: 0, failed: 0 });
+    expect(snapshot(base)).toStrictEqual(before);
+  });
+
+  it('データフォルダそのものが、リンクのときは、回収する（保存先を、別の場所へ移した使いかた）', async () => {
+    const target = await setup();
+    const moved = join(base, 'moved');
+    renameSync(root, moved);
+    symlinkSync(moved, root);
+    put(join(moved, tmpName('active.json')));
+    put(gen('books', ID_C, 'book.epub'));
+    put(join(moved, 'work', 'import-1', 'book.epub'));
+    put(join(moved, 'sets', OTHER, 'meta.json'));
+
+    const report = await recoverDataFolder(target);
+
+    expect(report).toStrictEqual({ removed: 4, failed: 0 });
+    expect(existsSync(join(moved, tmpName('active.json')))).toBe(false);
+    expect(existsSync(gen('books', ID_C))).toBe(false);
+    expect(existsSync(join(moved, 'work', 'import-1'))).toBe(false);
+    expect(existsSync(join(moved, 'sets', OTHER))).toBe(false);
+    for (const id of [ID_A, ID_B]) {
+      expect(readFileSync(gen('books', id, 'book.epub'), 'utf8')).toBe(`本 ${id}`);
+    }
+  });
 });
 
 describe('recoverDataFolder：消す対象と、渡すパス', () => {
@@ -380,6 +443,37 @@ describe('recoverDataFolder：消せないとき', () => {
 
     expect(await recoverDataFolder(target)).toStrictEqual({ removed: 1, failed: 0 });
     expect(snapshot(root)).toStrictEqual(clean);
+  });
+
+  it('一覧を読めない失敗（権限・入出力）は、失敗に数えて、ほかを続ける。フォルダが消えていた失敗（ENOENT）は、数えない', async () => {
+    const target = await setup();
+    put(gen('books', ID_C, 'book.epub'));
+    put(gen('userdata', `${ID_C}.json`));
+    put(join(root, 'sets', OTHER, 'meta.json'));
+    // userdata/ の一覧だけが失敗する（ほかは、本物の一覧）
+    const failing =
+      (code: string) =>
+      (path: string): Promise<Dirent[]> =>
+        path === gen('userdata')
+          ? Promise.reject(Object.assign(new Error(`${code}: ${path}`), { code }))
+          : readdir(path, { withFileTypes: true });
+
+    expect(await recoverDataFolder(target, { listDirectory: failing('EACCES') })).toStrictEqual({
+      removed: 2,
+      failed: 1,
+    });
+    expect(existsSync(gen('userdata', `${ID_C}.json`))).toBe(true);
+    expect(existsSync(gen('books', ID_C))).toBe(false);
+    expect(existsSync(join(root, 'sets', OTHER))).toBe(false);
+
+    expect(await recoverDataFolder(target, { listDirectory: failing('ENOENT') })).toStrictEqual({
+      removed: 0,
+      failed: 0,
+    });
+    expect(existsSync(gen('userdata', `${ID_C}.json`))).toBe(true);
+
+    expect(await recoverDataFolder(target)).toStrictEqual({ removed: 1, failed: 0 });
+    expect(existsSync(gen('userdata', `${ID_C}.json`))).toBe(false);
   });
 
   it('一覧を読めないフォルダ（フォルダの代わりにファイル）は、失敗に数えて、ほかを続ける。フォルダがないときは、数えない', async () => {

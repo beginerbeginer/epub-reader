@@ -50,20 +50,33 @@ export interface RecoveryTarget {
 export interface RecoveryOptions {
   /** 消す操作。試験が、失敗を起こすために差し替える。既定は、中身ごと消す。 */
   removePath?: (path: string) => Promise<void>;
+  /**
+   * フォルダの一覧を読む操作。リンクでないと調べたあとに呼ぶ。試験が、読めない失敗を起こすために差し替える。
+   * 権限（chmod）で起こさないのは、root で動く環境では、権限の検査が効かず、結果が環境で変わるため。
+   */
+  listDirectory?: (path: string) => Promise<Dirent[]>;
 }
 
 const removeRecursively = (path: string): Promise<void> =>
   rm(path, { recursive: true, force: true });
 
+const listWithTypes = (path: string): Promise<Dirent[]> => readdir(path, { withFileTypes: true });
+
+/** リンクをたどらずに、本物のフォルダか。ない・ファイル・リンクは、偽。 */
+async function isRealDirectory(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => undefined))?.isDirectory() === true;
+}
+
 /**
  * 回収する。拒否しない（失敗は、数えて、返す）。何度呼んでも、同じ結果になる。
- * 有効世代のフォルダが、ない・フォルダでない（リンクを含む）ときは、何も消さない。
+ * `sets/` か有効世代のフォルダが、ない・フォルダでない（リンクを含む）ときは、何も消さない。
  */
 export async function recoverDataFolder(
   target: RecoveryTarget,
   options: RecoveryOptions = {},
 ): Promise<RecoveryReport> {
   const remove = options.removePath ?? removeRecursively;
+  const list = options.listDirectory ?? listWithTypes;
   const report: RecoveryReport = { removed: 0, failed: 0 };
 
   const removeEntry = async (path: string): Promise<void> => {
@@ -75,36 +88,45 @@ export async function recoverDataFolder(
     }
   };
 
-  /** フォルダの一覧。ないときは、回収するものがないので、空（失敗に数えない）。読めないときは、数えて、空。 */
-  const entriesOf = async (dir: string): Promise<Dirent[]> => {
+  /**
+   * フォルダの一覧。リンク（と、フォルダでないもの）は、先を読まずに、数えて、空：一覧を読む操作は、リンクをたどり、
+   * 読んだ名前の型の検査では、親がリンクだと分からない。先が、データフォルダの外でも、そこを消さないため。
+   * ないときは、回収するものがないので、空（数えない）。読めないときは、数えて、空。
+   * `mayBeLink`：データフォルダそのもの（アプリが渡す）だけは、リンクでもよい（保存先を、別のディスクへ移した使いかた）。
+   */
+  const entriesOf = async (dir: string, mayBeLink = false): Promise<Dirent[]> => {
     try {
-      return await readdir(dir, { withFileTypes: true });
+      if (!mayBeLink && !(await lstat(dir)).isDirectory()) {
+        report.failed += 1;
+        return [];
+      }
+      return await list(dir);
     } catch (error) {
       if (errnoCodeOf(error) !== 'ENOENT') report.failed += 1;
       return [];
     }
   };
 
-  const removeTempFiles = async (dir: string): Promise<void> => {
-    for (const entry of await entriesOf(dir)) {
+  const removeTempFiles = async (dir: string, mayBeLink = false): Promise<void> => {
+    for (const entry of await entriesOf(dir, mayBeLink)) {
       if (entry.isFile() && isAtomicTempName(entry.name)) await removeEntry(join(dir, entry.name));
     }
   };
 
+  const sets = setsPath(target.root);
   const generationRoot = generationPath(target.root, target.generationId);
-  const generationStats = await lstat(generationRoot).catch(() => undefined);
-  if (generationStats?.isDirectory() !== true) return report;
+  // sets/ か有効世代のフォルダが、ない・リンクのときは、何も消さない（リンクの先を、消さない）
+  if (!(await isRealDirectory(sets)) || !(await isRealDirectory(generationRoot))) return report;
 
   const referenced = new Set<string>(target.library.books.map((book) => book.id));
 
   // 残った一時ファイル：データフォルダの直下（active.json の分）、有効世代の直下（meta・library・settings の分）
-  await removeTempFiles(target.root);
+  await removeTempFiles(target.root, true);
   await removeTempFiles(generationRoot);
 
   // 作業フォルダ（取り込み・復元）の中身。work がフォルダでなければ（ファイル・リンク）、触らない
   const work = workPath(target.root);
-  const workStats = await lstat(work).catch(() => undefined);
-  if (workStats?.isDirectory() === true) {
+  if (await isRealDirectory(work)) {
     for (const entry of await entriesOf(work)) await removeEntry(join(work, entry.name));
   }
 
@@ -131,7 +153,6 @@ export async function recoverDataFolder(
   }
 
   // 有効でない世代（世代の名前のフォルダだけ）
-  const sets = setsPath(target.root);
   for (const entry of await entriesOf(sets)) {
     if (!entry.isDirectory() || !GENERATION_ID_PATTERN.test(entry.name)) continue;
     if (entry.name !== target.generationId) await removeEntry(join(sets, entry.name));
