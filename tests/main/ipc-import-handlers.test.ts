@@ -16,7 +16,7 @@ import type { AppError } from '../../src/shared/types/errors.ts';
 import type { BookId } from '../../src/shared/types/ids.ts';
 import type { ImportOutcome, ImportSource } from '../../src/shared/types/import.ts';
 import { buildF03 } from '../fixtures/build/f03.ts';
-import { createFixture, sha256Hex } from './support/library-fixture.ts';
+import { createFixture, sessionFor, sha256Hex } from './support/library-fixture.ts';
 import type { Fixture } from './support/library-fixture.ts';
 
 // 取り込みの 3 経路（`import:pick`・`import:fromPaths`・`import:run`。詳細設計§6.5「取り込みと蔵書の経路の処理」。M2-08e1）。
@@ -47,14 +47,13 @@ let session: DataSession;
 
 beforeEach(async () => {
   fixture = await createFixture();
-  session = {
-    generationRoot: fixture.generationRoot,
-    workDir: fixture.workDir,
-    store: createLibraryStore({
+  session = sessionFor(
+    fixture,
+    createLibraryStore({
       generationRoot: fixture.generationRoot,
       books: fixture.opened.library.books,
     }),
-  };
+  );
 });
 
 afterEach(() => {

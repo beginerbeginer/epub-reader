@@ -1237,6 +1237,47 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
 - **`tests/unit/state-library-store.test.ts`（足す、UT）：** `libraryStore` の取り込みの状態（初期値。`importing: false`・`importProgress: null`・`lastImport: null`）と、`startImport`（取り込み中にして、1 冊目にし、前の結果を消す）・`advanceImport`（`current` だけを替える。取り込み中でなければ、何もしない）・`finishImport`（終わらせて、結果を入れる。0 件なら `lastImport` は `null`）。取り込みの操作は、本・進捗・読み込みの状態・失敗・絞り込みに触れない。読み込みの操作が、取り込みの状態に触れないこと（既存の試験に、`importProgress` を足す）。`createLibrarySink` が、`importStarted`・`importProgress`・`importFinished` を、この 3 つの操作につなぐこと。`importFailed` は、通知帯に、`id: 'import-failed'`・失敗の種類と理由（理由がなければ、`detail` の欄を入れない）・再試行なし・閉じられる、で出し、続けて呼んでも 1 件に置き換わり、`libraryStore` は変えないこと。ほかの取り込みの書き込みは、通知帯に出さないこと。
 - **ここでは確かめないこと：** 画面（［取り込む］・ドロップ・進行表示・D-01。M3-04b）。実 Electron の通し（M3-04c の E2E）。`importBooks`・`pickEpubs` の実装（M2-08e1・M3-01c の試験）。識別子の有効期間（60 秒）を超える取り込みの扱い（イシュー #243 で決める。詳細設計§11.2「既知の限界」）。
 
+### 5.36 読書データの保存の試験（M2-10b）
+
+詳細設計§8.4（`src/main/storage/userdata-store.ts`、`data-files.ts` の `parseUserDataFile`）と、§6.5（`src/main/ipc/userdata-handlers.ts`、`data-session.ts`）の単体試験（MT）。Electron を使わない。実際の一時フォルダ（`createFixture`。§5.26）の `userdata/<bookId>.json` で、中身を確かめる。失敗は、`AtomicFs` の偽物（`failingFs`）で、段階ごとに起こす。強制終了の地点は、呼ばれた地点を記録し、その時点のデータフォルダの写しを取る偽物の `CrashPoint` で確かめる（§5.26 の強制終了の確かめ方と同じ）。
+
+- **`tests/main/storage-data-files.test.ts`（既存に足す、MT）：`parseUserDataFile`**
+  - 通る値：位置・しおり・ハイライトの全項目を持つ値は、同じ中身で通る。空の読書データ（`position` が `null`・空の配列）も通る。
+  - 知らない項目（最上位・位置・しおり・ハイライトのそれぞれ）は捨てる。`__proto__` は、写らない。
+  - 版：整数でない・1 未満・文字列・欠落は `VALIDATION`。`SCHEMA_VERSION` より大きい版は `SCHEMA_UNKNOWN`（ほかの項目が壊れていても、版の判定が先）。
+  - `bookId`：欠落・形が違う・引数の本と違うは `VALIDATION`。`detail` に、入力の値を含めない。形が違うものと、引数の本と違うものは、`detail` で区別できる（形の検査を飛ばしても失敗にはなるが、理由が「別の本」に紛れる）。
+  - `position`：欠落（`undefined`）・形が違うは `VALIDATION`（`detail` に `position`）。
+  - `bookmarks`・`highlights`：配列でない・要素が不正は `VALIDATION`（`detail` に、`bookmarks[1]` のように、何番目か）。同じ `id` が 2 件あれば `VALIDATION`。しおりとハイライトで、同じ文字列の `id` があっても通る（別の集まり）。
+  - オブジェクトでない値（`null`・配列・文字列・数）は `VALIDATION`。
+  - 返す値は新しいオブジェクトで、入力を、あとで書き換えても響かない。
+- **`tests/main/storage-userdata-store.test.ts`（新規、MT）：`createUserDataStore`**
+  - 読む：ファイルがなければ、空の読書データ（ファイルは作らない）。あれば、その中身。壊れた JSON は `VALIDATION`、形の違うものは `VALIDATION`、新しい版は `SCHEMA_UNKNOWN`、別の本の `bookId` が入ったものは `VALIDATION`、`<id>.json` の場所がフォルダなら `IO`。どれも、ファイルは変わらない。`load` が返した値を書き換えても、次の `load`・ファイルは変わらない。
+  - 位置：`savePosition` は、位置だけを置き換える（しおり・ハイライトは、そのまま）。ファイルがなければ、空の読書データに位置を入れて作る。2 回目は置き換え（1 つのまま）。
+  - しおり・ハイライト（同じ規則を、両方で確かめる）：`upsert` は、同じ `id` がなければ末尾に足し、あれば、その場所で置き換える（並びが変わらない）。同じ内容を 2 回送っても、ファイルの中身が同じ（冪等）。`delete` は、その `id` を除く。`id` がなければ、成功して、ファイルは変わらない（ファイルがなければ、作らない）。位置と、もう一方の集まりは、変わらない。しおりとハイライトで、同じ文字列の `id` があっても、互いに響かない。
+  - 書いたファイル：インデント 2・末尾に改行で、`parseUserDataFile` で読める。ほかの本のファイルは、変わらない。
+  - 検査：形の違う値（範囲外の進み具合など）を渡すと、`VALIDATION` で、何も書かない（ファイルの中身も、一時ファイルも、変わらない）。
+  - ファイルに書くのは、検査が返した値：知らない項目を持つ位置・しおり・ハイライトを渡しても、ファイルには、知らない項目が書かれない。
+  - 読めないファイルは、書き換えない：壊れた JSON・形の違うもの（`VALIDATION`）と、新しい版（`SCHEMA_UNKNOWN`）のとき、書く操作は、その失敗を返し、ファイルのバイト列が変わらない。
+  - 直列：同じ本への、待たずに続けて呼んだ複数の操作が、呼んだ順に、1 つずつ動く（同じ本に `upsertBookmark` を、待たずに 20 回呼ぶと、20 件が残る。`load` は、それまでの書き込みの結果を見る）。違う本は、互いを待たない（片方のキーを止めても、もう片方は終わる）。渡した `queue` に、キー `userdata:<bookId>`（`userdataQueueKey`）で積まれる。失敗した操作のあとの操作は、動く。
+  - 差し替えた `AtomicFs` の 4 つの操作が、すべて、差し替えた側を通る：成功のときは、一時ファイルを作る → `rename`（宛先は `<id>.json`）→ フォルダの `fsync`（`userdata/`）の順で、消す操作は呼ばれない。`rename` が失敗すると、残った一時ファイルを消す操作（`userdata/` の中の一時ファイル）も、差し替えた側を通る。
+  - 失敗：書く操作の、一時ファイルを作る・`rename` のそれぞれで、`ENOSPC` → `DISK_FULL`、`EACCES`・`EPERM` → `PERMISSION_DENIED`、それ以外 → `IO`。どれも、ファイルの中身が変わらず、一時ファイルが残らない。失敗のあとの操作は、成功する。
+  - 強制終了の地点（`userdata:before-rename`）：書くたびに、1 回、一時ファイルを書いたあと・`rename` の前に呼ばれる（その時点で、`<id>.json` は、変更前のまま、同じフォルダに、一時ファイルがある）。読むだけの操作と、何も書かない操作（ない `id` の `delete`）では、呼ばれない。地点の写しを開き直す（回収を含む。§5.17）と、`<id>.json` は変更前の中身で、一時ファイルは残らない。地点のあと、`rename` が成功すれば、変更後の中身になる。地点は、`rename` の失敗の注入と、同時に使える（地点が呼ばれてから、失敗する）。
+- **`tests/main/ipc-userdata-handlers.test.ts`（新規、MT）：6 経路**
+  - 束が使えないとき：束の失敗を、そのまま返し、書き手を呼ばない（6 経路とも）。
+  - 蔵書の索引にない `bookId`：`NOT_FOUND`（`detail` は `BOOK_NOT_IN_LIBRARY`）。書き手を呼ばない（6 経路とも）。索引は、呼ぶたびに見る（あとから索引に載った本は、使える）。束も、呼ぶたびに尋ねる。
+  - 蔵書にある本：書き手の同じ名前の操作に、入力（`bookId` と値）を、そのまま渡し、結果を返す。`userdata:load` は読書データ、ほかは値のない成功。書き手の失敗（`DISK_FULL` など）は、そのまま返る。
+  - つないだ流れ（本物の索引と書き手）：蔵書に本を足す → 位置・しおり・ハイライトを保存 → `userdata:load` に、保存した値が載る。有効世代の `userdata/<id>.json` に届く。
+- **`tests/main/storage-data-session.test.ts`（既存に足す、MT）：束の `userData`・`queue`**
+  - 同じ `opened` の間は、同じ `userData`・同じ `queue`。別の `opened` になったら、新しいもの（新しい世代の `userdata/` に書く）。
+  - 読書データの書き込みは、有効世代の `userdata/<id>.json` に届く。
+  - 索引の `transact` も、読書データの操作（キー `userdata:<bookId>`）も、束の `queue` に積まれる：`queue.drain()` は、索引の `transact` の終わりを待つ。束の `queue` で、キー `userdata:<bookId>` を塞ぐと、同じ本の読書データの操作は、塞ぎが解けるまで終わらない。
+- **`tests/e2e/ipc-wiring.spec.ts`（既存）：** 変えない。差し込み（`setBehavior`）のある経路は、差し込みが先に動く（詳細設計§7.1 の「IPC の処理の差し替え」）ので、本番の処理を足しても、結果は変わらない。
+- **`tests/e2e/userdata-wiring.spec.ts`（新規、E2E、2 件。`@env`）：** 6 経路が、本番の処理につながっていること（`src/main/index.ts` の配線）を、実 Electron で確かめる。差し込み（`setBehavior`）は使わない（差し込むと、本番の処理を通らない）。
+  - 蔵書にない本（形は正しい `bookId`）への 6 経路の呼び出しは、すべて `NOT_FOUND`（`detail` は `BOOK_NOT_IN_LIBRARY`）。経路がつながっていないときの `IO`（「ハンドラがない」）と区別できる。`userdata/` に何も書かれず、main の例外の記録（`reader.ipc.errors()`）は空。
+  - ダイアログで選んだ EPUB（F-03）を取り込むと、`userdata:load` は空の読書データ（位置なし・しおりなし・ハイライトなし）を返す。位置・しおり・ハイライトを保存すると、読み直した値と `userdata/<bookId>.json` の両方に出る。しおり・ハイライトを削除すると（もう 1 回呼んでも成功する）、位置だけが残る。`userdata/` には、`<bookId>.json` だけが残る（一時ファイルがない）。
+  - 実 Electron で、再起動をまたぐ保存と、地点での強制終了を確かめる試験は、M2-10d（#248）。
+- **ここでは確かめないこと：** 設定の保存（M2-10a）、`library:markOpened`（M2-10c）、実 Electron の再起動をまたぐ保存と強制終了（M2-10d）、画面からの保存（M3-12b）、削除との競合（M2-09）、電源断（NFR-09 の対象外）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |

@@ -14,8 +14,14 @@ import type { Result } from '../../shared/result.ts';
 import type { Book, PageProgressionDirection } from '../../shared/types/book.ts';
 import type { AppError, ValidationError } from '../../shared/types/errors.ts';
 import { parseBookId, parseGenerationId, parseIsoDateTime } from '../../shared/types/ids.ts';
-import type { GenerationId, IsoDateTime } from '../../shared/types/ids.ts';
-import { inField, invalid, isRecord } from '../../shared/validation.ts';
+import type { BookId, GenerationId, IsoDateTime } from '../../shared/types/ids.ts';
+import {
+  parseBookmark,
+  parseHighlight,
+  parseReadingPosition,
+} from '../../shared/types/user-data.ts';
+import type { BookUserData, ReadingPosition } from '../../shared/types/user-data.ts';
+import { fieldOf, inField, invalid, isRecord } from '../../shared/validation.ts';
 import type { JsonRecord } from '../../shared/validation.ts';
 
 /** `ReaderData/active.json`。有効世代を指す（詳細設計§4.5）。 */
@@ -185,4 +191,72 @@ export function parseLibraryFile(value: unknown): Result<LibraryFile, AppError> 
     books.push(book.value);
   }
   return ok({ schemaVersion, books });
+}
+
+/**
+ * しおり・ハイライトの並びを検査する。要素は `parseItem` で検査し（失敗は、何番目かを `detail` に入れる）、同じ `id` が 2 件
+ * あれば断る（上書きの規則〔`upsert`〕で、同じ `id` は 1 件のままなので、2 件あるのは、壊れたファイル）。
+ */
+function parseCollection<T extends { id: string }>(
+  value: unknown,
+  place: string,
+  parseItem: (item: unknown) => Result<T, ValidationError>,
+): Result<T[], ValidationError> {
+  if (!Array.isArray(value)) return err(invalid(`${place} は、配列でなければならない`));
+  const items: T[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of (value as unknown[]).entries()) {
+    const label = `${place}[${String(index)}]`;
+    const item = parseItem(entry);
+    if (!item.ok) return err(inField(label, item.error));
+    if (seen.has(item.value.id)) return err(invalid(`${label} の id が、重複している`));
+    seen.add(item.value.id);
+    items.push(item.value);
+  }
+  return ok(items);
+}
+
+/**
+ * `userdata/<bookId>.json` を検査する（詳細設計§4.3・§8.4。M2-10b）。`bookId` は、ファイルの名前の本：中の `bookId` が違えば、
+ * 別の本のファイルを、名前だけ変えて置いたものとして、断る。位置・しおり・ハイライトの検査は、IPC の入力（§6.4）と同じ関数。
+ * 版の判定が先（新しい版は、ほかの項目を見ずに `SCHEMA_UNKNOWN`）。知らない項目は、捨てる。
+ */
+export function parseUserDataFile(value: unknown, bookId: BookId): Result<BookUserData, AppError> {
+  const header = readHeader(value, 'userdata');
+  if (!header.ok) return header;
+  const { record, schemaVersion } = header.value;
+
+  const fileBookId = parseBookId(fieldOf(record, 'bookId'));
+  if (!fileBookId.ok) return err(inField('userdata の bookId', fileBookId.error));
+  if (fileBookId.value !== bookId) return err(invalid('userdata の bookId が、ファイルの本と違う'));
+
+  // 位置は、初回だけ `null`。欠落（`undefined`）は、`null` と見なさず、形の違いとして断る
+  const rawPosition = fieldOf(record, 'position');
+  let position: ReadingPosition | null = null;
+  if (rawPosition !== null) {
+    const parsed = parseReadingPosition(rawPosition);
+    if (!parsed.ok) return err(inField('userdata の position', parsed.error));
+    position = parsed.value;
+  }
+
+  const bookmarks = parseCollection(
+    fieldOf(record, 'bookmarks'),
+    'userdata の bookmarks',
+    parseBookmark,
+  );
+  if (!bookmarks.ok) return err(bookmarks.error);
+  const highlights = parseCollection(
+    fieldOf(record, 'highlights'),
+    'userdata の highlights',
+    parseHighlight,
+  );
+  if (!highlights.ok) return err(highlights.error);
+
+  return ok({
+    schemaVersion,
+    bookId: fileBookId.value,
+    position,
+    bookmarks: bookmarks.value,
+    highlights: highlights.value,
+  });
 }

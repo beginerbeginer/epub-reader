@@ -15,6 +15,10 @@ import type { PlaceFs } from '../../../src/main/import/register.ts';
 import { openDataFolder } from '../../../src/main/storage/data-folder.ts';
 import type { OpenedDataFolder } from '../../../src/main/storage/data-folder.ts';
 import { workPath } from '../../../src/main/storage/data-layout.ts';
+import type { DataSession } from '../../../src/main/storage/data-session.ts';
+import type { LibraryStore } from '../../../src/main/storage/library-store.ts';
+import { createUserDataStore } from '../../../src/main/storage/userdata-store.ts';
+import { createWriteQueue } from '../../../src/main/storage/write-queue.ts';
 import type { Book } from '../../../src/shared/types/book.ts';
 import type { BookId, GenerationId, IsoDateTime } from '../../../src/shared/types/ids.ts';
 
@@ -70,6 +74,18 @@ export async function createFixture(): Promise<Fixture> {
 
 export const sha256Hex = (bytes: Uint8Array): string =>
   createHash('sha256').update(bytes).digest('hex');
+
+/** 束（`DataSession`）：索引 `store` と、有効世代の読書データの書き手と、それらが共有する 1 つの書き込みのキュー。 */
+export function sessionFor(fixture: Fixture, store: LibraryStore): DataSession {
+  const queue = createWriteQueue();
+  return {
+    generationRoot: fixture.generationRoot,
+    workDir: fixture.workDir,
+    store,
+    userData: createUserDataStore({ generationRoot: fixture.generationRoot, queue }),
+    queue,
+  };
+}
 
 /** 模様のある中身（本の「バイト列」の代わり。登録は、中身を見ない）。 */
 export function bytesOf(seed: number, length = 100): Uint8Array {

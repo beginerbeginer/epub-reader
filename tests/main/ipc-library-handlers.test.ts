@@ -4,7 +4,7 @@ import { createLibraryStore } from '../../src/main/storage/library-store.ts';
 import type { LibraryStore } from '../../src/main/storage/library-store.ts';
 import { err, ok } from '../../src/shared/result.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
-import { bookOf, createFixture } from './support/library-fixture.ts';
+import { bookOf, createFixture, sessionFor } from './support/library-fixture.ts';
 import type { Fixture } from './support/library-fixture.ts';
 
 // `library:load`（詳細設計§6.5「取り込みと蔵書の経路の処理」。M2-08e1）。束（`DataSession`）は、試験が差し込む。
@@ -35,10 +35,7 @@ const idOf = (char: string): string => char.repeat(64);
 function loadOf(
   target: LibraryStore,
 ): () => ReturnType<ReturnType<typeof createLibraryHandlers>['library:load']> {
-  const handlers = createLibraryHandlers({
-    session: () =>
-      ok({ generationRoot: fixture.generationRoot, workDir: fixture.workDir, store: target }),
-  });
+  const handlers = createLibraryHandlers({ session: () => ok(sessionFor(fixture, target)) });
   return () => handlers['library:load'](undefined);
 }
 
