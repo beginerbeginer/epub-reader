@@ -1,13 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { CFI_MAX_LENGTH } from '../../src/shared/constants.ts';
 import type { ValidationError } from '../../src/shared/types/errors.ts';
 import {
+  parseAnnotationId,
   parseBookId,
+  parseBookmarkId,
   parseCfi,
   parseGenerationId,
   parseIsoDateTime,
 } from '../../src/shared/types/ids.ts';
-import type { BookId, Cfi, GenerationId, IsoDateTime } from '../../src/shared/types/ids.ts';
+import type {
+  AnnotationId,
+  BookId,
+  BookmarkId,
+  Cfi,
+  GenerationId,
+  IsoDateTime,
+} from '../../src/shared/types/ids.ts';
 
 // 識別子の検証（詳細設計§4.1）。信頼できない入力（IPC の引数、保存ファイルの中身）を、型の付いた値に変える入口。
 // 通った値は、そのまま返す（正規化も、切り詰めもしない）。不正は、入力の値を含まない ValidationError にする。
@@ -347,5 +357,81 @@ describe('parseIsoDateTime', () => {
     expect(Object.keys(error).sort()).toStrictEqual(['code', 'detail']);
     expect(error.detail).not.toContain('SECRET');
     expect(error.detail).not.toContain('機密');
+  });
+});
+
+describe('parseBookmarkId・parseAnnotationId（M2-05a）', () => {
+  const VALID_UUID = '3b241101-e2bb-4255-8caf-4136c566a962';
+  const RANDOM_UUID_COUNT = 50;
+
+  it('crypto.randomUUID() が作る形（小文字、バージョン 4）を、そのまま通す', () => {
+    for (let count = 0; count < RANDOM_UUID_COUNT; count += 1) {
+      const id = randomUUID();
+      expect(parseBookmarkId(id)).toStrictEqual({ ok: true, value: id });
+      expect(parseAnnotationId(id)).toStrictEqual({ ok: true, value: id });
+    }
+    const bookmark = parseBookmarkId(VALID_UUID);
+    const annotation = parseAnnotationId(VALID_UUID);
+    if (bookmark.ok) expectTypeOf(bookmark.value).toEqualTypeOf<BookmarkId>();
+    if (annotation.ok) expectTypeOf(annotation.value).toEqualTypeOf<AnnotationId>();
+  });
+
+  it('大文字、バージョンが4でない、バリアントが違う、ハイフンの位置・長さの違い、前後の空白・改行、空は、不正', () => {
+    const invalid: Record<string, string> = {
+      大文字: VALID_UUID.toUpperCase(),
+      一部だけ大文字: `3B${VALID_UUID.slice(2)}`,
+      'バージョンが 1': '3b241101-e2bb-1255-8caf-4136c566a962',
+      'バージョンが 5': '3b241101-e2bb-5255-8caf-4136c566a962',
+      'バリアントが c': '3b241101-e2bb-4255-ccaf-4136c566a962',
+      'バリアントが 7': '3b241101-e2bb-4255-7caf-4136c566a962',
+      ハイフンなし: VALID_UUID.replaceAll('-', ''),
+      ハイフンの位置が違う: '3b2411-01e2bb-4255-8caf-4136c566a962',
+      '35文字': VALID_UUID.slice(1),
+      '37文字': `${VALID_UUID}0`,
+      '16進でない文字': `g${VALID_UUID.slice(1)}`,
+      前に空白: ` ${VALID_UUID}`,
+      後ろに改行: `${VALID_UUID}\n`,
+      波括弧つき: `{${VALID_UUID}}`,
+      空: '',
+    };
+    // 5 つのグループのうち、1 つだけを大文字にした形（正規表現の、グループごとの文字の集合を、1 つずつ確かめる）
+    const groups = VALID_UUID.split('-');
+    for (const [index, group] of groups.entries()) {
+      if (group.toUpperCase() === group) continue; // 数字だけのグループは、大文字にしても、同じ
+      const upper = groups.map((each, position) =>
+        position === index ? group.toUpperCase() : each,
+      );
+      invalid[`${String(index + 1)} 番目のグループだけ大文字`] = upper.join('-');
+    }
+    for (const [name, value] of Object.entries(invalid)) {
+      for (const parse of [parseBookmarkId, parseAnnotationId]) {
+        const error = errorOf(parse(value));
+        expect(error.code, name).toBe('VALIDATION');
+        if (value !== '') expect(error.detail, name).not.toContain(value);
+      }
+    }
+  });
+
+  it('文字列でない値は、文字列に直さずに、不正（toString を持つオブジェクト、配列、数値、null）', () => {
+    const toStringCalls: string[] = [];
+    const sneaky = {
+      toString: () => {
+        toStringCalls.push('呼ばれた');
+        return VALID_UUID;
+      },
+    };
+    for (const value of [sneaky, [VALID_UUID], 42, null, undefined, true, {}]) {
+      expect(parseBookmarkId(value).ok).toBe(false);
+      expect(parseAnnotationId(value).ok).toBe(false);
+    }
+    expect(toStringCalls).toStrictEqual([]);
+  });
+
+  it('不正の detail は、種類だけで、入力の値を含まない', () => {
+    const marker = 'SECRET-MARKER-5d1e';
+    expect(errorOf(parseBookmarkId(marker)).detail).not.toContain(marker);
+    expect(errorOf(parseAnnotationId(marker)).detail).not.toContain(marker);
+    expect(errorOf(parseBookmarkId(marker)).detail).toContain('BookmarkId');
+    expect(errorOf(parseAnnotationId(marker)).detail).toContain('AnnotationId');
   });
 });

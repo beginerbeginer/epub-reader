@@ -844,6 +844,29 @@ M1 の試験（SP-00〜SP-02）は、foliate-js を直接使った。M3-06 か�
   - 回収で、有効世代の `active.json`・`meta.json`・`library.json`・`settings.json` と、索引に載る本・userdata は、変わらない。
 - **ここでは確かめないこと：** 実際の強制終了のあとの回収（M2-08〜M2-10）。`removePath`・`listDirectory` を差し替えない、本物の権限不足（root で動く環境では、結果が変わる）。画面への通知（作らない）。
 
+### 5.18 IPC の入力の検証の単体試験（M2-05a）
+
+main と preload が使う、IPC の入力の検証（詳細設計§6.4）と、その部品（§4.1・§4.3・§4.4）を、単体試験（UT）と、プロパティテスト（PT。`fast-check`）で確かめる。どれも、Electron・Node.js・DOM を使わない、純粋な関数なので、`tests/unit/` に置く。AC は持たない（NFR-10・SEC-07 の土台。token と送信元の検査は、M2-05b の MT）。
+
+- **`tests/unit/validation.test.ts`（新規）：** 検証の共通の部品（`src/shared/validation.ts`）。`isRecord`（`null`・配列は偽）、`invalid`・`inField`、`fieldOf`（自分の項目だけを読む。継承した項目は、ないものとして扱う。JSON から来た自分の `__proto__` は、値として読める）、`parseFields`（型の項目だけを持つ新しいオブジェクトを返す。知らない項目と自分の `__proto__` は写さず、プロトタイプは `Object.prototype` のまま。オブジェクトでない入力〔項目を持つ配列を含む〕は型の名前つきで断る。不正な項目は名前つきで断り、複数が不正なときは、検証の並びの先頭を報告する。`detail` に入力の値が入らない）。
+- **`tests/unit/ids.test.ts`（足す）：** `parseBookmarkId`・`parseAnnotationId`。`crypto.randomUUID()` が作る形が通る。大文字（全体と、5 つのグループのうちの 1 つだけ）、バージョンが 4 でない、バリアントが 8・9・a・b でない、ハイフンの位置の違い、長さの違い、前後の空白・改行、文字列でない値が断られる。
+- **`tests/unit/user-data-parse.test.ts`（新規）：** `parseReadingPosition`・`parseBookmark`・`parseHighlight`。正しい形が通り、知らない項目と `__proto__` は、返す値に写らない。各項目の型の違い、`progress` の範囲外（負、1 を超える、`NaN`、無限大）、`chapterTitle` が文字列でも `null` でもない、`color` の規則違反、`cfi`（長すぎる、形が違う、空）・`id`・日時（形が違う、存在しない日付、空）の不正が、3 つの検証関数のすべての該当する項目で、どの項目かが分かる `detail` で断られる。項目を持つ配列は、オブジェクトとして扱わず断られる。`detail` に、入力の値が入っていない。
+- **`tests/unit/settings-parse.test.ts`（新規）：** `parseSettings`。既定の設定（`DEFAULT_SETTINGS`）が通る。`fontScale`・`lineHeight` は、範囲の両端と、すべての刻みが通り（足し算で作った値の、誤差つきの端を含む）、範囲の外・刻みでない値・`NaN`・無限大が断られる。刻みから外れた値は、上へも下へも（両端のすぐ外側も）断られる。`margin` は、整数で範囲内だけが通る。`theme`・`fontFamily`・`horizontalFlow` の規則違反、`schemaVersion` が、いまの版でない値が断られる。
+- **`tests/unit/ipc-input.test.ts`（新規）：**
+  - 経路の一覧：呼び出し 24 と通知 1。名前に重複がない。呼び出しの経路すべてに、検証関数がある（抜け・余りがない）。
+  - 入力のない経路（6 つ）：`undefined` だけが通り、`null`・`{}`・`0`・空文字・配列が断られる。
+  - bookId を取る経路（`userdata:*` の 6、`library:markOpened`・`library:delete`・`userdata:load`）：不正な bookId（大文字、63・65 文字、`../x`、空白・改行つき、16進でない、文字列でない）が、すべて断られる。
+  - 経路ごとに、正しい入力が通り、返す値が、型の項目だけの新しいオブジェクトになる（知らない項目・`__proto__` は写らない。配列の中の要素も同じ）。項目の欠け・型の違いが断られる。オブジェクトでない入力（`null`・配列・項目を持つ配列・文字列）が断られる。複数の項目が不正なときは、並びの先頭の項目の名前で断られる。
+  - token を取る経路（`import:run`・`backup:export`・`backup:restore`・`file:writeText`）：形の違う token（大文字、長さ違い、文字列でない、空）、`kind` が `'token'` でないもの、空の配列が断られる。
+  - `import:fromPaths`：空の配列、空文字・相対パス・NUL を含む要素・文字列でない要素が断られる。
+  - `backup:pickSave`・`file:pickSave`：空、`/`・`\`・制御文字を含む名前、255 文字を超える名前が断られる（ちょうどの長さは通る）。`kind` が `'markdown'` でない値が断られる。
+  - `shell:openExternal`：`http:`・`https:` が通り、返すのは `URL.href`（途中の改行・タブが取り除かれる）。`file:`・`javascript:`・`data:`・`ftp:`・`app:`・相対 URL・読めない文字列・2048 文字を超える長さが断られる（ちょうどの長さは通る）。
+  - `lifecycle:flushDone`：1 以上の整数が通り、0・負・小数・`NaN`・文字列が断られる。
+  - 失敗は、すべて `VALIDATION` で、`detail` が入力の値を含まない（入力に目印の文字列を入れて確かめる）。
+  - 上限の値（ファイル名 255、外部リンク 2048）は、設計書の値を試験に書いて、定数と同じことを確かめる（定数をそのまま使うと、定数を書き換えても、境界の試験が一緒に動いて通ってしまう）。
+- **`tests/unit/ipc-input.prop.test.ts`（新規、PT）：** 任意の値（`fc.anything()`）を、すべての経路の検証関数に渡しても、例外を投げず、`Result` を返す。通ったときは、その入力から作った、決まった形の値になる（`bookId` が、`^[0-9a-f]{64}$`）。
+- **ここでは確かめないこと：** token の発行・消費・期限・用途（M2-05b の MT）。送信元の検査（M2-05b）。実Electronでの呼び出し（M2-05c の E2E）。処理の中身（M2-07〜M2-10）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |
@@ -854,7 +877,7 @@ M1 の試験（SP-00〜SP-02）は、foliate-js を直接使った。M3-06 か�
 | SEC-04 | 本文からの遷移・新規窓が0件 | E2E | AC-27 |
 | SEC-05 | 外部リンクは、利用者の操作で `http`・`https` のときだけOSへ1回渡る。`javascript:`・`file:`・`mailto:` は渡らない | E2E、MT | AC-06 |
 | SEC-06 | カスタムプロトコルのパス検証：`..`、エンコードした `..`、絶対パス、シンボリックリンクで、データフォルダの外を読めない | PT、MT | NFR-10 |
-| SEC-07 | IPCの引数検証：不正な bookId、型の違う値、期限切れ・使用済みの token を拒否する | MT | NFR-10 |
+| SEC-07 | IPCの引数検証：不正な bookId、型の違う値、期限切れ・使用済みの token を拒否する（形は M2-05a の UT・PT〔§5.18〕、token の期限・使用済み・用途と、送信元は M2-05b の MT） | UT、PT、MT | NFR-10 |
 | SEC-08 | バックアップの復元で、領域外参照・リンク・上限超過を拒否し、データフォルダの外に書き込まない | MT、E2E | AC-26 |
 | SEC-09 | CSPのヘッダが、UI・本文の両方の応答に付いている | E2E | AC-27 |
 | SEC-10 | 配布物のヒューズが期待値どおり（RunAsNode 無効など。基本設計§8.1 層6） | PKG | NFR-10 |

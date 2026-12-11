@@ -57,6 +57,22 @@ export const BOOK_ID_PATTERN = /^[0-9a-f]{64}$/;
  */
 export const GENERATION_ID_PATTERN = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/;
 
+/**
+ * BookmarkId・AnnotationId の規則（UUID v4。小文字の16進、バージョン 4、バリアントが 8・9・a・b。`crypto.randomUUID()` が作る形。
+ * 詳細設計§4.1）。フラグを付けない理由は、上と同じ。
+ */
+export const UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * ファイル選択の識別子（token）の形（乱数 16 バイトの、小文字の16進 32 文字。詳細設計§5.3）。
+ * 検証（M2-05a）と、発行（M2-05b）が、同じものを使う。フラグを付けない理由は、上と同じ。
+ */
+export const TOKEN_PATTERN = /^[0-9a-f]{32}$/;
+
+/** 保存ダイアログへ渡す、ファイル名の候補の、最大の長さ（UTF-16 の単位。macOS の `NAME_MAX` と同じ。詳細設計§6.4）。 */
+export const FILE_NAME_MAX_LENGTH = 255;
+
 /** 表紙の保存名（`cover.<拡張子>`）の拡張子。探す順（詳細設計§7.3）。 */
 export const COVER_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp'] as const;
 

@@ -1,4 +1,8 @@
 // 取り込みと、ファイルの選択・保存先の型（詳細設計§5.3、§9.1）。main と renderer の両方が使う。
+import { TOKEN_PATTERN } from '../constants.ts';
+import { err, ok } from '../result.ts';
+import { invalid, parseFields } from '../validation.ts';
+import type { FieldResult } from '../validation.ts';
 import type { Book } from './book.ts';
 import type { BookId } from './ids.ts';
 
@@ -35,4 +39,30 @@ export interface OpenSource {
 export interface SaveTarget {
   kind: 'token';
   token: string;
+}
+
+// token の形の検証（詳細設計§5.3、§6.4。M2-05a）。3つの型は、形が同じ（`kind: 'token'` と `token`）なので、検証も同じ。
+// ここで見るのは、形だけ（`TOKEN_PATTERN`）。token が有効か（発行の記録にあるか、期限内か、使用済みでないか、用途が合うか）は、
+// main が token を消費するときに決める（M2-05b）。通ったときは、2つの項目だけを写した、新しいオブジェクトを返す。
+function parseTokenHandle(value: unknown, typeName: string): FieldResult<ImportSource> {
+  return parseFields<ImportSource>(value, typeName, {
+    kind: (kind) =>
+      kind === 'token' ? ok('token' as const) : err(invalid("'token' でなければならない")),
+    token: (token) =>
+      typeof token === 'string' && TOKEN_PATTERN.test(token)
+        ? ok(token)
+        : err(invalid('token は、小文字の16進32文字でなければならない')),
+  });
+}
+
+export function parseImportSource(value: unknown): FieldResult<ImportSource> {
+  return parseTokenHandle(value, 'ImportSource');
+}
+
+export function parseOpenSource(value: unknown): FieldResult<OpenSource> {
+  return parseTokenHandle(value, 'OpenSource');
+}
+
+export function parseSaveTarget(value: unknown): FieldResult<SaveTarget> {
+  return parseTokenHandle(value, 'SaveTarget');
 }

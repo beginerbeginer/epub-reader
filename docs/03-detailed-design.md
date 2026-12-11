@@ -48,10 +48,11 @@ epub-reader/
 │  └─ foliate-js/               foliate-jsへの変更が必要な場合のパッチ（§3.3）
 ├─ src/
 │  ├─ shared/                   main と renderer の両方が使う型・定数・検証スキーマ
-│  │  ├─ ipc/                   IPCの経路名と入出力の型・スキーマ（§6）
-│  │  ├─ types/                 ドメインの型（§4）
+│  │  ├─ ipc/                   IPCの経路名（channels.ts）・入出力の型（contract.ts）・入力の検証（input.ts）（§6）
+│  │  ├─ types/                 ドメインの型と、その形の検証（§4）
 │  │  ├─ constants.ts           §13 の定数
-│  │  └─ result.ts              Result型（§5.1）
+│  │  ├─ result.ts              Result型（§5.1）
+│  │  └─ validation.ts          検証の共通の部品（isRecord・fieldOf・parseFields など。§4.1、§6.4）
 │  ├─ main/                     Electronのmainプロセス
 │  │  ├─ index.ts               起動処理（§7.1）
 │  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
@@ -204,6 +205,8 @@ declare function parseBookId(value: unknown): Result<BookId, ValidationError>;
 declare function parseCfi(value: unknown): Result<Cfi, ValidationError>;
 declare function parseGenerationId(value: unknown): Result<GenerationId, ValidationError>;
 declare function parseIsoDateTime(value: unknown): Result<IsoDateTime, ValidationError>;
+declare function parseBookmarkId(value: unknown): Result<BookmarkId, ValidationError>;
+declare function parseAnnotationId(value: unknown): Result<AnnotationId, ValidationError>;
 ```
 
 `BookId` の検証は正規表現 `^[0-9a-f]{64}$`（`BOOK_ID_PATTERN`。§13）。mainは、パスを組み立てる前に必ずこの検証を通す。
@@ -213,6 +216,8 @@ declare function parseIsoDateTime(value: unknown): Result<IsoDateTime, Validatio
 `GenerationId` の検証（`parseGenerationId`。M2-03a）は、正規表現 `GENERATION_ID_PATTERN`（§13）で見る。形は `<作成日時（UTC）>-<乱数>`：`yyyyMMddTHHmmssZ`（数字8桁、`T`、数字6桁、`Z`）、`-`、小文字の16進8桁（例：`20261211T093000Z-3fa9c2d1`）。ファイル名・フォルダ名にそのまま使え、`.`・`/`・空白を含まない。mainは、世代のフォルダのパスを組み立てる前に、必ずこの検証を通す（`active.json` の中身は、信頼できない入力）。
 
 `IsoDateTime` の検証（`parseIsoDateTime`。M2-03a）は、次の2つを満たすときに通す：①`yyyy-MM-ddTHH:mm:ss`、小数の秒（あれば）、`Z` または `±hh:mm` の形である（タイムゾーンが必須）。②`Date.parse` が数値を返す（13月・25時などを断る）。存在しない日（2月30日など）は、`Date.parse` が翌月の日として受けるので、断らない（【決定（M2-03a）：日付の暦の検査は、保存ファイルの破損を見つける目的に、釣り合わない】）。
+
+`BookmarkId`・`AnnotationId` の検証（`parseBookmarkId`・`parseAnnotationId`。M2-05a）は、正規表現 `UUID_V4_PATTERN`（§13）で見る：小文字の16進、バージョン 4、バリアントが 8・9・a・b の UUID（`crypto.randomUUID()` が作る形）。IPC の削除の入力（`userdata:deleteBookmark`・`userdata:deleteHighlight`）と、保存する注釈の `id` に使う。
 
 どの関数も、信頼できない入力を受けるので、引数は `unknown` とする。文字列でない値（数値、`null`、配列、`toString` を持つオブジェクト）は、文字列に直さずに、不正とする。通った値は、そのまま（正規化も、切り詰めもせずに）返す。失敗は `ValidationError`（§5.1）で、`detail` には、何が不正かの種類だけを書き、入力の値は入れない（長い入力や、書名・本文の一部を、ログに残さないため）。
 
@@ -277,6 +282,11 @@ interface BookUserData {
 
 位置不明かどうかは保存しない。本を開いたときにエンジンで解決できたかで、その都度決める（§11.2）。
 
+形の検証（`parseReadingPosition`・`parseBookmark`・`parseHighlight`。`src/shared/types/user-data.ts`。M2-05a）：どれも `unknown` を受け、`Result<…, ValidationError>` を返す。IPC の入力（§6.4）と、userdata ファイルの検査（M2-10）が、同じものを使う。
+- オブジェクトでなければ（`null`・配列・文字列など）断る。知らない項目は捨てる（返すのは、型の項目だけを写した、新しいオブジェクト。`__proto__` などの余計な名前は、写らない）。
+- `cfi` は `parseCfi`、`id` は `parseBookmarkId`・`parseAnnotationId`、日時は `parseIsoDateTime`。`progress` は、有限の数で、0 以上 1 以下。`chapterTitle` は、文字列か `null`。`label`・`text`・`note` は、文字列（空文字可。長さの上限は決めない）。`color` は `HighlightColor` の 5 つのどれか。
+- 失敗の `detail` は、どの項目が、どう不正かの種類だけ（`position.progress は、…`）。入力の値は入れない。
+
 ### 4.4 設定
 
 ```ts
@@ -295,6 +305,8 @@ interface Settings {
   horizontalFlow: HorizontalFlow;    // 既定 'paginated'。横書きにだけ効く
 }
 ```
+
+形の検証（`parseSettings`。`src/shared/types/settings.ts`。M2-05a）：`unknown` を受け、`Result<Settings, ValidationError>` を返す。IPC の入力（`settings:save`。§6.4）が使う。知らない項目は捨てる。`schemaVersion` は `SCHEMA_VERSION` と等しい整数（画面が書く設定は、いまの版だけ。ファイルを読むときの、古い版の扱いは、M2-10）。`theme`・`fontFamily`・`horizontalFlow` は、上の型の値のどれか。`fontScale`・`lineHeight` は、有限の数で、`FONT_SCALE_RANGE`・`LINE_HEIGHT_RANGE`（§13）の、最小値から刻みの整数倍で、最大値まで（「最小から何刻み目か」で、範囲と刻みを同時に見る。浮動小数点の誤差は、刻みの 1e-9 倍まで許す：足し算で作った値は誤差を持ち、1.2 から 0.1 ずつ足した最大の行間は、2.4000000000000004 になる。数の大小で範囲を比べると、この値を断ってしまうので、範囲の端も、同じ誤差を許す）。`margin` は、整数で、`MARGIN_RANGE` の範囲内。範囲の外・刻みでない値は、丸めずに断る（画面が、決まった刻みで作る値だけが届く）。
 
 ### 4.5 保存ファイルの形
 
@@ -415,6 +427,7 @@ interface ShellPort {
 ```
 
 ファイルのパスを renderer に渡さない（基本設計§8.1）。ダイアログとドロップの結果は、mainが発行する使い捨ての識別子（`token`）にする。tokenは発行から一定時間（§13）で無効になり、1回使うと無効になる。
+token の形は、乱数 16 バイトの小文字の16進 32 文字（`TOKEN_PATTERN`。§13）。推測できない値にして、main が発行するときに `crypto.randomBytes(16)` で作る（M2-05b）。受ける側は、形を先に調べてから、発行の記録と照らす。
 
 ### 5.4 ReaderEngine
 
@@ -629,7 +642,7 @@ ReaderEngine の各操作に対応する foliate-js の手段と、アダプタ�
 
 - renderer から main への呼び出しは `ipcRenderer.invoke` / `ipcMain.handle` だけを使う。main から renderer への通知は、終了時の保存依頼（§7.4）だけ。
 - 経路名と入出力は `src/shared/ipc/` に1か所で定義し、main と preload の両方がそれを使う。
-- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数がスキーマに合うこと（実行時検証。Zodの採用は実装時に決める【推測】）、③bookId・token が有効であること。
+- main は、すべての呼び出しで次を検証する。①送信元が自アプリのメインウインドウの最上位フレームであること、②引数が定義に合うこと（実行時検証。手書きの検証関数で行い、Zod は使わない。理由は§6.4）、③bookId・token が有効であること。
 - 失敗は `Result` で返す。main の例外は捕まえて `IO` などに変換し、スタックトレースを renderer に渡さない。
 
 ### 6.2 経路一覧
@@ -696,6 +709,38 @@ interface ReaderApi {
 ```
 
 `fromDroppedFiles` は preload の中で `webUtils.getPathForFile(file)` を呼び、得たパスを `import:fromPaths` に渡す。renderer はパスを受け取らない。Electron 32 で `File.path` は削除されている。
+
+### 6.4 入力の検証（M2-05a）
+
+場所：`src/shared/ipc/`（main と preload が、同じものを使う）。`channels.ts`（経路名の一覧と、経路名の型 `IpcChannel`）、`contract.ts`（経路名ごとの入力・出力の型 `IpcContract`・`IpcInput<C>`・`IpcOutput<C>`）、`input.ts`（経路名ごとの検証関数 `IPC_INPUT_PARSERS` と、`parseIpcInput(channel, payload)`）。
+
+- **経路：** 呼び出し（`invoke`）が 24、main から画面への通知が 1（`lifecycle:flushRequest`。§7.4）。§6.2 の表のほかに、`lifecycle:flushDone`（`{ requestId }`。画面が、保存を終えたことを知らせる。`invoke`。§6.1 の「`invoke` だけを使う」に合わせた）。`requestId` は、1 以上の整数（main が数える。M2-06）。
+- **入力は 1 つの値：** `ipcRenderer.invoke(channel, payload)` の `payload` だけ。入力のない経路は、`undefined` だけを通し、それ以外（`null`・`{}`・数・文字列）は断る。
+- **検証関数の形：** `(payload: unknown) => Result<入力の型, ValidationError>`。通ったときは、型の項目だけを写した、新しいオブジェクトを返す（知らない項目と、`__proto__` などの余計な名前は、捨てる）。文字列でない値は、文字列に直さずに断る。例外を投げない。`detail` は、どの項目が、どう不正かの種類だけで、入力の値は入れない（長い入力や、書名・本文の一部が、ログに残らない）。
+- **経路ごとの規則：**
+
+| 経路 | 入力の検証 |
+|---|---|
+| `library:load`・`settings:load`・`import:pick`・`backup:pickZip`・`shell:showDataFolder`・`app:dataFolderPath` | 入力なし（`undefined`） |
+| `settings:save` | `Settings`（`parseSettings`。§4.4） |
+| `userdata:load`・`library:delete` | `{ bookId }`（`parseBookId`） |
+| `userdata:savePosition` | `{ bookId, position }`（`parseReadingPosition`。§4.3） |
+| `userdata:upsertBookmark`・`userdata:upsertHighlight` | `{ bookId, bookmark }`・`{ bookId, highlight }`（`parseBookmark`・`parseHighlight`） |
+| `userdata:deleteBookmark`・`userdata:deleteHighlight` | `{ bookId, id }`（`parseBookmarkId`・`parseAnnotationId`） |
+| `library:markOpened` | `{ bookId, at }`（`parseIsoDateTime`） |
+| `import:fromPaths` | `{ paths }`：1 件以上の配列。各要素は、`/` で始まり、NUL を含まない、空でない文字列（macOS 専用なので、`\` の経路は考えない）。画面からは呼べない（preload の中だけ。§6.3）が、main は、ほかの経路と同じに検証する |
+| `import:run` | `{ sources }`：1 件以上の配列。各要素は `{ kind: 'token', token }`（`token` は `TOKEN_PATTERN`） |
+| `backup:export` | `{ target }`（`SaveTarget`。`{ kind: 'token', token }`） |
+| `backup:restore` | `{ source }`（`OpenSource`） |
+| `backup:pickSave` | `{ suggestedName }`：`FILE_NAME_MAX_LENGTH` 以下で、空でなく、`/`・`\`・制御文字（Cc）を含まない文字列 |
+| `file:pickSave` | `{ kind, suggestedName }`：`kind` は `'markdown'`、`suggestedName` は上と同じ |
+| `file:writeText` | `{ target, text }`：`target` は `SaveTarget`、`text` は文字列（長さの上限は決めない） |
+| `shell:openExternal` | `{ url }`：`EXTERNAL_URL_MAX_LENGTH` 以下の文字列で、`new URL()` が読め、スキームが `http:`・`https:`。返すのは、`URL.href`（改行やタブなどが取り除かれた形） |
+| `lifecycle:flushDone` | `{ requestId }`（1 以上の整数） |
+
+- **ここで見ないこと：** token が有効か（発行の記録にあるか、期限内か、使用済みでないか、用途が合うか）、送信元が自アプリの画面か、bookId が蔵書にあるか、位置の CFI が本の中で解けるか。これらは、main の受け口（M2-05b）と、処理の側が決める。形だけを、ここで見る。
+- **採った方法：Zod を使わず、手書きの検証関数。** 理由：①保存ファイルの検査（`parse*File`。§8.5）と書きかたをそろえる（呼ぶ側が、2 通りの書きかたを覚えない）。②実行時の依存を増やさない（preload は、サンドボックスの中で動き、読み込むコードを少なく保ちたい）。③失敗の `detail` に、入力の値を入れない決まり（`ValidationError`）を、検証の側で保てる（Zod の既定のメッセージは、受けた値を含む）。経路ごとに、検証関数と、型（`IpcContract`）が食い違わないことは、`satisfies` で、コンパイル時に調べる。
+- **あえてやらなかったこと：** 自由な文字列（`label`・`text`・`note`・`chapterTitle`・書き出す本文）の長さの上限（設計書に決まりがない。決めるなら、画面の入力欄の上限と同時に決める）。外部リンクの URL の、認証情報（`user:pass@`）の拒否（OS の既定のブラウザに渡すだけで、設計書にない）。`import:fromPaths` の配列の件数の上限（画面からは呼べず、token の発行側〔M2-05b〕で、有効な記録の数を抑える）。出力の検証（main が作る値なので、信頼する）。
 
 ## 7. mainプロセス
 
@@ -1746,6 +1791,9 @@ declare function readerKeyAction(
 | `BOOK_ID_PATTERN` | `/^[0-9a-f]{64}$/` | BookId の規則（§4.1）。`parseBookId`（M2-01）と、プロトコルの経路の判定（§7.3）が、同じものを使う。値は仮ではなく、確定 |
 | `COVER_EXTENSIONS` | `['jpg', 'jpeg', 'png', 'gif', 'webp']` | 表紙の保存名の拡張子。この順に探す（§7.3）。取り込み（M2-08）が保存名を決めるときも、これを使う。値は仮ではなく、確定 |
 | `GENERATION_ID_PATTERN` | `/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/` | GenerationId の規則（§4.1）。`parseGenerationId`（M2-03a）が使う。値は仮ではなく、確定 |
+| `UUID_V4_PATTERN` | `/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/` | `BookmarkId`・`AnnotationId` の規則（§4.1）。`parseBookmarkId`・`parseAnnotationId`（M2-05a）が使う。値は仮ではなく、確定 |
+| `TOKEN_PATTERN` | `/^[0-9a-f]{32}$/` | ファイル選択の識別子（token）の形（§5.3）。乱数 16 バイトの小文字の16進。M2-05a の検証と、M2-05b の発行が、同じものを使う。値は仮ではなく、確定 |
+| `FILE_NAME_MAX_LENGTH` | 255 | 保存ダイアログへ渡す、ファイル名の候補の最大の長さ（UTF-16 の単位。macOS の `NAME_MAX` と同じ。§6.4）。値は仮ではなく、確定 |
 
 表の MB・GB は、2進の単位（1 MB＝1,048,576 バイト、1 GB＝1,073,741,824 バイト）。名前の末尾で単位が分かる：`_MS` はミリ秒、`_BYTES` はバイト、`_CHARS` は文字数、`_LENGTH` は UTF-16 の単位の長さ。範囲を持つ定数（`FONT_SCALE_RANGE`・`LINE_HEIGHT_RANGE`・`MARGIN_RANGE`）は、`{ min, max, step }` の形で持つ。`LINE_HEIGHT_RANGE` の刻み 0.1 は、2進の小数で正確に表せないので、値が刻みに合うかの判定には、誤差を許す（設定の検証。M2-05）。
 
