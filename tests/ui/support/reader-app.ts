@@ -274,6 +274,14 @@ export interface ReaderLocators {
   progressBar: Locator;
   back: Locator;
   title: Locator;
+  /** ［目次］ボタン（M3-11a）。 */
+  openToc: Locator;
+  /** 開いているパネルの枠（M3-11a）。閉じているときは、見つからない。 */
+  panel: Locator;
+  /** 目次の項目（階層ごとの全部。M3-11a）。 */
+  tocItems: Locator;
+  /** 目次が空のときの案内（M3-11a）。 */
+  tocEmpty: Locator;
   view: Locator;
   chapter: Locator;
   progress: Locator;
@@ -289,6 +297,10 @@ export function readerLocators(page: Page): ReaderLocators {
     progressBar: root.getByTestId('reader-progress-bar'),
     back: root.getByTestId('back-to-library'),
     title: root.getByTestId('book-title'),
+    openToc: root.getByTestId('open-toc'),
+    panel: root.getByTestId('reader-panel'),
+    tocItems: root.getByTestId('toc-item'),
+    tocEmpty: root.getByTestId('toc-empty'),
     view: root.getByTestId('reader-view'),
     chapter: root.getByTestId('chapter-title'),
     progress: root.getByTestId('progress'),
