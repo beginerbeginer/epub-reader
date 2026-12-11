@@ -26,7 +26,7 @@ const PERCENT = 100;
 
 export interface ReaderScreenProps {
   stores: Pick<Stores, 'reader' | 'settings'>;
-  readerService: Pick<ReaderService, 'element' | 'move'>;
+  readerService: Pick<ReaderService, 'element' | 'move' | 'goToHref'>;
   actions: Pick<ReaderActions, 'backToLibrary'>;
 }
 
@@ -82,7 +82,7 @@ export function ReaderScreen({ stores, readerService, actions }: ReaderScreenPro
         </button>
       </header>
       <main className="reader-view" data-testid="reader-view" ref={viewRef} />
-      <ReaderPanelHost stores={stores} />
+      <ReaderPanelHost stores={stores} readerService={readerService} />
       <footer className="reader-progress-bar" data-testid="reader-progress-bar">
         <span className="reader-chapter" data-testid="chapter-title">
           {position?.chapterTitle ?? ''}

@@ -1226,3 +1226,171 @@ describe('ReaderService.move（M3-10b）', () => {
     expect(operations(engine)).toStrictEqual(['open', 'close', 'open', 'prev']);
   });
 });
+
+describe('ReaderService.goToHref（M3-11b）', () => {
+  const HREF = 'text/ch2.xhtml#sec-2-2';
+  const NOT_IN_BOOK: AppError = { code: 'NOT_FOUND', detail: '移動先が、本にない' };
+
+  /** エンジンの `goToHref` へ渡された href を、呼ばれた順に。 */
+  const hrefsOf = (engine: FakeEngine): string[] =>
+    engine.calls.flatMap((call) => (call.name === 'goToHref' ? [call.href] : []));
+
+  /** 呼んだ側へ、すぐ戻ってくること（前の仕事を待たないこと）を確かめる。 */
+  const returnsPromptly = async (pending: Promise<void>): Promise<boolean> =>
+    (await Promise.race([pending.then(() => 'returned'), settled().then(() => 'waiting')])) ===
+    'returned';
+
+  it('本が開いていれば、渡した href を、エンジンの goToHref へ、そのまま1回渡す', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+
+    await service.goToHref(HREF);
+
+    expect(operations(engine)).toStrictEqual(['open', 'goToHref']);
+    expect(hrefsOf(engine)).toStrictEqual([HREF]);
+  });
+
+  it('本を一度も開いていなければ、何もしない（エンジンも作らない）', async () => {
+    const { service, engine, sinkCalls, created } = setup();
+
+    await service.goToHref(HREF);
+
+    expect(created()).toBe(0);
+    expect(engine.calls).toStrictEqual([]);
+    expect(sinkCalls).toStrictEqual([]);
+  });
+
+  it('本を開いている最中の呼び出しは、待たずに捨てる（開き終わったあとにも、動かさない）', async () => {
+    const opening = deferred<Result<EngineOpened, AppError>>();
+    const { service, engine } = setup({ engine: { onOpen: () => opening.promise } });
+    const open = service.open(BOOK_A.id);
+    await vi.waitFor(() => {
+      expect(operations(engine)).toContain('open');
+    });
+
+    expect(await returnsPromptly(service.goToHref(HREF))).toBe(true);
+    opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+    unwrap(await open);
+    await settled();
+
+    expect(hrefsOf(engine)).toStrictEqual([]);
+  });
+
+  it('本を閉じたあとは、捨てる', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    unwrap(await service.close());
+
+    await service.goToHref(HREF);
+
+    expect(hrefsOf(engine)).toStrictEqual([]);
+  });
+
+  it('閉じ始めたら、閉じ終わるのを待たずに、捨てる', async () => {
+    const closing = deferred<undefined>();
+    const { service, engine } = setup({ engine: { onClose: () => closing.promise } });
+    unwrap(await service.open(BOOK_A.id));
+    const close = service.close();
+    await vi.waitFor(() => {
+      expect(operations(engine)).toContain('close');
+    });
+
+    expect(await returnsPromptly(service.goToHref(HREF))).toBe(true);
+    closing.resolve(undefined);
+    unwrap(await close);
+
+    expect(hrefsOf(engine)).toStrictEqual([]);
+  });
+
+  it('エンジンが、移動できなかったと返したら、その失敗を、そのまま書き込み先に知らせる。呼んだ側へは、例外を返さない', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+    vi.spyOn(engine, 'goToHref').mockImplementationOnce(() => Promise.resolve(err(NOT_IN_BOOK)));
+
+    await expect(service.goToHref(HREF)).resolves.toBeUndefined();
+
+    expect(sinkCalls).toStrictEqual([{ name: 'failed', error: NOT_IN_BOOK }]);
+  });
+
+  it('エンジンが例外を出したら（拒否も、その場で投げるのも）、ENGINE の失敗にして、書き込み先に知らせる', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+    vi.spyOn(engine, 'goToHref')
+      .mockImplementationOnce(() => Promise.reject(new Error('動かない')))
+      .mockImplementationOnce(() => {
+        throw new TypeError('その場で失敗');
+      });
+
+    await expect(service.goToHref(HREF)).resolves.toBeUndefined();
+    await expect(service.goToHref(HREF)).resolves.toBeUndefined();
+
+    expect(sinkCalls).toStrictEqual([
+      { name: 'failed', error: { code: 'ENGINE', detail: 'Error: 動かない' } },
+      { name: 'failed', error: { code: 'ENGINE', detail: 'TypeError: その場で失敗' } },
+    ]);
+  });
+
+  it('成功したときは、書き込み先へ何も知らせない', async () => {
+    const { service, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+
+    await service.goToHref(HREF);
+
+    expect(sinkCalls).toStrictEqual([]);
+  });
+
+  it('前の goToHref が終わっていなくても、捨てずに、呼んだ順に、エンジンへ渡す（順序は、アダプタの列が守る）', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    const arriving = deferred<Result<void, AppError>>();
+    vi.spyOn(engine, 'goToHref').mockImplementationOnce((href) => {
+      engine.calls.push({ name: 'goToHref', href });
+      return arriving.promise;
+    });
+
+    const first = service.goToHref('text/ch2.xhtml#sec-2-1');
+    const second = service.goToHref(HREF);
+    arriving.resolve(ok(undefined));
+    await Promise.all([first, second]);
+
+    expect(hrefsOf(engine)).toStrictEqual(['text/ch2.xhtml#sec-2-1', HREF]);
+  });
+
+  it('頁めくり（move）が動いている間でも、捨てない（move の動いている印は、使わない）', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    const turning = deferred<undefined>();
+    vi.spyOn(engine, 'next').mockImplementationOnce(() => turning.promise);
+    const move = service.move('next');
+
+    await service.goToHref(HREF);
+    turning.resolve(undefined);
+    await move;
+
+    expect(hrefsOf(engine)).toStrictEqual([HREF]);
+  });
+
+  it('失敗のあとも、次の goToHref は動く', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    vi.spyOn(engine, 'goToHref').mockImplementationOnce(() => Promise.reject(new Error('x')));
+
+    await service.goToHref('a');
+    await service.goToHref('b');
+
+    expect(hrefsOf(engine)).toStrictEqual(['b']);
+  });
+
+  it('別の本を開き直したあとは、動く', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    unwrap(await service.open(BOOK_B.id));
+
+    await service.goToHref(HREF);
+
+    expect(operations(engine)).toStrictEqual(['open', 'close', 'open', 'goToHref']);
+  });
+});

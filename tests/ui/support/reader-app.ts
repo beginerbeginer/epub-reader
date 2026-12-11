@@ -103,6 +103,8 @@ export interface ExpectedChapter {
 export interface ExpectedTocItem {
   title: string;
   href: string;
+  /** 項目が指す先（章の先頭・節の先頭）の、最初の段落の id（`p-<章>-<段落>`）。移動したあと、画面に出ているはずの段落。 */
+  paragraphId: string;
   children: ExpectedTocItem[];
 }
 

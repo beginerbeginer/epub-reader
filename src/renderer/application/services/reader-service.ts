@@ -45,6 +45,12 @@ import type { PositionSaver } from './position-saver.ts';
 //   列になり、キーを離したあとも、頁がめくれ続ける。動いている間に来た移動は、捨てる。
 // - `move` が、成功・失敗を返すこと。呼ぶのはキーを受ける側で、結果を使う場所がない。失敗は `sink.failed` で知らせる。
 // - `move` の中で、本の端での「進む」の例外（#107）を守ること。それは、アダプタの仕事（差し替えたとき、二重になる）。
+// - `goToHref`（M3-11b）を、`move` と同じ「動いている間に来たものは捨てる」にすること。目次の項目は、押しっぱなしで
+//   溜まる操作ではなく、利用者が選んだ場所へ動かさないと、選んだことが無かったことになる。動く順序は、アダプタの列が守る
+//   （同時に呼ばれた2つは、呼んだ順に動く）。
+// - `goToHref` を、`open`・`close` の列に並べること（`move` と同じ理由）。開いている最中の呼び出しは、捨てる。
+// - `goToHref` が、成功・失敗を返すこと。呼ぶのは目次の項目を選ぶ側で、結果を使う場所がない。失敗は `sink.failed` で知らせる。
+//   移動先が本にないこと（`NOT_FOUND`）も、エンジンの失敗と同じ通知にする（壊れた目次を選んだことを、利用者に伝える）。
 
 export interface OpenedBook {
   book: Book;
@@ -94,6 +100,12 @@ export interface ReaderService {
    * 例外は、呼んだ側へ返さない。
    */
   move(move: EngineMove): Promise<void>;
+  /**
+   * 目次の項目を選んだとき、その場所（`TocItem.href`）へ動かす（M3-11b）。本が開いていない（開いている最中・
+   * 閉じ始めたあとを含む）ときは、何もせずに戻る。前の移動が終わっていなくても、捨てずに、呼んだ順に動かす。
+   * 移動先が本にないとき（`NOT_FOUND`）やエンジンの失敗は、書き込み先（`sink.failed`）で知らせる。例外は、呼んだ側へ返さない。
+   */
+  goToHref(href: string): Promise<void>;
 }
 
 export interface ReaderServiceDeps {
@@ -281,6 +293,17 @@ export function createReaderService({
     }
   }
 
+  async function goToHrefNow(href: string): Promise<void> {
+    // `move` と同じく、本が開いている間（保存の仕組みがある間）だけ。ただし、動いている印（`moving`）は、見ない
+    if (saver === null || engine === null) return;
+    try {
+      const result = await engine.goToHref(href);
+      if (!result.ok) sink.failed(result.error);
+    } catch (error) {
+      sink.failed(engineFailure(error));
+    }
+  }
+
   return {
     element: () => engineOf().element(),
     open: (bookId) => serialize(() => openNow(bookId)),
@@ -288,5 +311,6 @@ export function createReaderService({
     applySettings: applyNow,
     flush: () => serialize(flushNow),
     move: moveNow,
+    goToHref: goToHrefNow,
   };
 }

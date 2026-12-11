@@ -1123,6 +1123,8 @@ interface ReaderService {
   flush(): Promise<Result<void, AppError>>;          // 終了時の保存依頼に応える。保留中の位置を保存して、結果を返す（M3-12a-1）
   /** 開いている本を、1つ動かす（キー操作から。M3-10b）。本が開いていない・閉じ始めた・前の移動が終わっていないときは、何もしない */
   move(move: EngineMove): Promise<void>;
+  /** 目次の項目を選んだとき、その場所（`TocItem.href`）へ動かす（M3-11b）。本が開いていない・閉じ始めたときは、何もしない。失敗は、書き込み先で知らせる */
+  goToHref(href: string): Promise<void>;
 }
 
 interface OpenedBook {
@@ -1194,6 +1196,7 @@ declare function createReaderService(deps: {
 - **`close()`：** 聞くのをやめ、`PositionSaver.flush()` で保留中の位置を保存し、`sink.closed()` を呼び、`engine.close()` を呼ぶ。保存の失敗は、`PositionSaver` が `sink.saveFailed` で知らせるので、`close` の戻り値には入れず、閉じる手順は先へ進める。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す（聞くのをやめること、位置の保存、`sink.closed()` は、済んでいる）。エンジンがまだないとき（一度も開いていない）は、何もせず成功。前の本を閉じるとき（`open` の③）も、同じ手順で、位置を保存する。
 - **`flush()`：** 本が開いていれば、`PositionSaver.flush()` を呼んで、その結果を返す（保存に失敗したら、その `AppError`。同じ失敗は、`sink.saveFailed` でも知らせている）。本が開いていなければ、何もせず成功。`open`・`close` と同じ列に並べる（開いている最中の本の保存は、開き終わってから）。終了の依頼（M3-12b が、main の終了の通知から呼ぶ）と、通知帯の［再試行］（M3-15）が使う。
 - **`move(move)`（M3-10b）：** 本が開いていて（保存の仕組みがある間。閉じ始めたら、ない）、前の `move` が終わっているときだけ、エンジンの同名の操作（`next`・`prev`・`nextSection`・`prevSection`）を呼び、終わるまで待つ。本が開いていないとき（開いている最中も）と、前の `move` が終わっていないときは、何もせずに戻る（押しっぱなしの繰り返しで、頁めくりが溜まらない）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）の失敗にして、`sink.failed` で知らせる（キー操作には、結果を受け取る呼び出し側がない）。`open`・`close` の列には並べない（開いている最中の移動は、捨てる。閉じ始めたあとに、エンジンの列〔§5.4〕が、動いている移動の終わりを待ってから閉じる）。本の端で「進む」を呼んだときの守り（スクロール表示で、例外が出て移動が止まる不具合。#107）は、アダプタの仕事で、ここには持たない（持つと、アダプタを差し替えたとき、二重になる）。
+- **`goToHref(href)`（M3-11b）：** 本が開いていて（保存の仕組みがある間。閉じ始めたら、ない）、エンジンの `goToHref(href)` を呼び、終わるまで待つ。本が開いていないとき（開いている最中も）は、何もせずに戻る。`move` と違い、前の移動が終わっていなくても、捨てずに、呼んだ順に、エンジンへ渡す（目次の項目は、押しっぱなしで溜まる操作ではなく、選んだ場所へは、必ず動かしたい。動く順序は、アダプタの列〔§5.4〕が守る）。エンジンが `err` を返したら、その `AppError`（移動先が本にないときは `NOT_FOUND`）を、例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）の失敗にして、`sink.failed` で知らせる（目次の項目を選ぶ側に、結果を受け取る場所がない）。成功は、何も知らせない（移動先は、位置の通知〔`relocate`〕が伝える）。`open`・`close` の列には並べない（`move` と同じ）。呼んだ側へは、例外を返さない。
 - **`open` と `close` は、呼んだ順に、1つずつ処理する。** `open` の途中で `close` を呼ぶと、`open` が終わってから閉じる。操作が重なっても、表示と状態が食い違わないため。アダプタの列（§5.4）と同じ考え方を、サービスの側にも持つ（アダプタを差し替えても、状態が重ならない）。
 - **通知：** `relocate` は `sink.relocated`、`section-change` は `sink.sectionChanged`、`error` は `sink.failed`。それ以外（`selection`・`annotation-click`・`internal-link`・`external-link`）は、使うタスク（M4・M3-13）で足すまで、受けない。`markOpened`（最終閲覧日時。M3-03）も、そのタスクで足す。`relocate` は、`PositionSaver.onRelocate` にも渡す（M3-12a-1）。
 - **`applySettings()`（M3-07b-1）：** エンジンがまだなければ、何もせず成功（エンジンを作らない。開くときに、そのときの設定を渡す）。あれば、`engine.applySettings(renderSettings())` を、すぐ呼ぶ（呼び出しの列には並べない。アダプタが、自分の列に並べるので、`open` の最中に呼ばれても、`open` が終わってから当たる。§5.4）。エンジンが例外を出したら、`ENGINE`（`detail`：例外の名前とメッセージ）で失敗を返す。
@@ -1389,12 +1392,13 @@ declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
 - **色・文字：** 色は `var(--color-*)` だけ（上部バーと下部の進捗は `--color-surface`、本文の領域は `--color-bg`、文字は `--color-text`〔進捗は `--color-text-sub`〕、境界は `--color-border`）。UI の文字は `--font-size-ui`（13px）、進捗は `--font-size-sub`（12px）。フォーカス枠は、`--color-accent` の2pxの線（UI設計書§6.4。マウス操作のときも消さない）。
 - **寸法：** 画面の幅いっぱい。上部バーと下部の進捗は、内容の高さ（上部バー 40px、下部の進捗 28px）で、本文の領域が、残りを使う。
 - **パネル（M3-11a。`ui/reader-panel.tsx`・`ui/toc-panel.tsx`）：**
-  - `ReaderPanelHost`：`readerStore.panel` を見て、中身を作ってある種類（いまは `toc`）のときだけ、`aside`（`reader-panel`、`data-panel` に種類）を出し、その中に、種類ごとの部品を置く。中身が無い種類（`bookmarks` など。作るタスクまで）のときは、何も出さない。`togglePanel` で、ストアの状態は、それらの種類にもなれるが、見た目は変わらない（開く手段だけがあって、中身が空の枠を、先に出さない。ほかのパネルのキーは、パネルを作るタスクがつなぐ）。
+  - `ReaderPanelHost`（props：`stores`、`readerService`）：`readerStore.panel` を見て、中身を作ってある種類（いまは `toc`）のときだけ、`aside`（`reader-panel`、`data-panel` に種類）を出し、その中に、種類ごとの部品を置く。中身が無い種類（`bookmarks` など。作るタスクまで）のときは、何も出さない。`togglePanel` で、ストアの状態は、それらの種類にもなれるが、見た目は変わらない（開く手段だけがあって、中身が空の枠を、先に出さない。ほかのパネルのキーは、パネルを作るタスクがつなぐ）。
   - 配置：`ReaderScreen` の中の、`main` のあと、`footer` の前。`position: absolute` で、上部バーの下・下部の進捗の上の、右端に、幅 320px で重ねる。上部バー・下部の進捗の高さは、CSS の変数（`--reader-top-bar-height`〔40px〕・`--reader-progress-bar-height`〔28px〕）で1か所に決め、パネルの位置も、それを使う。本文の領域（`reader-view`）は、動かさず、縮めない。背景は `--color-surface`、左の境界は `--color-border` の 1px、文字は `--color-text`。中身が長いときは、パネルの中で縦にスクロールする（`overflow-y: auto`）。
-  - `TocPanel`（props：`toc: TocItem[]`、`currentLabel: string | null`）：見出し「目次」（`h2`）と、入れ子の一覧（`nav` の中の `ul`・`li`）。項目は `toc-item`（`data-depth` に階層。最上位が 1）。一覧の字下げは、階層ごとに 16px。`toc` が空なら、一覧の代わりに `toc-empty`（「目次がありません」）。
+  - `TocPanel`（props：`toc: TocItem[]`、`currentLabel: string | null`、`onSelect: (href: string) => void`）：見出し「目次」（`h2`）と、入れ子の一覧（`nav` の中の `ul`・`li`）。項目は、ボタン（`button`、`type="button"`、`toc-item`。`data-depth` に階層。最上位が 1）。押す（キーボードでは、フォーカスして `Enter`・`Space`）と、`onSelect(項目の href)` を呼ぶ（M3-11b）。一覧の字下げは、階層ごとに 16px。`toc` が空なら、一覧の代わりに `toc-empty`（「目次がありません」）。
+  - 項目を選ぶ（M3-11b）：`ReaderPanelHost`（props：`stores`、`readerService: Pick<ReaderService, 'goToHref'>`）が、`onSelect` を `readerService.goToHref(href)` につなぐ（結果は待たない。失敗は、窓口が、通知〔`sink.failed`〕で知らせる）。選んでも、パネルは閉じない（続けて、別の項目を選べる）。階層も変えない。強調は、位置の通知の章名で決まる（現在の章の規則。下）ので、選んだ項目に移るとは限らない（別の章から節へ移ったあと、移動前の頁の先頭を指す組み直しの通知が、あとから届くことがある。#183）。マウスで押したとき、項目にフォーカスは移さない（`mousedown` の既定の動作を止める）。ボタンにフォーカスがあると、`Space` は、キー操作の規則〔§11.6〕で、頁をめくらず、そのボタンを押す。マウスで選んだあとに `Space` で読み進めると、同じ場所へ、移り直してしまうため。キーボードで項目に移った（`Tab`）ときは、ボタンのふつうの動作のまま、フォーカスは、項目に残る（本文へ戻す規則は M3-10c）。
   - 現在の章：`currentLabel`（`readerStore.position.chapterTitle`）と同じ `label` の、読む順（深さ優先）で最初の項目に、`aria-current="true"` を付ける。`null` なら、どれにも付けない。強調は、太字と、左の 3px の線（`--color-accent`）。
   - ［目次］ボタン：`readerStore.panel === 'toc'` のとき `aria-pressed="true"`。押すと `togglePanel('toc')`。キー `Cmd+1` も、同じ `togglePanel('toc')`（上の「キー操作のつなぎ」）。
-  - あえてやらなかったこと：項目の `href` で、現在の章を決めること（位置の通知に `href` を持たせると、通知の型が変わり、アダプタと全試験に波及する。同名の項目が並ぶ本が実際に出たら足す）。項目を、選べる見た目（ボタン）にすること（選ぶと移動する動作は M3-11b。押しても何も起きないものを、先に置かない）。パネルを、本文の領域の外側に並べて、本文を縮めること（本文の幅が変わると、組み直しの通知が起きる）。開いたときに、フォーカスをパネルへ移すこと（フォーカスの規則は M3-10c）。パネルの閉じるボタン（開くボタンとキーで閉じる。`Esc` は M3-10c）。開閉のアニメーション（§9.2）。
+  - あえてやらなかったこと：項目の `href` で、現在の章を決めること（位置の通知に `href` を持たせると、通知の型が変わり、アダプタと全試験に波及する。同名の項目が並ぶ本が実際に出たら足す）。項目を選んだあとに、パネルを閉じること（UI設計書§3.2「項目を選ぶと移動し、パネルは開いたまま」）。項目を選んだあとに、フォーカスを本文へ戻すこと（フォーカスの規則は M3-10c）。項目の見た目を、ボタンの既定（枠・背景・中央そろえ）のままにすること（一覧の見た目は、M3-11a のまま変えない。画像比較の基準画像を、これ以上作り直さないため）。パネルを、本文の領域の外側に並べて、本文を縮めること（本文の幅が変わると、組み直しの通知が起きる）。開いたときに、フォーカスをパネルへ移すこと（フォーカスの規則は M3-10c）。パネルの閉じるボタン（開くボタンとキーで閉じる。`Esc` は M3-10c）。開閉のアニメーション（§9.2）。
 - **装飾の記号：** 蔵書へ戻るボタンの「←」と、章名と進捗のあいだの「─」は、`reader.css` の疑似要素（`::before`・`::after`）で足す。`content` の代替テキストは空（`'←' / ''`）にして、読み上げに出さない。要素にしない理由は、axe（`color-contrast`）が、記号だけを中身に持つ要素を「確かめられなかった」（`incomplete`）に数えるため。`aria-hidden` を付けても同じだった。
 
 **キー操作のつなぎ（M3-10b。場所：`src/renderer/ui/reader-keys.ts`）：** 読書の画面が出ている間だけ、キーを受けて、規則（§11.6）で決めた操作を、窓口の `move` につなぐ。

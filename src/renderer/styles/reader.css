@@ -152,11 +152,30 @@
   padding-left: 16px;
 }
 
+/* 項目は、ボタン（M3-11b）。ただし、見た目は、ふつうの文字のまま（枠・背景・中央そろえを戻す）。M3-11a の `span` と
+   同じ大きさ・同じ位置になる（`width: 100%` で、一覧の幅いっぱいに広げる）。`box-sizing: border-box` は、ボタンの
+   ブラウザ既定と同じなので、消しても結果は変わらない（変異解析で確かめた）。左の余白と線を幅に含める約束を、既定に
+   任せず、読める形で残している */
 .toc-item {
   display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
   padding: 4px 0 4px 8px;
+  border: 0;
   border-left: 3px solid transparent;
+  border-radius: 0;
+  background-color: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   overflow-wrap: anywhere;
+}
+
+.toc-item:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 /* 現在の章。太字と、左の線（色だけで区別しない） */
