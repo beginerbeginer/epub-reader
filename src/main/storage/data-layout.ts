@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import type { CoverExtension } from '../../shared/types/book.ts';
 import type { BookId, GenerationId } from '../../shared/types/ids.ts';
 
+/** データフォルダ。`<userData>/ReaderData`（詳細設計§8.1。基本設計§6.3）。 */
+export const DATA_DIR_NAME = 'ReaderData';
 export const ACTIVE_FILE_NAME = 'active.json';
 export const SETS_DIR_NAME = 'sets';
 /** 取り込み・復元の作業領域。起動時に、中身を消す（詳細設計§8.5 の 3）。 */
@@ -17,6 +19,9 @@ export const USERDATA_DIR_NAME = 'userdata';
 export const BOOK_FILE_NAME = 'book.epub';
 /** 本のフォルダの中の、表紙の名前の、拡張子の前（`cover.<拡張子>`）。 */
 export const COVER_FILE_STEM = 'cover';
+
+/** `<userData>/ReaderData` */
+export const dataRootPath = (userData: string): string => join(userData, DATA_DIR_NAME);
 
 /** `ReaderData/active.json` */
 export const activeFilePath = (root: string): string => join(root, ACTIVE_FILE_NAME);

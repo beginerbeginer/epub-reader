@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { APP_UI_ENTRY_URL, EXIT_CODE_TEST_BUILD_MISUSE } from '../shared/constants.ts';
 import { registerIpc } from './ipc/register.ts';
 import type { IpcHandlers } from './ipc/register.ts';
-import { createErrorReporter } from './ipc/report.ts';
+import { createErrorReporter, errorMessage } from './ipc/report.ts';
 import { createSenderCheck } from './ipc/sender.ts';
 import { installAppProtocol } from './protocol/handler.ts';
 import { registerAppScheme } from './protocol/scheme.ts';
@@ -11,7 +11,8 @@ import { guardWebContents } from './security/guard-web-contents.ts';
 import { installSecurity } from './security/install-security.ts';
 import { resolveDevServerOrigin } from './security/policy.ts';
 import type { SecurityOptions } from './security/types.ts';
-import { testDataRoot } from './test-hooks/data-root.ts';
+import { createDataFolderHolder, describeUnavailable } from './storage/data-folder-holder.ts';
+import { dataRootPath } from './storage/data-layout.ts';
 import { prepareTestBuild } from './test-hooks/index.ts';
 import { installIpcTest } from './test-hooks/ipc-handlers.ts';
 import { installSecurityLog } from './test-hooks/security-log.ts';
@@ -112,21 +113,34 @@ app.on('web-contents-created', (_event, contents) => {
   guardWebContents(contents, securityOptions);
 });
 
-void app.whenReady().then(() => {
-  // セキュリティ設定（CSP、通信の遮断、権限）→ プロトコルのハンドラ → IPC の登録 → ウインドウ。
-  // データフォルダの検証（M2-03）は、このあとの作業で、IPC の登録とウインドウの間に入る。
+// 起動の順序（詳細設計§7.1）の 4：セキュリティ設定（CSP、通信の遮断、権限）→ プロトコルのハンドラ → IPC の登録 →
+// データフォルダを開く（検証と回収。§8.5）→ ウインドウ。開く処理は、ウインドウより前：「新規操作を受け付ける前に、
+// 有効世代・索引を検証する」（基本設計§6.4）。画面が先に出ると、画面からの IPC が、検証の前に届く。
+//
+// 開けなくても（`active.json` が壊れている、新しい版など）、ウインドウは作る：復元の案内（基本設計§6.4）は、アプリの中でしか
+// できない。データには、何も書かず、何も消していない（`openDataFolder` の決まり）。`book`・`cover` は 503 になる。
+//
+// あえてやらなかったこと：開けなかったとき、アプリを終了すること。終了すると、利用者は、壊れたデータを前にして、何もできない。
+void app.whenReady().then(async () => {
   installSecurity(session.defaultSession, securityOptions);
-  installAppProtocol(protocol, {
-    // データフォルダの検証と有効世代（M2-03）ができるまでは、使えない（本・表紙の要求は 503 になる）。
-    // 試験用ビルドだけは、試験が置いた本を読めるように、仮の置き場を返す（詳細設計§7.1「本の置き場（仮）」。M2-04 で消す）。
-    // 本番のビルドでは、`__READER_TEST_HOOKS__` が偽に置き換わり、この分岐と import は、バンドルから消える。
-    dataRoot: () => {
-      if (__READER_TEST_HOOKS__) return testDataRoot(app.getPath('userData'));
-      throw new Error('データフォルダは、まだ使えない（M2-03）');
+  const dataFolder = createDataFolderHolder({
+    root: dataRootPath(app.getPath('userData')),
+    appVersion: app.getVersion(),
+    onUnexpectedError: (error) => {
+      process.stderr.write(
+        `データフォルダを開く処理で、予期しない例外が起きた：${errorMessage(error)}\n`,
+      );
     },
+  });
+  installAppProtocol(protocol, {
+    // 有効世代のフォルダ。開けていない間（開く前・開けなかったとき）は、例外を投げ、本・表紙の要求は 503 になる（§7.3）。
+    // 世代が替わる（復元。M5）ので、値でなく、要求のたびに読む関数を渡す。
+    dataRoot: dataFolder.generationRoot,
     appRoot: join(import.meta.dirname, '../renderer'),
   });
   setUpIpc();
+  const opened = await dataFolder.open();
+  if (opened.kind === 'unavailable') process.stderr.write(describeUnavailable(opened.error));
   createWindow();
   app.on('window-all-closed', () => {
     app.quit();

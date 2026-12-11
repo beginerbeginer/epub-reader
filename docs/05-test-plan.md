@@ -45,7 +45,7 @@ UI試験・エンジン契約・画像比較は、Chromiumの描画結果に依�
 - 起動の補助：`tests/e2e/support/reader-app.ts` の `launchReaderApp()`。実Electronの試験は、必ずこれで起動する（`_electron.launch` を直接呼ばない）。補助がすること：①起動のたびに、新しい一時フォルダを作り、`READER_TEST_USER_DATA` に指定する。終了のあとで消す。②`dialog.showOpenDialog`・`showSaveDialog` と `shell.openExternal` を、起動の直後に置き換える。③`ELECTRON_RENDERER_URL`（開発用サーバーへ向かう）と `ELECTRON_RUN_AS_NODE`（Node.js として動いてしまう）を、環境から外す。④Linux のときだけ `--no-sandbox` を付ける（環境構築・ビルド手順書§3.2）。⑤呼ぶ側が `environment` で渡した環境変数を、アプリの環境に足す（補助が決めた値より、あとに足すので、上書きできる。試験用ビルドに起動を断らせる試験や、のちの、試験用の仕掛けを動かす環境変数に使う）。⑥呼ぶ側が `args` で渡した起動引数（Chromium のスイッチなど）を、補助が決めた引数のあとに足す（試験用ビルドの入口は、必ず最後。通信の記録を取る `--log-net-log=<ファイル>` に使う）。
 - 試験用ビルドが無いとき（`out-e2e/main/index.js` が無い）は、補助が「先に `pnpm build:e2e` を動かす」と示して、落ちる。
 - 後始末の見張り：試験の終わりに、補助が、起動したアプリを閉じ、作った一時フォルダを消す。そのあとで、アプリが終了したことと、フォルダが無いことを確かめ、どちらかが終わっていなければ、その試験を失敗にする（アプリが残ったままフォルダを消すと、アプリが、消えたあとのフォルダへ書き込んで、フォルダが残る）。この見張りは、変異解析で、後始末を外した変異を見つけた（SP-07a）。起動に失敗したとき（`_electron.launch` が例外を投げたとき）は、補助が作った一時フォルダを、その場で消し、元の例外をそのまま投げ直す（Playwright は、起動に失敗すると、プロセスを止めてから例外を投げるので、消したあとにアプリが書き込むことはない）。呼ぶ側が `userDataDir` で渡したフォルダは、呼ぶ側のものなので、消さない。
-- 本を表示する試験のための、確認用のページと、本の置き場（M1-05c）：試験用ビルドだけに、本を `<foliate-view>` で表示するページ（`app://ui/adapters/foliate/e2e-host.html?book=<bookId>`）が入り、`dataRoot` が、`<userData>/ReaderData/sets/e2e` を指す（詳細設計§7.1）。試験は、補助 `tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、試験データの本を、その置き場に置く（`bookId` は、本のバイト列の SHA-256）。置いて、ページで開いて、`ready` まで待つ補助が `tests/e2e/support/book-host.ts` の `openBookInHost(reader, epubPath)`（`error` になったときは、ページが示した理由を添えて、例外にする）、本文（blob: の URL の iframe）のフレームを、指定した要素で取る補助が `bookFrameWith(window, id)`。アダプタ（M3-06）と、有効世代（M2-03・M2-04）ができたら、実際の画面と置き場を使う試験に置き換える。
+- 本を表示する試験のための、確認用のページと、本の置き場（M1-05c・M2-04）：試験用ビルドだけに、本を `<foliate-view>` で表示するページ（`app://ui/adapters/foliate/e2e-host.html?book=<bookId>`）が入る（詳細設計§7.1）。本の置き場は、本番と同じ、有効世代（`active.json` が指す世代）のフォルダで、起動が、ウインドウを作る前に作る。試験は、起動したあとで、補助 `tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` により、試験データの本を、`sets/<世代ID>/books/<bookId>/book.epub` に置く（`bookId` は、本のバイト列の SHA-256）。置いた本は、`library.json` に載せない。置いて、ページで開いて、`ready` まで待つ補助が `tests/e2e/support/book-host.ts` の `openBookInHost(reader, epubPath)`（`error` になったときは、ページが示した理由を添えて、例外にする）、本文（blob: の URL の iframe）のフレームを、指定した要素で取る補助が `bookFrameWith(window, id)`。アダプタ（M3-06）と、取り込み（M2-08）ができたら、実際の画面と、取り込みで置いた本を使う試験に置き換える。
 - 本の隔離の試験のための補助（M1-05d）：
   - `tests/e2e/support/beacon.ts`：外へ出ようとする要求を受ける、手元のサーバー（受け口）。`startBeacon()`・`withBeacon(body)`。届いた要求（メソッドとパス。事前の確認の `OPTIONS` も含む）と、受けた TCP 接続の数（要求を出さない接続も）を数える。どの宛先にも、CORS を許す応答と、小さな画像を返す（止まった理由が、CORS の拒否や画像の形式の誤りになると、「届いたか」と「止められたか」を見分けられなくなる）。`withBeacon` は、はじめに受け口を自分で叩いて、受け口が動くことを確かめ、数を 0 に戻してから、試験の本体を動かす（動かない受け口の「0件」を、守りの成功と取り違えない）。受け口そのものは、`tests/e2e/beacon.spec.ts`（`@env`、10件）が確かめる。受け口を止める（`close`）と、残っている接続は切られ、macOS では、その接続の客に ECONNRESET が届く（Linux では届かない）。止める試験は、客の `error` を受ける（M1-05d の最初のCIで、macOS の `macos` ジョブだけが、これで落ちた）。M1-05b の試験が持っていた受け口を、ここへ移した。
   - `tests/e2e/support/f10-pages.ts`：F-10 の章を、本の外で開くための部品。`f10Pages(book)` が、章の文書を取り出し、同梱のスクリプトと CSS を文書の中へ写して（形の決まったタグだけ。当たらなければ例外）、`data:` の URL にもできる形にする。`servePages(pages)` が、章を 127.0.0.1 の http で配る。
@@ -846,7 +846,7 @@ M1 の試験（SP-00〜SP-02）は、foliate-js を直接使った。M3-06 か�
   - 検査：`active.json` が、壊れた JSON・形の違い・規則に合わない世代 ID（`../x` を含む）・指す世代がない、`meta.json`・`library.json` が、ない・壊れている・形が違う・同じ `id` が重複、のそれぞれで、`IO` と決まった `detail` を返し、フォルダの中身が、前と変わらない。指す世代が、フォルダでなくファイルのときも、`GENERATION_MISSING`。`sets` がファイル、`active.json` がフォルダのときは、確かめられないので、読み書きの失敗（`ENOTDIR`・`EISDIR` の `detail`）として `IO`（何も変えない）。
   - `SCHEMA_UNKNOWN`：`active.json`・`meta.json`・`library.json` のどれかが新しい版のとき、`SCHEMA_UNKNOWN` を返し、フォルダの中身が、前と変わらない。
   - 世代 ID：既定の作りかたは、規則に合い、日時（UTC。日本時間の午前でも、前の日の UTC になる）と乱数が入る（同じ日時でも、乱数で変わる。先頭が 0 のバイトも 2 桁で書く）。
-- **ここでは確かめないこと：** 回収（M2-03b）。強制終了の地点（M2-03c、M2-08〜M2-10）。実Electronでの起動（`main/index.ts` への配線は M2-04 以降）。`settings.json`・`userdata` の検査（M2-10）。
+- **ここでは確かめないこと：** 回収（M2-03b）。強制終了の地点（M2-03c、M2-08〜M2-10）。実Electronでの起動（`main/index.ts` への配線は M2-04。§5.29）。`settings.json`・`userdata` の検査（M2-10）。
 
 ### 5.17 起動時の回収の単体試験（M2-03b）
 
@@ -1096,6 +1096,33 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 時計：`now` の値が、`importedAt` になる。`now` を渡さないとき、`importedAt` は、実行の前後の時刻の間にある、ISO 8601 の日時。
 - **ここでは確かめないこと：** token・ダイアログ・IPC（M2-08e）、実 Electron での強制終了（M2-08e）、削除と、削除の回収が保留中の同じ ID の再登録（M2-09）。部品ごとの細かい境目は、それぞれの試験（§5.25〜5.27）が確かめる。
 
+### 5.29 起動時のデータフォルダの試験（M2-04）
+
+起動の順序（詳細設計§7.1 の 4）で、データフォルダを開き（`openDataFolder`）、結果を main が持つ。プロトコルの `book`・`cover` が、その有効世代を読む。結果を持つ部品は `src/main/storage/data-folder-holder.ts`（詳細設計§7.1「データフォルダを開く」）。AC は持たない（NFR-09・NFR-10 の土台）。
+
+- **`tests/main/data-folder-holder.test.ts`（新規、MT）：** 結果を持つ部品。一時フォルダに、本物の `openDataFolder` で開く。失敗・例外は、`open` を差し替えて起こす。
+  - 開く前：`state()` は `pending`。`generationRoot()` は、例外を投げる（文言は「データフォルダを、開けていない」。型の誤りで偶然に投げた例外と、区別する。開けなかったときも同じ文言）。`open` は、まだ呼ばれていない。
+  - 空のフォルダを開く：`open()` が、`open` の状態を返し、`state()` も同じ。`active.json` と、有効世代（`sets/<世代ID>/` の `meta.json`・`library.json`・`settings.json`）が作られる。`generationRoot()` は、`opened.generationRoot`（`sets/<世代ID>`）を返し、そのフォルダがある。`opened.library.books` は空。`meta.json` の `appVersion` は、渡した値。
+  - 同じフォルダを、別の部品で開く：同じ世代を開く（世代 ID が同じ。`sets/` の中は 1 つのまま）。
+  - 開くのは 1 回だけ：`open()` を、同時に 2 回、続けて 2 回呼んでも、`open`（差し替えた関数）は、1 回しか呼ばれず、同じ状態を返す。開いたあとの `open()` は、もう一度開かない（回収も走らない：開いたあとに置いた、索引にない本が、消えない）。
+  - 開けない：`open` が失敗（`IO`・`SCHEMA_UNKNOWN`・`DISK_FULL`・`PERMISSION_DENIED`）を返したとき、`unavailable`（`error` は、返った失敗のまま）。`generationRoot()` は、例外を投げる。`open()` は、例外にならない。本物の壊れた `active.json`（JSON でない）でも同じで、フォルダの中身（ファイル・フォルダ・バイト列）は、開く前と変わらない。
+  - 予期しない例外：`open` が、例外を投げたとき（同期でも、非同期でも）、`unavailable`（`error` は `IO`。`detail` は固定の文言で、元のメッセージを含まない）。`onUnexpectedError` に、元の例外が 1 回だけ渡る。`onUnexpectedError` を渡さなくても、落ちない。例外のあとの `open()` は、もう一度開かない。
+  - 開く関数には、`{ root, appVersion }` だけが、そのまま渡る。
+  - `describeUnavailable`：`code` と `detail` から、`データフォルダを開けなかった：IO（ACTIVE_INVALID）` の形の 1 行（改行で終わる）を作る。`detail` がないとき（`DISK_FULL` など）は、`データフォルダを開けなかった：DISK_FULL`。
+- **`tests/main/data-folder-protocol.test.ts`（新規、MT）：** 有効世代のレイアウトでの `book`・`cover`（M2-04 の完了条件）。部品で開いた世代に、本と表紙を置き、`createAppRequestHandler` に、`dataRoot: holder.generationRoot` を渡して要求する。
+  - `app://book/<bookId>` が、`sets/<世代ID>/books/<bookId>/book.epub` を、バイト列のまま返す（200、`application/epub+zip`）。`app://cover/<bookId>` が、`cover.<拡張子>` を返す（`COVER_EXTENSIONS` の拡張子ごとに、`Content-Type` が合う）。
+  - 世代の外に置いたもの（世代を挟まない `ReaderData/books/<bookId>/book.epub`、世代の名前でない `sets/e2e/books/…`、別の世代の本）は、返さない（404）。
+  - 開く前（`pending`）と、開けなかったとき（`unavailable`）：`book`・`cover` は 503。応答の本文に、パスや内部の名前が入らない。壊れた `active.json` の横に、本のファイルがあっても、返さない。
+- **`tests/main/storage-data-layout.test.ts`（新規、MT）：** 置き場所の規則（`data-layout.ts`）。`dataRootPath(userData)` は、`<userData>/ReaderData`（`DATA_DIR_NAME`）。`activeFilePath`・`setsPath`・`workPath`・`generationPath` が、`ReaderData` の下の、決まった場所を返す（実Electronの試験の補助 `activeGenerationRoot` と、`main/index.ts` が、同じ規則を使う）。
+- **`scripts/build-modes.test.ts`（直す、コンポーネントテスト）：** 仮の置き場（`testDataRoot`）が、本番のバンドルにも、試験用のバンドルにも、1 つもない。
+- **`tests/e2e/data-folder-startup.spec.ts`（新規、E2E。`@env`）：** 試験用ビルドの本物の Electron で、起動の配線を確かめる。
+  - 起動すると、有効世代ができる：`<userData>/ReaderData/active.json` の `generationId` が、世代 ID の規則に合い、`sets/<世代ID>/` に `meta.json`・`library.json`（本 0 冊）・`settings.json` がある。
+  - 閉じて、同じフォルダで、もう一度起動すると、同じ世代を開く：`active.json` が変わらず、`sets/` の中は、その世代の 1 つだけ。
+  - `active.json` が壊れていても、起動する：画面が出る（`data-testid="hello"`）。壊れた `active.json`・世代・本・userdata・`work/` の中身は、1 バイトも変わらず、消えない（起動の前と後の、`ReaderData/` の全体を比べる）。`app://book/<bookId>`・`app://cover/<bookId>` は 503。
+  - 開けているとき、`app://book/<bookId>` は、補助 `placeBook` で有効世代に置いた本を、バイト列のまま返す。
+- **直す試験の補助：** `tests/e2e/support/book-store.ts` が、有効世代に置く。これを使う、既存の実Electronの試験（SP-01・SP-05・M1-05e の試験）は、直さずに、合格のまま。
+- **ここでは確かめないこと：** 開けなかったときの案内の画面（M3 以降）。IPC の処理が、`unavailable` のときに、失敗を返すこと（M2-07〜M2-10 が、処理ごとに確かめる）。強制終了のあとの起動（M2-08e・M2-09・M2-10）。復元による世代の切り替え（M5）。標準エラーに書かれた 1 行そのもの（部品の `describeUnavailable` を確かめる。実Electronで標準エラーを拾うと、起動の直後の出力を取りこぼす）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |
@@ -1170,7 +1197,7 @@ M1-01d（`tests/e2e/sp01-ruby-display.spec.ts`、`@spike`）は、SP-01 の⑦�
 - 既定の `kill`：`process.kill(process.pid, 'SIGKILL')` を呼ぶ（`process.kill` を差し替えて確かめる。本物の `SIGKILL` は送らない）。
 - `noCrashPoint`：どの地点を呼んでも、何も起きない。
 
-確かめないこと：実 Electron で、実際にプロセスが終わること（地点を呼ぶ処理が、まだない）。M2-08 が最初の地点を置くときに、起動の補助（`launchReaderApp`）へ地点の指定と、終了の待ちを足して確かめる。本番のバンドルに、仕掛けが残らないこと（配線する M2-04 で、`scripts/build-modes.test.ts` に足す。いまは、どこからも呼ばれず、どのバンドルにも入らないので、検査が、何も確かめない）。
+確かめないこと：実 Electron で、実際にプロセスが終わること（地点を呼ぶ処理が、まだない）。M2-08 が最初の地点を置くときに、起動の補助（`launchReaderApp`）へ地点の指定と、終了の待ちを足して確かめる。本番のバンドルに、仕掛けが残らないこと（配線する M2-08e で、`scripts/build-modes.test.ts` に足す。いまは、どこからも呼ばれず、どのバンドルにも入らないので、検査が、何も確かめない）。
 
 ### 7.2 確かめること
 
