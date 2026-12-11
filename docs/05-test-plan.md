@@ -895,7 +895,7 @@ M1-01d（`tests/e2e/sp01-ruby-display.spec.ts`、`@spike`）は、SP-01 の⑦�
 
 ### 7.1 仕組み
 
-試験用ビルドだけで有効になる環境変数 `READER_TEST_CRASH_AT=<地点名>` を用意する。mainは、その地点に来たら `process.exit` に相当する方法で即座に終了する【推測：`process.abort()` か `SIGKILL` を自分に送るかは実装時に決める。どちらでも後処理が走らないこと】。本番ビルドでは、ビルド時の定数（`__READER_TEST_HOOKS__`。詳細設計§7.1）でこの処理を取り除く。
+試験用ビルドだけで有効になる環境変数 `READER_TEST_CRASH_AT=<地点名>` を用意する。mainは、その地点に来たら、自分に `SIGKILL` を送って（`process.kill(process.pid, 'SIGKILL')`）即座に終了する（M2-03c で決めた）。後始末（`exit`・`before-quit` の処理、書き込みの続き）は、何も走らない。`process.exit()` は `exit` の処理が走り、`process.abort()` は OS の異常終了の報告が出て試験を止めることがあるため、採らなかった。本番ビルドでは、ビルド時の定数（`__READER_TEST_HOOKS__`。詳細設計§7.1）でこの処理を取り除く。仕掛けの作り（`createCrashPoint`、保存の処理への渡しかた）は、詳細設計§7.1「強制終了の地点」。
 
 | 地点名 | 場所 |
 |---|---|
@@ -906,6 +906,19 @@ M1-01d（`tests/e2e/sp01-ruby-display.spec.ts`、`@spike`）は、SP-01 の⑦�
 | `userdata:before-rename` | userdataの一時ファイルを書いた後、置き換えの前 |
 | `restore:before-switch` | 新しい世代を配置した後、`active.json` の置き換えの前 |
 | `restore:after-switch` | `active.json` の置き換えの直後 |
+
+#### 地点の仕掛けの単体試験（M2-03c。`tests/main/test-hooks-crash-point.test.ts`）
+
+実際に終わらせずに、`kill` を差し替えて確かめる（`createCrashPoint(env, kill)`）。
+
+- 定数：`TEST_CRASH_AT_ENV` は `'READER_TEST_CRASH_AT'`。`CRASH_POINT_NAMES` は、上の表の 7 つで、順も同じ。
+- 環境変数が無い・空のとき：`ready`。7 つの地点のどれを呼んでも、`kill` は呼ばれない。
+- 地点の名前のとき：`ready`。その地点を呼ぶと、`kill` が 1 回だけ呼ばれる。ほかの 6 つの地点では、呼ばれない（7 つの名前のそれぞれで確かめる）。
+- 地点の名前でない値のとき（打ち間違い、大文字、前後の空白、名前の一部、空白だけ）：`refused`。理由に、環境変数の名前、指定された値、使える 7 つの名前が入る。
+- 既定の `kill`：`process.kill(process.pid, 'SIGKILL')` を呼ぶ（`process.kill` を差し替えて確かめる。本物の `SIGKILL` は送らない）。
+- `noCrashPoint`：どの地点を呼んでも、何も起きない。
+
+確かめないこと：実 Electron で、実際にプロセスが終わること（地点を呼ぶ処理が、まだない）。M2-08 が最初の地点を置くときに、起動の補助（`launchReaderApp`）へ地点の指定と、終了の待ちを足して確かめる。本番のバンドルに、仕掛けが残らないこと（配線する M2-04 で、`scripts/build-modes.test.ts` に足す。いまは、どこからも呼ばれず、どのバンドルにも入らないので、検査が、何も確かめない）。
 
 ### 7.2 確かめること
 

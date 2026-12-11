@@ -11,6 +11,23 @@ export const TEST_USER_DATA_ENV = 'READER_TEST_USER_DATA';
  */
 export const EXIT_CODE_TEST_BUILD_MISUSE = 64;
 
+/** 試験用ビルドで、強制終了の地点を指す環境変数の名前（詳細設計§7.1、テスト計画書§7.1）。 */
+export const TEST_CRASH_AT_ENV = 'READER_TEST_CRASH_AT';
+
+/**
+ * 強制終了の地点の名前（テスト計画書§7.1 の表。順も同じ）。保存の処理が、その地点に来たところで `crashPoint(name)` を呼ぶ
+ * （詳細設計§7.1「強制終了の地点」）。
+ */
+export const CRASH_POINT_NAMES = [
+  'import:after-copy',
+  'import:after-place',
+  'import:after-index',
+  'delete:after-index',
+  'userdata:before-rename',
+  'restore:before-switch',
+  'restore:after-switch',
+] as const;
+
 /** アプリ専用のURLのスキーム（詳細設計§7.3）。 */
 export const APP_SCHEME = 'app';
 
