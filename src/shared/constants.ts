@@ -115,6 +115,23 @@ export const IMPORT_MAX_XML_DEPTH = 64;
 /** XML の要素と属性（名前空間の宣言も数える）の、合計の最大数。【Q7】 */
 export const IMPORT_MAX_XML_NODES = 200_000;
 
+/** 取り込みで取り出す表紙の画像 1 つの、最大の大きさ（バイト）。超える表紙は、表紙なしにする（詳細設計§9.8.2）。 */
+export const IMPORT_MAX_COVER_BYTES = 16 * MIB;
+
+/** 書名の、最大の文字数（Unicode のコードポイントの数。詳細設計§9.8.3）。 */
+export const BOOK_TITLE_MAX_CHARS = 200;
+
+/** 著者 1 人の名前の、最大の文字数（Unicode のコードポイントの数）。 */
+export const BOOK_AUTHOR_MAX_CHARS = 100;
+
+/** 保存する著者の、最大の人数。 */
+export const BOOK_MAX_AUTHORS = 20;
+
+/**
+ * 言語の指定（BCP 47）の、最大の文字数。RFC 5646 の §4.4.1 が、長さに上限を置く実装に、少なくとも扱うよう求める長さ。
+ */
+export const BOOK_LANGUAGE_MAX_CHARS = 35;
+
 /** 位置の保存を、まとめる待ち時間（ミリ秒）。 */
 export const POSITION_DEBOUNCE_MS = 1000;
 
