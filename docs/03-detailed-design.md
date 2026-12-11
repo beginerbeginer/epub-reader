@@ -59,7 +59,7 @@ epub-reader/
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
 │  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
-│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）
+│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
 │  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
@@ -1639,7 +1639,7 @@ declare function readBibliography(root: XmlElement, structure: OpfStructure): Bi
 - DTD の実体（内部・外部）を解決すること：展開爆弾と、外部のファイルを読みにいく入口になる。
 - `id` の重複・`manifest` の項目の属性の欠落の検査：本を開く側（foliate-js）が受け入れるので、取り込みで断らない。
 - `fixed-layout` の `meta`、`ibooks:` などの独自の指定を見ること：判定表（§9.2 の 9）にない。要件（FR-LIB-05）の固定レイアウトは、`rendition:` の指定で決める。
-- `href` の解決（OPF からの相対、`%` の復号、`..`）：表紙の取り出し（M2-08）が行う。
+- `href` の解決（OPF からの相対、`%` の復号、`..`）：表紙の取り出し（M2-08b。§9.8.1）が行う。
 - `guide` の `reference type="cover"` を表紙として見ること：EPUB 2 の古い書き方。foliate-js は見るが、取り込みの書誌では見ない（その本は、一覧に表紙なしで出る。読むことには影響しない）。
 - `META-INF/com.apple.ibooks.display-options.xml`・`com.kobobooks.display-options.xml` の `fixed-layout`：foliate-js は、これを見て固定レイアウトにする。判定表（§9.2 の 9）にない独自の指定なので、`rendition:` の指定がなく、この指定だけの本は、取り込めてしまう（既知）。
 - package の `prefix` 属性による、接頭辞の読み替え：`rendition:` は、EPUB 3 があらかじめ決めている接頭辞だけを見る。
@@ -1696,6 +1696,162 @@ XML を読むときの上限は、どれも `IMPORT_MAX_XML_BYTES`（項目の�
 - 検査を、並べて行うこと：表の順序が、理由の優先順位になる（版が不正な DRM の本は、`INVALID_VERSION`）。
 - `inspectEpub` に、判定の部品を差し替える引数を足すこと：ZIP の入力（`ZipSource`）を差し替えられる `inspectEpubSource` で、試験に足りる。
 
+
+### 9.8 書誌の整え方と、表紙の取り出し（main/import）
+
+M2-08b。§9.2 の 10 の続き。判定（`inspectEpub`。§9.7）が返した書誌（`Bibliography`。§9.6.7）を、保存できる形（`Book` の一部。§4.2）に整え、表紙を、ZIP から取り出して、保存するバイト列と拡張子にする。表紙のファイルへの保存、`Book` の組み立て、索引への登録は、ここではしない（§9.4.2。M2-08c・d）。入れ物は、3 つの部品：`href.ts`（9.8.1）、`cover.ts`（9.8.2）、`book-info.ts`（9.8.3）。
+
+#### 9.8.1 `href` の解決（`href.ts`）
+
+```ts
+/** OPF からの相対の `href` を、ZIP の項目の名前にする。解決できなければ `null` */
+declare function resolveHref(packagePath: string, href: string): string | null;
+```
+
+`packagePath` は、`InspectedEpub.packagePath`（OPF の項目の名前。§9.1）。返す名前は、ZIP の項目と**完全一致**で探す（§9.5）。ZIP のどの項目とも、ファイルの道とも、結びつけない（名前を、ファイルの道に使わない）。
+
+**手順（上から順に。どれかに当たれば `null`）：**
+
+1. `href` が空。
+2. `href` に、制御文字（U+0000〜U+001F、U+007F）、`\`、`?`、`#` がある。`?`（問い合わせ）と `#`（断片）は、manifest の項目の名前にならない。名前の一部としての `?`・`#` は、`%3F`・`%23` と書く（復号のあとは、許す）。
+3. `href` が、スキームで始まる：英字で始まり、英数字・`+`・`-`・`.` が続いて、`:` がある（`http:`・`data:`・`file:`・`urn:`、`C:` も）。
+4. `href` が `/` で始まる（絶対パス、`//ホスト`）。EPUB は、`href` を、OPF からの相対で書く。
+5. `packagePath` の、最後の `/` より前（OPF のあるフォルダ）に、空・`.`・`..` の部分がある（先頭の `/` も）。`packagePath` が `/` を含まなければ、OPF のあるフォルダは、本の直下。
+6. `href` を `/` で分け、各部分を `decodeURIComponent` で復号する。復号できない（`%` のあとが 16 進 2 桁でない、UTF-8 として正しくない）。
+7. 復号した部分を、前から順に、OPF のあるフォルダの部分のあとに積む：`.` は飛ばす。`..` は、積んだ最後の 1 つを外す（外すものがなければ、本の外へ出るので `null`）。空の部分（`a//b`、`a/`）は `null`。`/`・`\`・制御文字を含む部分（`%2F` で、区切りを作らせない）も `null`。それ以外は積む。
+8. 最後の部分が `.` か `..`（`.`、`a/.`、`a/..`）。フォルダを指す書き方で、ファイルの名前にならない。復号のあとの `.`・`..`（`%2e`）も同じ。
+9. 積んだ部分を、`/` でつないで返す（最後の部分は名前で、積んだ最後は、その名前なので、空にはならない）。
+
+復号のあとの `.`・`..`（`%2e%2e`）も、`.`・`..` として扱う（URL を読む実装が、そうするため）。大文字小文字、Unicode の正規化（NFC・NFD）は、直さない。
+
+**あえてやらなかったこと：**
+
+- 本の外へ出る `..` を、根で止めて、本の中として扱うこと（`new URL` の動き）：本を開く側（foliate-js）は、そうして、本の中の別の項目を読む。取り込みの表紙は、見つからない（表紙なし）ほうに倒す。本の外を指す書き方を、本の中の項目に、読み替えない。
+- `/` で始まる `href`（絶対パス）を、本の根からの道として、解決すること：EPUB の `href` ではない。表紙が一覧に出ない本が、まれにあるだけで、読むことには、影響しない。
+- `?`・`#` を、取り除いて解決すること：manifest の項目の `href` に、問い合わせも断片も、書かない。
+- 先頭・末尾の空白を取り除くこと、`\` を `/` に読み替えること、`%` の不正な並びをそのまま使うこと：ある書き方を、別の書き方に直すと、解決した名前が、人が読む名前と、食い違う余地ができる。
+- `href` を、名前の大文字小文字を無視して探すこと：ZIP の項目は、完全一致で探す（§9.5）。
+- ファイルの道としての正規化（`path.posix.normalize`・`path.resolve`）：ZIP の項目の名前は、ファイルの道ではない。`path` は、`..` を、根で止める。
+
+#### 9.8.2 表紙の取り出し（`cover.ts`）
+
+```ts
+/** 保存する表紙の拡張子。`COVER_EXTENSIONS`（§13）のうち、中身から決められるもの（`jpeg` は、`jpg` に決める）。型で、定数との食い違いを止める */
+type CoverImageExtension = Extract<(typeof COVER_EXTENSIONS)[number], 'jpg' | 'png' | 'gif' | 'webp'>;
+
+/** 保存する表紙（拡張子は、中身の先頭のバイト列で決める） */
+interface CoverImage {
+  readonly extension: CoverImageExtension;
+  readonly bytes: Uint8Array;
+}
+
+/** 先頭のバイト列で、画像の種類を決める。対応する種類でなければ `null` */
+declare function detectCoverExtension(bytes: Uint8Array): CoverImageExtension | null;
+
+/** 表紙の項目（`Bibliography.cover`。§9.6.7）を、開いた ZIP から取り出す。取り出せなければ `null`（表紙なし。FR-LIB-02） */
+declare function readCover(
+  zip: Pick<EpubZip, 'readBytes'>,
+  packagePath: string,
+  item: ManifestItem | null,
+): Promise<CoverImage | null>;
+
+/** `source`（EPUB の ZIP）を開いて、`readCover` を行い、閉じる。`inspectEpubSource`（§9.7）と同じ持ち主の決まり */
+declare function extractCoverFromSource(
+  source: ZipSource,
+  packagePath: string,
+  item: ManifestItem | null,
+): Promise<CoverImage | null>;
+
+/** 作業コピーのファイルから、取り出す。`item` が `null` のときは、ファイルを開かない */
+declare function extractCover(
+  path: string,
+  packagePath: string,
+  item: ManifestItem | null,
+): Promise<CoverImage | null>;
+```
+
+**`readCover` の手順：**
+
+1. `item` が `null` → `null`。
+2. `resolveHref(packagePath, item.href)`（9.8.1）。`null` → `null`（ZIP を読まない）。
+3. その名前の項目を、`zip.readBytes(名前, IMPORT_MAX_COVER_BYTES)` で読む。項目がない・読めない（`CORRUPT`）・上限を超える（`TOO_LARGE`）→ `null`。
+4. 読んだ中身の先頭のバイト列で、種類を決める（下の表）。決められない → `null`。
+5. `{ extension, bytes }` を返す。
+
+**画像の種類（先頭のバイト列）：**
+
+| 種類 | 先頭のバイト列（16進） | `extension` |
+|---|---|---|
+| JPEG | `FF D8 FF` | `jpg` |
+| PNG | `89 50 4E 47 0D 0A 1A 0A` | `png` |
+| GIF | `47 49 46 38 37 61` または `47 49 46 38 39 61`（`GIF87a`・`GIF89a`） | `gif` |
+| WebP | `52 49 46 46`（`RIFF`）、4 バイト（大きさ）を飛ばして、`57 45 42 50`（`WEBP`） | `webp` |
+
+どれにも当たらなければ `null`（SVG・BMP・TIFF・AVIF などは、表紙にしない）。`jpeg` は、書かない（`jpg` に決める）。`COVER_EXTENSIONS` に `jpeg` があるのは、`app://cover/` が、探す名前として持つため（§7.3）。`CoverImage.extension` は、`BookToRegister.cover.extension`（§9.4.2。M2-08c）に、そのまま渡せる。
+
+**失敗の扱い：**
+
+| 状況 | 結果 |
+|---|---|
+| `item` が `null`、`href` を解決できない、項目がない、項目が壊れている（`CORRUPT`）、上限を超える（`TOO_LARGE`）、画像の種類が決められない | `null`（表紙なし。取り込みは、続ける） |
+| `source` の読み出しの失敗（権限、入出力） | 例外のまま（`inspectEpubSource` と同じ。判定のあとに、同じファイルが読めなくなるのは、データフォルダの異常） |
+| ZIP として開けない（判定を通ったあとの、同じファイルでは、起きないはず） | `null`（`openEpubZip` が、`source` を閉じる） |
+
+**閉じること（`extractCoverFromSource`）：** `source` の持ち主になる。`item` が `null` のときは、ZIP を開かずに、閉じて `null`。それ以外は、成功・`null`・例外のどの場合も、返す前に 1 回だけ閉じる。ZIP を開けなかったときは、`openEpubZip` が閉じるので、もう一度は閉じない。読む途中の例外は、閉じるときの失敗より優先して投げる。成功したあと・`null` を返すときの、閉じるときの失敗は、そのまま投げる。
+
+**あえてやらなかったこと：**
+
+- manifest の `media-type` を信じること：宣言と中身が違う本がある。種類は、中身で決める（保存名の拡張子と、`app://cover/` が返す `Content-Type` が、中身と食い違わないように。§7.3）。宣言が、`image/svg+xml` や、ほかの種類でも、中身が上の 4 種類なら、表紙にする。
+- SVG を表紙にすること：画像の中に、スクリプトや外部の参照を持てる。`img` で表示すれば動かないが、取り込む種類を増やす理由は、ない。
+- 表紙の縮小・変換、画素数の上限：保存するのは、元のバイト列。一覧は、ブラウザが縮めて描く。極端に大きい画素数の画像（展開爆弾）で、描く側のメモリを使い切らせる攻撃は、ここでは止めない。一覧の描画（M3-03）が、画像の読み込みに失敗しても、代替の表紙を出す。バイト数の上限（`IMPORT_MAX_COVER_BYTES`）だけを置く。
+- 表紙の先頭だけを読んで、種類を先に確かめること：保存する中身が、全部必要で、上限が小さい。種類が合わない本は、まれ。
+- `guide` の `reference type="cover"`、先頭の章の最初の画像を表紙にすること：判定表にない（§9.6.8）。
+- 表紙の項目の `href` の、拡張子で種類を決めること：中身で決める。
+- 同じファイルを、判定（`inspectEpub`）の中で、開いたまま読むこと：判定は、ZIP を返さない（§9.7）。ここで、もう一度開く。
+
+#### 9.8.3 書誌の整え方（`book-info.ts`）
+
+```ts
+/** `Book`（§4.2）のうち、書誌から決める項目 */
+type BookInfo = Pick<Book, 'title' | 'authors' | 'language' | 'pageProgressionDirection'>;
+
+/** 書名がなく、ファイル名からも作れないときの書名 */
+declare const UNTITLED_BOOK_TITLE: '無題';
+
+/** `fileName` は、選んだファイルの名前（フォルダの部分を含まない）。`Book.originalFileName`（§4.2）と同じ値 */
+declare function tidyBibliography(bibliography: Bibliography, fileName: string): BookInfo;
+```
+
+書誌（§9.6.7）は、すでに、前後の空白を除き、中の空白の連続を 1 つの半角の空白にしている。ここでは、そのうえで、表示と保存のために、次を行う（文字列を整える部品は、書名・著者・言語で同じ）。
+
+**文字列の整え方（上から順に）：**
+
+1. 制御文字（Unicode の分類 `Cc`）を取り除く。ただし、`U+0009`〜`U+000D`・`U+0085`（改行・タブなど）は、半角の空白 1 つにする（単語がつながらないように）。双方向の制御（`U+202A`〜`U+202E`、`U+2066`〜`U+2069`）も取り除く（一覧の中で、前後の文字の並びを、入れ替えられないように）。書字の指定に使う、ゼロ幅の接合子（`U+200C`・`U+200D`）などは、取り除かない（ペルシア語・インドの文字・絵文字に必要）。
+2. 半角の空白の連続を 1 つにし、前後の半角の空白を取り除く（全角の空白・`U+00A0` は触らない。§9.6.7 と同じ）。
+3. Unicode の正規化形 NFC にする（macOS のファイル名は、濁点が分かれた形〔NFD〕で来る。絞り込み〔FR-LIB-08〕が、同じ文字を、同じに扱えるように）。
+4. 上限の文字数（下）を超えるなら、先頭の「上限 − 1」文字（Unicode のコードポイント）に `…`（`U+2026`）を付けて、上限の文字数にする。ちょうど上限なら、そのまま。
+
+**項目ごとの決まり：**
+
+| 項目 | 決まり |
+|---|---|
+| `title` | 書誌の `title`（なければ `''`）を整える。空なら、`fileName` の末尾の `.epub`（大文字小文字は区別しない）を 1 つ取り除いたものを、同じに整える。それも空なら、`UNTITLED_BOOK_TITLE`（`無題`）。上限は `BOOK_TITLE_MAX_CHARS`（200）。 |
+| `authors` | 書誌の `authors` の、前から順に、1 人ずつ整える。空になったものは捨てる。1 人の上限は `BOOK_AUTHOR_MAX_CHARS`（100）。人数の上限は `BOOK_MAX_AUTHORS`（20）：整えて空でない人が、上限に達したら、あとは見ない。重複は消さない（§9.6.7）。 |
+| `language` | 整えたあと、`_` を `-` にする（`ja_JP` → `ja-JP`）。空、または `BOOK_LANGUAGE_MAX_CHARS`（35）を超える → `null`。`Intl.getCanonicalLocales` で、BCP 47 の形として正しいかを確かめ、正しければ、その正規の形（`EN-us` → `en-US`）。例外（形が正しくない）→ `null`。 |
+| `pageProgressionDirection` | 書誌のとおり。 |
+
+`Book.originalFileName` は、`fileName` をそのまま使う（呼ぶ側が決める。この部品は、触らない）。
+
+**あえてやらなかったこと：**
+
+- 書名がないとき、固定の文字（`無題`）だけにすること：蔵書に、書名のない本が何冊かあると、一覧で見分けられない。ファイル名は、利用者が付けた、見分けるための名前。ファイル名からも作れないときだけ、`無題`。
+- 書名がないことを、`title` に空の文字列で保存して、表示のときに置き換えること：置き換えの規則が、一覧・絞り込み・書き出しの、画面ごとに散らばる。保存の形（`title` は、空でない文字列）を、1 か所で決める。
+- 上限を超えた文字列を、断ること（取り込みの失敗にすること）：書誌は、表示のための情報で、判定に使わない（§9.6.8）。切って、取り込む。
+- 上限を、UTF-16 の単位で数えること：サロゲートペア（絵文字、まれな漢字）の途中で、切ってしまう。コードポイントで数える。結合文字・絵文字の列の途中では、切れる（見た目の 1 文字が、2 つのコードポイントのとき）。字形の単位（`Intl.Segmenter`）で数えるほどの精度は、要らない。
+- 全角の空白、`U+00A0`、ゼロ幅の空白（`U+200B`）、`U+FEFF` を取り除くこと：題名の中で、意味を持つことがある。表示の乱れは、画面側（`white-space` の指定）で扱える。
+- 著者の重複を消すこと、`role`（著者・訳者・編者）で絞ること、`file-as`（読み）を使うこと：§9.6.8 のとおり、書誌は、表示のための情報。
+- 言語の符号を、こちらの表で別の符号に直すこと（`jpn` → `ja` など）：正規の形（大文字小文字、変種の並び、ICU が持つ別名の置き換え）は、`Intl.getCanonicalLocales` に、すべて任せる。ICU のデータが、版で違うと、正規の形が変わることがあるが、保存した値は、取り込んだ時点の正規の形のままでよい（§4.2：BCP 47 の文字列）。
+- 書名の、ファイル名に使えない文字の置き換え：書き出しのファイル名の作り方（M5）が、自分で決める（`EXPORT_TITLE_MAX_CHARS`。§13）。
 
 ## 10. 検索（renderer/domain/search）
 
@@ -2310,6 +2466,11 @@ declare function readerKeyAction(
 | `IMPORT_MAX_XML_BYTES` | 16 MB【Q7】 | 取り込みで読む XML（container.xml・OPF・encryption.xml など）1 つの、最大の大きさ（§9.6.2） |
 | `IMPORT_MAX_XML_DEPTH` | 64【Q7】 | XML の要素の入れ子の、最大の深さ（§9.6.2） |
 | `IMPORT_MAX_XML_NODES` | 200,000【Q7】 | XML の要素と属性（名前空間の宣言も数える）の、合計の最大数（§9.6.2）。項目が 1 万の本の OPF・`encryption.xml` は、約 10 万以下の見込み【推測】の、約 2 倍 |
+| `IMPORT_MAX_COVER_BYTES` | 16 MB | 取り込みで取り出す表紙の画像 1 つの、最大の大きさ（§9.8.2）。超える表紙は、表紙なし（取り込みは続ける）。値は仮（利用者の本で、足りなければ上げる） |
+| `BOOK_TITLE_MAX_CHARS` | 200 | 書名の、最大の文字数（Unicode のコードポイント。§9.8.3）。超えたら、切って `…` を付ける |
+| `BOOK_AUTHOR_MAX_CHARS` | 100 | 著者 1 人の名前の、最大の文字数（同上） |
+| `BOOK_MAX_AUTHORS` | 20 | 保存する著者の、最大の人数（§9.8.3） |
+| `BOOK_LANGUAGE_MAX_CHARS` | 35 | 言語の指定（BCP 47）の、最大の文字数（§9.8.3）。RFC 5646 の §4.4.1 が、長さに上限を置く実装に、少なくとも扱うよう求める長さ（言語・文字・地域・異形の各部分の、最大の長さの和）。これより長い指定は、`null` にする |
 | `POSITION_DEBOUNCE_MS` | 1,000 | 位置の保存をまとめる待ち時間 |
 | `POSITION_MAX_INTERVAL_MS` | 5,000 | 連続移動中の最大保存間隔（Q9） |
 | `FLUSH_TIMEOUT_MS` | 3,000 | 終了時の保存待ちの上限 |
