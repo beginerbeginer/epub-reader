@@ -199,14 +199,29 @@ export interface Sp02Harness {
   /** 記録に印を入れる（利用者の操作の前後を、記録の中で見分けるため）。 */
   mark(name: string): void;
   /**
-   * スクロールの間隔の記録を、空から始める。このあとに届いたスクロールごとに、直前のスクロールからの間隔
-   * （ms。ページの `performance.now()`）を、順に残す。最初の1つは、記録を始める前の、最後のスクロールからの
-   * 間隔（`record: true` で開いてから、スクロールが1つも無ければ Infinity）。
-   * 間引き（動きが止まってから250ms）の内にスクロールが始まったかを、時計を操作せずに、あとから確かめるのに使う。
+   * foliate-js のスクロールの間引き（動きが止まってから 250ms 置いて動く `debounce`。`setTimeout` の遅延が、ちょうど
+   * 250）を、`releaseScrollThrottle` まで止める。止めているあいだは、間引きが動かないので、そのあいだに始めたスクロール
+   * は、実際の時間に関わらず、間引きの時間の内になる（遅い環境で、窓を外れない）。
+   * 止めるのは、遅延がちょうど 250 の `setTimeout` だけ。ほかのタイマー・フレームは、そのまま動く。
+   * foliate-js を上げて、間引きの遅延が変わったら、`THROTTLE_MS` も合わせる（合わないと、止められず、これを使う試験が落ちる）。
    */
-  armScrollGaps(): void;
-  /** `armScrollGaps` のあとに届いたスクロールの、直前のスクロールからの間隔（ms）。届いた順。 */
-  scrollGaps(): number[];
+  holdScrollThrottle(): void;
+  /**
+   * 止めていた間引きを、いま動かす（250ms 待たない）。止めているあいだに `clearTimeout` されたものは、動かさない
+   * （`debounce` が、前のタイマーを消して、最後の1つだけを残すのと同じ）。動かしたあと、記録に印
+   * （`throttle-released`）を入れるので、`quiet` の静かな時間は、ここから測る（動かした結果の通知が、遅れて届いても、
+   * 見逃さない）。
+   * 放す前に、利用者の操作のスクロールが、すべて届いていること（`scrollCount` と `scrollsIdle`）。放したあとに届いた
+   * スクロールは、間引きの時間の内でなく、普通に扱われる。
+   */
+  releaseScrollThrottle(): void;
+  /** `record: true` で開いてから、描画部（paginator）が中継した `scroll` の数。 */
+  scrollCount(): number;
+  /**
+   * `scroll` が届かないまま、`frames` 回のフレームが続くまで待つ。フレーム単位なので、遅い環境でも、スクロールの
+   * 動きが続いているあいだは、終わらない（時間では測らない）。
+   */
+  scrollsIdle(frames: number): Promise<void>;
 }
 
 declare global {
@@ -238,12 +253,42 @@ export async function installSp02Harness(root: string): Promise<void> {
   }
 
   let recorded: RecordedEvent[] = [];
-  /** 最後のスクロールが届いた時刻（`performance.now()`）。まだ無ければ -Infinity。 */
-  let lastScrollAt = Number.NEGATIVE_INFINITY;
-  /** `armScrollGaps` を呼んだあと。真のあいだ、届いたスクロールの間隔を残す。 */
-  let armedScrollGaps = false;
-  /** `armScrollGaps` のあとに届いたスクロールの、直前のスクロールからの間隔（ms）。 */
-  let scrollGapList: number[] = [];
+  /**
+   * スクロールの間引き（paginator の `debounce`）の、`setTimeout` の遅延（ms）。
+   * あえてやらなかったこと：Playwright の時計（`page.clock`）で時間を操作すること（`requestAnimationFrame` まで止まり、
+   * 組みが落ち着くのを待つ仕組みが動かなくなる）。待ち時間を足して、間引きの窓に入れること（遅い環境では、いつか外れる）。
+   */
+  const THROTTLE_MS = 250;
+  /**
+   * 止めている間引きのタイマー（番号 → 動かす処理）。番号は、本物のタイマーの番号（正の数）と重ならないよう、負の数にする。
+   * 放す前に `clearTimeout` された番号は、ここから消える。放したあとに、その番号で `clearTimeout` が呼ばれても、
+   * 何も起きない（動かし終わったタイマーを消すのと同じ）。
+   */
+  const heldTimers = new Map<number, () => void>();
+  let holdingThrottle = false;
+  let lastHeldId = 0;
+  const originalSetTimeout = window.setTimeout.bind(window);
+  const originalClearTimeout = window.clearTimeout.bind(window);
+  window.setTimeout = ((
+    handler: (...handlerArgs: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    if (holdingThrottle && delay === THROTTLE_MS) {
+      lastHeldId -= 1;
+      heldTimers.set(lastHeldId, () => {
+        handler(...args);
+      });
+      return lastHeldId;
+    }
+    return originalSetTimeout(handler, delay, ...args);
+  }) as typeof window.setTimeout;
+  window.clearTimeout = ((id?: number) => {
+    if (id !== undefined && heldTimers.delete(id)) return;
+    originalClearTimeout(id);
+  }) as typeof window.clearTimeout;
+  /** 描画部が中継した `scroll` の数（`attachRecorder` が数える）。 */
+  let scrollEvents = 0;
   /** 記録に最後に加えた時刻（`performance.now()`）。`quiet` が、静かな時間を測る。 */
   let lastRecordedAt = performance.now();
   const pushRecord = (event: RecordedEvent): void => {
@@ -281,11 +326,9 @@ export async function installSp02Harness(root: string): Promise<void> {
       pushRecord({ source: 'load', index: detail.index });
     });
     // paginator は、コンテナのスクロールを、そのまま `scroll` として中継する（間引きは、その次の聞き手）。
-    // 届いた時刻だけ残し、通知の記録には混ぜない（`quiet` の静かな時間を、変えないため）
+    // 数だけ残し、通知の記録には混ぜない（`quiet` の静かな時間を、変えないため）
     view.renderer.addEventListener('scroll', () => {
-      const now = performance.now();
-      if (armedScrollGaps) scrollGapList.push(now - lastScrollAt);
-      lastScrollAt = now;
+      scrollEvents += 1;
     });
   };
 
@@ -476,6 +519,7 @@ export async function installSp02Harness(root: string): Promise<void> {
       opened = null;
     }
     outcome = null;
+    scrollEvents = 0;
     const view = document.createElement('foliate-view') as Sp02View;
     // 画面の中に固定する。流れの中に置くと、アプリの表示の下に隠れて、頁が画面の外に出ることがある
     view.style.cssText = `position:fixed;top:0;left:0;${sizeStyle(layout)};background:#fff;z-index:2147483647`;
@@ -483,9 +527,6 @@ export async function installSp02Harness(root: string): Promise<void> {
     opened = view;
     await view.open(url);
     recorded = [];
-    lastScrollAt = Number.NEGATIVE_INFINITY;
-    scrollGapList = [];
-    armedScrollGaps = false;
     for (const index of options.breakSections ?? []) {
       const section = view.book.sections[index];
       if (!section) throw new Error(`章 ${String(index)} がない`);
@@ -671,12 +712,31 @@ export async function installSp02Harness(root: string): Promise<void> {
     mark(name) {
       pushRecord({ source: 'mark', name });
     },
-    armScrollGaps() {
-      scrollGapList = [];
-      armedScrollGaps = true;
+    holdScrollThrottle() {
+      holdingThrottle = true;
     },
-    scrollGaps() {
-      return [...scrollGapList];
+    releaseScrollThrottle() {
+      holdingThrottle = false;
+      const pending = [...heldTimers.values()];
+      heldTimers.clear();
+      for (const run of pending) run();
+      harness.mark('throttle-released');
+    },
+    scrollCount() {
+      return scrollEvents;
+    },
+    async scrollsIdle(frames) {
+      let last = scrollEvents;
+      let quietFrames = 0;
+      for (let frame = 0; frame < MAX_FRAMES && quietFrames < frames; frame += 1) {
+        await nextFrame();
+        if (scrollEvents === last) {
+          quietFrames += 1;
+        } else {
+          last = scrollEvents;
+          quietFrames = 0;
+        }
+      }
     },
   };
   window.sp02 = harness;
