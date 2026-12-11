@@ -1,8 +1,13 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { CFI_MAX_LENGTH } from '../../src/shared/constants.ts';
 import type { ValidationError } from '../../src/shared/types/errors.ts';
-import { parseBookId, parseCfi } from '../../src/shared/types/ids.ts';
-import type { BookId, Cfi } from '../../src/shared/types/ids.ts';
+import {
+  parseBookId,
+  parseCfi,
+  parseGenerationId,
+  parseIsoDateTime,
+} from '../../src/shared/types/ids.ts';
+import type { BookId, Cfi, GenerationId, IsoDateTime } from '../../src/shared/types/ids.ts';
 
 // 識別子の検証（詳細設計§4.1）。信頼できない入力（IPC の引数、保存ファイルの中身）を、型の付いた値に変える入口。
 // 通った値は、そのまま返す（正規化も、切り詰めもしない）。不正は、入力の値を含まない ValidationError にする。
@@ -189,5 +194,158 @@ describe('parseCfi', () => {
     expect(Object.keys(error).sort()).toStrictEqual(['code', 'detail']);
     expect(error.detail).not.toContain('SECRET');
     expect(error.detail).not.toContain('書名');
+  });
+});
+
+const VALID_GENERATION_ID = '20261211T093000Z-3fa9c2d1';
+
+describe('parseGenerationId', () => {
+  it('<UTC の日時>-<16進8桁> を、そのまま通す', () => {
+    const result = parseGenerationId(VALID_GENERATION_ID);
+    expect(result).toStrictEqual({ ok: true, value: VALID_GENERATION_ID });
+    if (result.ok) expectTypeOf(result.value).toEqualTypeOf<GenerationId>();
+    // 境界：すべて 0、すべて 9 と f
+    expect(parseGenerationId('00000000T000000Z-00000000').ok).toBe(true);
+    expect(parseGenerationId('99999999T999999Z-ffffffff').ok).toBe(true);
+  });
+
+  it('桁の違い、大文字、記号の欠け、16進でない文字は、不正', () => {
+    const invalid: Record<string, string> = {
+      空: '',
+      日付が7桁: '2026121T093000Z-3fa9c2d1',
+      日付が9桁: '202612111T093000Z-3fa9c2d1',
+      時刻が5桁: '20261211T09300Z-3fa9c2d1',
+      時刻が7桁: '20261211T0930000Z-3fa9c2d1',
+      乱数が7桁: '20261211T093000Z-3fa9c2d',
+      乱数が9桁: '20261211T093000Z-3fa9c2d1a',
+      乱数が大文字の16進: '20261211T093000Z-3FA9C2D1',
+      '乱数が16進でない（g）': '20261211T093000Z-3fa9c2dg',
+      Tが小文字: '20261211t093000Z-3fa9c2d1',
+      Zが小文字: '20261211T093000z-3fa9c2d1',
+      Zがない: '20261211T093000-3fa9c2d1',
+      Tがない: '20261211093000Z-3fa9c2d1',
+      ハイフンがない: '20261211T093000Z3fa9c2d1',
+      '全角の数字（日付）': '２０２６１２１１T093000Z-3fa9c2d1',
+    };
+    for (const [label, value] of Object.entries(invalid)) {
+      expect(parseGenerationId(value).ok, label).toBe(false);
+    }
+  });
+
+  it('前後の余分な文字・改行・NUL、斜線とドット（パスの組み立てに使うため）は、不正', () => {
+    const invalid: Record<string, string> = {
+      先頭の空白: ` ${VALID_GENERATION_ID}`,
+      末尾の空白: `${VALID_GENERATION_ID} `,
+      末尾の改行: `${VALID_GENERATION_ID}\n`,
+      末尾のNUL: `${VALID_GENERATION_ID}\u0000`,
+      末尾に斜線とドット: `${VALID_GENERATION_ID}/..`,
+      親へたどる形: `../${VALID_GENERATION_ID}`,
+      バックスラッシュ: `${VALID_GENERATION_ID}\\x`,
+      別の世代を2つ: `${VALID_GENERATION_ID}${VALID_GENERATION_ID}`,
+      ドット1つ: '.',
+      ドット2つ: '..',
+    };
+    for (const [label, value] of Object.entries(invalid)) {
+      expect(parseGenerationId(value).ok, label).toBe(false);
+    }
+  });
+
+  it('文字列でない値は、文字列に直さずに、不正（例外も出さない）', () => {
+    const invalid: Record<string, unknown> = {
+      数値: 20261211,
+      null: null,
+      undefined,
+      '配列（有効な値が1つだけ入っている）': [VALID_GENERATION_ID],
+      'String オブジェクト': new String(VALID_GENERATION_ID),
+      'toString が有効な値を返すオブジェクト': { toString: () => VALID_GENERATION_ID },
+      Symbol: Symbol('generation'),
+    };
+    for (const [label, value] of Object.entries(invalid)) {
+      expect(() => parseGenerationId(value), label).not.toThrow();
+      expect(parseGenerationId(value).ok, label).toBe(false);
+    }
+  });
+
+  it('不正のときは VALIDATION で、detail に入力の値を含めない', () => {
+    const error = errorOf(parseGenerationId('SECRET-世代'.repeat(8)));
+    expect(error.code).toBe('VALIDATION');
+    expect(error.detail.length).toBeGreaterThan(0);
+    expect(Object.keys(error).sort()).toStrictEqual(['code', 'detail']);
+    expect(error.detail).not.toContain('SECRET');
+    expect(error.detail).not.toContain('世代');
+  });
+});
+
+describe('parseIsoDateTime', () => {
+  it('Z・±hh:mm・小数の秒つきを、そのまま通す', () => {
+    for (const value of [
+      '2026-12-11T09:30:00Z',
+      '2026-12-11T18:30:00+09:00',
+      '2026-12-11T09:30:00-05:30',
+      '2026-12-11T09:30:00.123Z',
+      '2026-12-11T09:30:00.123456+09:00',
+      '1970-01-01T00:00:00Z',
+    ]) {
+      expect(parseIsoDateTime(value), value).toStrictEqual({ ok: true, value });
+    }
+    const result = parseIsoDateTime('2026-12-11T09:30:00Z');
+    if (result.ok) expectTypeOf(result.value).toEqualTypeOf<IsoDateTime>();
+  });
+
+  it('タイムゾーンなし、日付だけ、区切りが空白、桁の違い、前後の余分な文字は、不正', () => {
+    const invalid: Record<string, string> = {
+      空: '',
+      タイムゾーンなし: '2026-12-11T09:30:00',
+      日付だけ: '2026-12-11',
+      区切りが空白: '2026-12-11 09:30:00Z',
+      秒がない: '2026-12-11T09:30Z',
+      月が1桁: '2026-1-11T09:30:00Z',
+      年が2桁: '26-12-11T09:30:00Z',
+      小数の秒に数字がない: '2026-12-11T09:30:00.Z',
+      オフセットに分がない: '2026-12-11T09:30:00+09',
+      オフセットのコロンがない: '2026-12-11T09:30:00+0900',
+      先頭の空白: ' 2026-12-11T09:30:00Z',
+      末尾の空白: '2026-12-11T09:30:00Z ',
+      末尾の改行: '2026-12-11T09:30:00Z\n',
+      末尾に文字: '2026-12-11T09:30:00Zx',
+      Tが小文字: '2026-12-11t09:30:00Z',
+      zが小文字: '2026-12-11T09:30:00z',
+      全角の数字: '２０２６-12-11T09:30:00Z',
+    };
+    for (const [label, value] of Object.entries(invalid)) {
+      expect(parseIsoDateTime(value).ok, label).toBe(false);
+    }
+  });
+
+  it('13月・25時・60分など、日時として読めないものは、不正。2月30日は通す（暦の検査はしない。詳細設計§4.1）', () => {
+    expect(parseIsoDateTime('2026-13-01T00:00:00Z').ok).toBe(false);
+    expect(parseIsoDateTime('2026-12-11T25:00:00Z').ok).toBe(false);
+    expect(parseIsoDateTime('2026-12-11T09:60:00Z').ok).toBe(false);
+    expect(parseIsoDateTime('2026-00-11T09:30:00Z').ok).toBe(false);
+    expect(parseIsoDateTime('2026-02-30T00:00:00Z').ok).toBe(true);
+  });
+
+  it('文字列でない値は、文字列に直さずに、不正（例外も出さない）', () => {
+    const invalid: Record<string, unknown> = {
+      数値: 1796981400000,
+      null: null,
+      undefined,
+      Date: new Date(0),
+      'String オブジェクト': new String('2026-12-11T09:30:00Z'),
+      'toString が有効な値を返すオブジェクト': { toString: () => '2026-12-11T09:30:00Z' },
+    };
+    for (const [label, value] of Object.entries(invalid)) {
+      expect(() => parseIsoDateTime(value), label).not.toThrow();
+      expect(parseIsoDateTime(value).ok, label).toBe(false);
+    }
+  });
+
+  it('不正のときは VALIDATION で、detail に入力の値を含めない', () => {
+    const error = errorOf(parseIsoDateTime('SECRET-機密'.repeat(8)));
+    expect(error.code).toBe('VALIDATION');
+    expect(error.detail.length).toBeGreaterThan(0);
+    expect(Object.keys(error).sort()).toStrictEqual(['code', 'detail']);
+    expect(error.detail).not.toContain('SECRET');
+    expect(error.detail).not.toContain('機密');
   });
 });

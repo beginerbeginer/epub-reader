@@ -1,6 +1,6 @@
 // 識別子の型と、検証（詳細設計§4.1）。信頼できない入力（IPC の引数、保存ファイルの中身）を、型の付いた値に変える入口。
 // main は、パスを組み立てる前に、必ず parseBookId を通す。
-import { BOOK_ID_PATTERN, CFI_MAX_LENGTH } from '../constants.ts';
+import { BOOK_ID_PATTERN, CFI_MAX_LENGTH, GENERATION_ID_PATTERN } from '../constants.ts';
 import { err, ok } from '../result.ts';
 import type { Result } from '../result.ts';
 import type { ValidationError } from './errors.ts';
@@ -57,4 +57,32 @@ export function parseCfi(value: unknown): Result<Cfi, ValidationError> {
   }
   if (CONTROL_CHARACTER.test(value)) return err(invalid('Cfi は、制御文字を含んではならない'));
   return ok(value as Cfi);
+}
+
+/**
+ * GenerationId を検証する（`<UTC の日時>-<乱数>`。詳細設計§4.1）。引数は信頼できない入力（`active.json` の中身、
+ * フォルダ名）なので `unknown` を受ける。mainは、世代のフォルダのパスを組み立てる前に、必ず通す。
+ */
+export function parseGenerationId(value: unknown): Result<GenerationId, ValidationError> {
+  if (typeof value !== 'string') return err(invalid('GenerationId は、文字列でなければならない'));
+  if (!GENERATION_ID_PATTERN.test(value)) {
+    return err(invalid('GenerationId は、<UTC の日時>-<16進8桁> の形でなければならない'));
+  }
+  return ok(value as GenerationId);
+}
+
+// yyyy-MM-ddTHH:mm:ss、小数の秒（あれば）、Z か ±hh:mm。タイムゾーンは必須（詳細設計§4.1）
+const ISO_DATE_TIME_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * IsoDateTime を検証する。形（タイムゾーン必須）と、`Date.parse` が数値を返すことを見る。13月・25時は断る。
+ * 存在しない日（2月30日）は、`Date.parse` が翌月の日として受けるので、断らない（暦の検査は、しない）。
+ */
+export function parseIsoDateTime(value: unknown): Result<IsoDateTime, ValidationError> {
+  if (typeof value !== 'string') return err(invalid('IsoDateTime は、文字列でなければならない'));
+  if (!ISO_DATE_TIME_PATTERN.test(value) || Number.isNaN(Date.parse(value))) {
+    return err(invalid('IsoDateTime は、タイムゾーンつきの ISO 8601 の日時でなければならない'));
+  }
+  return ok(value as IsoDateTime);
 }

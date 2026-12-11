@@ -800,6 +800,29 @@ M1 の試験（SP-00〜SP-02）は、foliate-js を直接使った。M3-06 か�
   - `drain`：処理がなければ、すぐ終わる。動いている処理と待っている処理（複数のキー）が終わるまで終わらない。待つあいだに足した処理も待つ。処理が失敗しても、拒否されない。同時に2回呼んでも、両方が終わる。終わったあとも、キューは使える。空になったキーの記録を残さない（残ると、`drain` が終わらない）。
 - **ここでは確かめないこと：** 実Electron で、容量不足・権限不足を起こすこと（`READER_TEST_FS_FAIL`。M4-06）。強制終了の地点（`import:*`・`delete:*`・`userdata:*`。M2-08〜M2-10）。`fsync` が、電源を切ったあとにも中身を残すこと（自動試験では起こせない。呼ぶ順序と、失敗の扱いだけを、差し替えた `fs` で確かめる。既定の実装が、ファイルとフォルダの `fsync` を呼ぶこと自体は、試験で見えない）。
 
+### 5.16 データフォルダの初期化と検証の単体試験（M2-03a）
+
+データフォルダ（詳細設計§8.1・§8.5 の 1・2）を、mainの単体試験（MT。`tests/main/`）と、共有の検証関数の単体試験（UT。`tests/unit/`）で確かめる。一時フォルダに、実際のファイルを作る。書き込みの失敗は、`AtomicFs`（詳細設計§8.2）を差し替えて起こす。AC は持たない（NFR-09 の土台。強制終了の試験は M2-08〜M2-10）。
+
+- **`tests/unit/ids.test.ts`（足す）：**
+  - `parseGenerationId`：規則に合う例（先頭・末尾の境界を含む）が通る。文字列でない値、大文字の16進、桁の違い、`Z` や `T` の欠け、前後の余分な文字（改行を含む）、`.`・`/`・`\`・空白・`..` を含む値が、断られる。`detail` に、入力の値が入らない。
+  - `parseIsoDateTime`：`Z`・`±hh:mm`・小数の秒つきが通る。タイムゾーンなし、日付だけ、区切りが空白、13月・25時、前後の余分な文字、文字列でない値が、断られる。2月30日は通る（詳細設計§4.1 の決定）。
+- **`tests/main/storage-data-files.test.ts`：**
+  - 版の検査（`checkSchemaVersion`）：現在の版は通る。大きい版は `SCHEMA_UNKNOWN`。0・負・小数・文字列・欠けは `VALIDATION`。
+  - `parseActiveFile`・`parseMetaFile`：正しい形が通り、知らない項目は捨てられる。項目の欠け・型の違い・`generationId` の規則違反（`..` を含む）・日時の不正が断られる。
+  - `parseBook`：正しい形（表紙あり・なし、著者 0 件、`lastOpenedAt` あり・なし）が通る。各項目の型の違い、`coverPath` の形（別の本の `id`・`..`・規則にない拡張子・先頭の `/`）、`fileSize` の負・小数・`NaN`、`pageProgressionDirection` の規則違反が断られる。
+  - `parseLibraryFile`：空の `books` が通る。`books` が配列でない、1 件の不正、同じ `id` の重複が断られる。
+- **`tests/main/storage-data-folder.test.ts`：**
+  - 初期化：`root` がなくても、`root`・`sets/`・世代のフォルダを作り、`meta.json`・`library.json`（空）・`settings.json`（`DEFAULT_SETTINGS`）・`books/`・`userdata/`・`active.json` を置く。JSON はインデント 2 と末尾の改行。戻り値の `generationRoot`・`library` が、実際のファイルと一致する。書く順序は、`active.json` が最後（差し替えた `fs` の記録）。
+  - 同じ名前の世代のフォルダがすでにあるときは、作り直さず、失敗にする（世代のフォルダは、再帰せずに作る。自分のものではないフォルダを、消さない）。データフォルダの場所が、ふつうのファイルのときは、`IO`（何も壊さない）。世代 ID と日時を決める関数を渡さなければ、既定の作りかた（規則に合う ID、いまの時刻）を使う。
+  - 2 回目：同じ世代を開く。新しい世代を作らない。ファイルを変えない。
+  - 途中の終わり：`active.json` の書き込みの前に失敗すると、`active.json` がなく、世代のフォルダも消えている（`DISK_FULL`・`PERMISSION_DENIED`・`IO` の対応を含む）。途中で終わった世代（`active.json` なし。フォルダだけ、`meta.json` だけ、本も userdata もない）が残っていても、新しく初期化できる。
+  - 初期化してよいのは空のときだけ：`active.json` がなく、本・userdata を持つ世代、`library.json` が読めない世代があるとき、`ACTIVE_MISSING` を返し、何も作らず、何も消さない。世代の名前でないもの（`.DS_Store`、`e2e` など）は、数えない。
+  - 検査：`active.json` が、壊れた JSON・形の違い・規則に合わない世代 ID（`../x` を含む）・指す世代がない、`meta.json`・`library.json` が、ない・壊れている・形が違う・同じ `id` が重複、のそれぞれで、`IO` と決まった `detail` を返し、フォルダの中身が、前と変わらない。指す世代が、フォルダでなくファイルのときも、`GENERATION_MISSING`。`sets` がファイル、`active.json` がフォルダのときは、確かめられないので、読み書きの失敗（`ENOTDIR`・`EISDIR` の `detail`）として `IO`（何も変えない）。
+  - `SCHEMA_UNKNOWN`：`active.json`・`meta.json`・`library.json` のどれかが新しい版のとき、`SCHEMA_UNKNOWN` を返し、フォルダの中身が、前と変わらない。
+  - 世代 ID：既定の作りかたは、規則に合い、日時（UTC。日本時間の午前でも、前の日の UTC になる）と乱数が入る（同じ日時でも、乱数で変わる。先頭が 0 のバイトも 2 桁で書く）。
+- **ここでは確かめないこと：** 回収（M2-03b）。強制終了の地点（M2-03c、M2-08〜M2-10）。実Electronでの起動（`main/index.ts` への配線は M2-04 以降）。`settings.json`・`userdata` の検査（M2-10）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |

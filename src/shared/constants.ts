@@ -34,6 +34,12 @@ export const EXTERNAL_URL_MAX_LENGTH = 2048;
  */
 export const BOOK_ID_PATTERN = /^[0-9a-f]{64}$/;
 
+/**
+ * GenerationId の規則（`<UTC の日時 yyyyMMddTHHmmssZ>-<小文字の16進8桁>`。詳細設計§4.1）。
+ * フラグを付けない：`g` や `y` を付けた正規表現は、`test()` が前回の位置を覚え、同じ入力でも結果が変わる。
+ */
+export const GENERATION_ID_PATTERN = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/;
+
 /** 表紙の保存名（`cover.<拡張子>`）の拡張子。探す順（詳細設計§7.3）。 */
 export const COVER_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp'] as const;
 
@@ -44,6 +50,9 @@ const GIB = 1024 * MIB;
 
 /** 保存形式の版。初版は 1（詳細設計§4.5）。 */
 export const SCHEMA_VERSION = 1;
+
+/** 保存形式の、最初の版。これより小さい版は、ありえない（壊れている）。 */
+export const MIN_SCHEMA_VERSION = 1;
 
 /** 取り込める最大のファイルサイズ（バイト）。【Q7】 */
 export const IMPORT_MAX_FILE_BYTES = 200 * MIB;

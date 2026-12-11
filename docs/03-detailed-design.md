@@ -202,13 +202,19 @@ type IsoDateTime = string & { readonly __brand: 'IsoDateTime' };
 
 declare function parseBookId(value: unknown): Result<BookId, ValidationError>;
 declare function parseCfi(value: unknown): Result<Cfi, ValidationError>;
+declare function parseGenerationId(value: unknown): Result<GenerationId, ValidationError>;
+declare function parseIsoDateTime(value: unknown): Result<IsoDateTime, ValidationError>;
 ```
 
 `BookId` の検証は正規表現 `^[0-9a-f]{64}$`（`BOOK_ID_PATTERN`。§13）。mainは、パスを組み立てる前に必ずこの検証を通す。
 
 `Cfi` の検証（`parseCfi`）は、構文の入り口だけを見る。次の4つをすべて満たすときに通す：①文字列である。②長さが `CFI_MAX_LENGTH`（§13。UTF-16 の単位）以下。③`epubcfi(/` で始まり、`)` で終わる。④制御文字（Unicode の一般カテゴリ Cc）を含まない。CFI の段の数、角括弧の対応、章が存在するかは調べない。位置が解けるかは、エンジンが決める（§5.4）。
 
-どちらの関数も、信頼できない入力を受けるので、引数は `unknown` とする。文字列でない値（数値、`null`、配列、`toString` を持つオブジェクト）は、文字列に直さずに、不正とする。通った値は、そのまま（正規化も、切り詰めもせずに）返す。失敗は `ValidationError`（§5.1）で、`detail` には、何が不正かの種類だけを書き、入力の値は入れない（長い入力や、書名・本文の一部を、ログに残さないため）。
+`GenerationId` の検証（`parseGenerationId`。M2-03a）は、正規表現 `GENERATION_ID_PATTERN`（§13）で見る。形は `<作成日時（UTC）>-<乱数>`：`yyyyMMddTHHmmssZ`（数字8桁、`T`、数字6桁、`Z`）、`-`、小文字の16進8桁（例：`20261211T093000Z-3fa9c2d1`）。ファイル名・フォルダ名にそのまま使え、`.`・`/`・空白を含まない。mainは、世代のフォルダのパスを組み立てる前に、必ずこの検証を通す（`active.json` の中身は、信頼できない入力）。
+
+`IsoDateTime` の検証（`parseIsoDateTime`。M2-03a）は、次の2つを満たすときに通す：①`yyyy-MM-ddTHH:mm:ss`、小数の秒（あれば）、`Z` または `±hh:mm` の形である（タイムゾーンが必須）。②`Date.parse` が数値を返す（13月・25時などを断る）。存在しない日（2月30日など）は、`Date.parse` が翌月の日として受けるので、断らない（【決定（M2-03a）：日付の暦の検査は、保存ファイルの破損を見つける目的に、釣り合わない】）。
+
+どの関数も、信頼できない入力を受けるので、引数は `unknown` とする。文字列でない値（数値、`null`、配列、`toString` を持つオブジェクト）は、文字列に直さずに、不正とする。通った値は、そのまま（正規化も、切り詰めもせずに）返す。失敗は `ValidationError`（§5.1）で、`detail` には、何が不正かの種類だけを書き、入力の値は入れない（長い入力や、書名・本文の一部を、ログに残さないため）。
 
 ### 4.2 書籍
 
@@ -880,6 +886,16 @@ sequenceDiagram
 
 `<userData>/ReaderData/`。レイアウトは基本設計§6.3。`userData` は macOS では `~/Library/Application Support/<productName>/`。
 
+**実装の決まり（M2-03a。場所：`src/main/storage/`）：**
+
+- **ファイルの置き場所：** `data-layout.ts`（名前とパスの組み立て）、`data-files.ts`（保存ファイルの型と検査）、`data-folder.ts`（`openDataFolder`）。
+- **名前：** `active.json`・`sets/`・`work/`（取り込み・復元の作業領域。基本設計§6.4。データフォルダと同じボリュームに置くため、`ReaderData/` の直下。起動時に、中身を消す〔§8.5 の 3。M2-03b〕）。世代の中は、`meta.json`・`library.json`・`settings.json`・`books/<bookId>/`・`userdata/<bookId>.json`。
+- **世代のフォルダは、`GenerationId` の規則（§4.1）に合う名前だけ。** 規則に合わない名前（Finder が作る `.DS_Store`、利用者が置いた別のフォルダ、試験用ビルドの仮の世代 `e2e`〔§7.1〕）は、世代と見なさない。
+- **保存ファイルの形：** §4.5 のとおり。JSON は、インデント 2 で書き、末尾に改行を付ける（利用者が Finder で見ても読める）。型は `ActiveFile`・`MetaFile`・`LibraryFile`（`{ schemaVersion, books: Book[] }`）。検査は、`parseActiveFile`・`parseMetaFile`・`parseLibraryFile`・`parseBook`。どれも、信頼できない入力として、`unknown` を受け、型・範囲・形を調べ、既知の項目だけを持つ新しいオブジェクトを返す（知らない項目は、捨てる）。失敗は `ValidationError` で、`detail` に、どの項目かの種類だけを書く（値は入れない）。
+- **`parseBook` の規則：** `id` は `parseBookId`。`title`・`originalFileName` は文字列（空でもよい）。`authors` は文字列の配列。`language` は文字列か `null`。`pageProgressionDirection` は `ltr`・`rtl`・`default`。`coverPath` は `null`、または `books/<id>/cover.<拡張子>`（`<id>` は、その本の `id`。拡張子は `COVER_EXTENSIONS`）。`fileSize` は 0 以上の安全な整数。`importedAt` は `IsoDateTime`、`lastOpenedAt` は `IsoDateTime` か `null`。`parseLibraryFile` は、同じ `id` が 2 件あれば断る。
+- **版の検査（`schemaVersion`）：** 整数で、1 以上。`SCHEMA_VERSION`（§13）より大きければ、`SCHEMA_UNKNOWN`（アプリが知らない版。形も知らないので、ほかの項目は見ない）。それ以外で、`SCHEMA_VERSION` より小さい版は、移行（§8.7）の対象。初版は版 1 だけで、移行は 0 件なので、いまは起きない。
+- **あえてやらなかったこと：** `Book` の項目を、見つからない・形が違うときに補って読むこと（壊れた索引を、黙って直さない。読めなければ、何も変えずに、失敗を返す〔§8.5〕）。日付の暦の検査。`settings.json`・`userdata/<bookId>.json` の検査（それぞれを読み書きする M2-10 が足す）。
+
 ### 8.2 原子的な書き込み
 
 ```ts
@@ -948,6 +964,34 @@ interface WriteQueue {
 2. 有効世代の `meta.json` の `schemaVersion` を確かめる。新しい版（アプリが知らない版）なら `SCHEMA_UNKNOWN` を返し、読み取りも書き込みもせずに案内画面を出す。古い版なら移行（§8.7）。
 3. `library.json` に載っていない `books/<id>/`・`userdata/<id>.json` と、残った `.tmp`・作業フォルダを回収する（基本設計§6.4）。
 4. 有効世代以外の `sets/<世代>/` を回収する。ただし、検証できない状態（`active.json` が読めないなど）では消さない。
+
+**実装の決まり（M2-03a。1・2 の部分。3・4 は M2-03b。場所：`src/main/storage/data-folder.ts`）：**
+
+```ts
+declare function openDataFolder(options: {
+  root: string;                                  // `<userData>/ReaderData`
+  appVersion: string;                            // `meta.json` の `appVersion` に入れる
+  now?: () => Date;                              // 既定は `new Date()`
+  newGenerationId?: () => GenerationId;          // 既定は、日時＋乱数（`now` から）
+  fs?: AtomicFs;                                 // §8.2。試験が、失敗を起こす
+}): Promise<Result<OpenedDataFolder, AppError>>;
+
+interface OpenedDataFolder {
+  root: string;
+  generationId: GenerationId;
+  generationRoot: string;                        // `root/sets/<世代ID>`。§7.3 の `dataRoot`
+  library: LibraryFile;                          // 読んで、検査した `library.json`
+}
+```
+
+- **順序：** ①`active.json` を読む。②なければ、初期化する（下）。あれば、検査する。③`active.json` が指す世代の `meta.json`・`library.json` を、読んで、検査する。④開いた結果を返す。起動時は、新規操作を受け付ける前に、これを呼ぶ（基本設計§6.4）。フォルダ（`root`・`sets/`）を作るのは、初期化のときだけ（読めない状態のときに、空のフォルダを足して、状態を変えない）。
+- **初期化（`active.json` がないとき）：** `sets/<新しい世代ID>/` に、`books/`・`userdata/`（空のフォルダ）、`meta.json`（`schemaVersion`・`createdAt`・`appVersion`）、空の `library.json`（`books: []`）、既定の `settings.json`（`DEFAULT_SETTINGS`）を、§8.2 で書く。**最後に** `active.json`（`schemaVersion`・`generationId`・`switchedAt`）を §8.2 で書く。これが確定点で、途中で終わったときは、`active.json` がないので、次の起動で、もう一度、初期化する（途中の世代のフォルダは、M2-03b が回収する）。途中で失敗したら（容量不足など）、作りかけの世代のフォルダを消して（消せなくても、元の失敗を返す）、失敗を返す。
+- **初期化してよいのは、本当に空のときだけ。** `active.json` がなくても、`sets/` に、本か userdata を持つ世代があれば、初期化しない（`active.json` だけを、利用者が消した場合に、空の世代を作って、あとの回収〔M2-03b〕が、元の世代を消すことを防ぐ）。何も作らず、何も消さずに、`IO`（`detail: 'ACTIVE_MISSING'`）を返す。「空の世代」は、`library.json` がないか、`books` が 0 件で、`books/`・`userdata/` に、何も入っていない世代。`library.json` が読めない世代は、空と見なさない。
+- **`active.json` の検査：** JSON として読めない、形が違う、`generationId` が規則に合わない、指す世代のフォルダ・`meta.json`・`library.json` がない・読めない・形が違う、のどれでも、何も変えずに、`IO` を返す。`detail` は、`ACTIVE_INVALID`・`GENERATION_MISSING`・`META_INVALID`・`LIBRARY_INVALID`（どのファイルかの種類だけ）。画面への案内（復元を勧める。基本設計§6.4）は、この `detail` を使う側が決める。
+- **`SCHEMA_UNKNOWN`：** `active.json`・`meta.json`・`library.json` のどれかの版が、`SCHEMA_VERSION` より大きければ、`SCHEMA_UNKNOWN` を返す。何も作らず、何も書かず、何も消さない（案内画面は、「データは変更していません」。UI設計書§8）。
+- **読み書きの失敗：** `ENOSPC`・`EACCES`・`EPERM` は、§8.2 と同じく、`DISK_FULL`・`PERMISSION_DENIED`。それ以外は `IO`。読み取りの失敗にも同じ対応を使うため、§8.2 の `errnoCodeOf`・`appErrorOf`（`src/main/storage/atomic-write.ts`）を、そのフォルダの外へ出す（`export`）。同じ対応を、2 か所に書かない。
+- **世代 ID の作りかた：** `<UTC の日時 yyyyMMddTHHmmssZ>-<乱数 4 バイトの16進>`（`crypto.randomBytes(4)`）。同じ名前のフォルダがすでにあれば、作り直さずに、失敗にする（32 ビットの乱数が、同じ秒に重なることは、起きない）。
+- **あえてやらなかったこと：** 世代のフォルダを、一時の名前で作って、最後に名前を替えること（`active.json` が確定点なので、途中の世代は、参照されない）。`active.json` が壊れているときに、新しい世代を作って、先へ進むこと（復元を案内するために、そのまま止める）。`library.json` の `books` と、`books/` の中身の突き合わせ（回収の仕事。M2-03b）。ログへの出力。
 
 ### 8.6 バックアップ（main/backup）
 
@@ -1637,6 +1681,7 @@ declare function readerKeyAction(
 | 名前 | 仮の値 | 意味 |
 |---|---|---|
 | `SCHEMA_VERSION` | 1 | 保存形式の版 |
+| `MIN_SCHEMA_VERSION` | 1 | 保存形式の、最初の版。これより小さい版は、ありえない（壊れている。§8.1。M2-03a）。値は仮ではなく、確定 |
 | `IMPORT_MAX_FILE_BYTES` | 200 MB【Q7】 | 取り込める最大のファイルサイズ |
 | `ZIP_MAX_ENTRIES` | 10,000【Q7】 | EPUB・バックアップZIPの最大エントリ数 |
 | `ZIP_MAX_ENTRY_BYTES` | 200 MB【Q7】 | 1エントリの最大展開サイズ |
@@ -1664,6 +1709,7 @@ declare function readerKeyAction(
 | `DEV_SERVER_URL_ENV` | `'ELECTRON_RENDERER_URL'` | 開発サーバーのURLを指す環境変数の名前（`electron-vite dev` が設定する。§7.1）。値は仮ではなく、確定 |
 | `BOOK_ID_PATTERN` | `/^[0-9a-f]{64}$/` | BookId の規則（§4.1）。`parseBookId`（M2-01）と、プロトコルの経路の判定（§7.3）が、同じものを使う。値は仮ではなく、確定 |
 | `COVER_EXTENSIONS` | `['jpg', 'jpeg', 'png', 'gif', 'webp']` | 表紙の保存名の拡張子。この順に探す（§7.3）。取り込み（M2-08）が保存名を決めるときも、これを使う。値は仮ではなく、確定 |
+| `GENERATION_ID_PATTERN` | `/^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$/` | GenerationId の規則（§4.1）。`parseGenerationId`（M2-03a）が使う。値は仮ではなく、確定 |
 
 表の MB・GB は、2進の単位（1 MB＝1,048,576 バイト、1 GB＝1,073,741,824 バイト）。名前の末尾で単位が分かる：`_MS` はミリ秒、`_BYTES` はバイト、`_CHARS` は文字数、`_LENGTH` は UTF-16 の単位の長さ。範囲を持つ定数（`FONT_SCALE_RANGE`・`LINE_HEIGHT_RANGE`・`MARGIN_RANGE`）は、`{ min, max, step }` の形で持つ。`LINE_HEIGHT_RANGE` の刻み 0.1 は、2進の小数で正確に表せないので、値が刻みに合うかの判定には、誤差を許す（設定の検証。M2-05）。
 
