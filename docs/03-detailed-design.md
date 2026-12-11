@@ -1231,12 +1231,12 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 | 2 | 作業領域へコピーしながら SHA-256 を計算する（ストリーム） | `DISK_FULL`・`PERMISSION_DENIED` |
 | 3 | ZIPとして開ける。最初のエントリが無圧縮の `mimetype` で、内容が `application/epub+zip` | `NOT_EPUB` |
 | 4 | エントリ数・展開後サイズが上限以内（§13） | `TOO_LARGE` |
-| 5 | `META-INF/container.xml` から最初の `rootfile` の OPF を読める | `CORRUPT` |
-| 6 | OPF の `package/@version` | `3.0`・`3.1` は次へ。`2.0` などは `UNSUPPORTED_VERSION`。数値として不正な値は `INVALID_VERSION` |
+| 5 | `META-INF/container.xml` から、OPF を指す最初の `rootfile`（§9.6.3）の OPF を読める（XML として読めて、ルートが OPF の `package`） | `CORRUPT`。XML が §13 の上限（大きさ・深さ・数）を超えたら `TOO_LARGE` |
+| 6 | OPF の `package/@version`（§9.6.4） | `3.0`・`3.1` は次へ。`数字.数字` の形で、ほかの値（`2.0`、`3.2` など）は `UNSUPPORTED_VERSION`。形が合わない値（`30`、空、属性がない）は `INVALID_VERSION` |
 | 7 | 保護の判定（§9.3） | `DRM`・`UNKNOWN_PROTECTION` |
-| 8 | spine が1項目以上あり、各 `itemref` が manifest を参照している | `CORRUPT` |
-| 9 | レイアウト：`rendition:layout` が package で `pre-paginated`、または spine の `itemref` の `properties` に `rendition:layout-pre-paginated` が1つでもある | `FIXED_LAYOUT` |
-| 10 | 書誌（タイトル、著者、言語、ページ進行方向、表紙）を読む。表紙は `properties="cover-image"` の項目 | 欠落は正常として扱う |
+| 8 | spine が1項目以上あり、各 `itemref` が manifest を参照している（§9.6.5） | `CORRUPT` |
+| 9 | レイアウト：`rendition:layout` が package で `pre-paginated`、または spine の `itemref` の `properties` に `rendition:layout-pre-paginated` が1つでもある（§9.6.6） | `FIXED_LAYOUT` |
+| 10 | 書誌（タイトル、著者、言語、ページ進行方向、表紙）を読む（§9.6.7）。表紙は `properties="cover-image"` の項目（なければ、EPUB 2 の `meta name="cover"` が指す項目） | 欠落は正常として扱う |
 
 3 の「ZIPとして開ける」は、まず、ファイルの先頭の 4 バイトが ZIP の署名（`PK\x03\x04`）かで分ける（M2-07a の決め。拒否用の本 F-11〔docs/05 §3.10〕の期待値は、これに従う）。署名がない（PDF など、ZIP でないファイル。空のファイルも）ときは `NOT_EPUB`（基本設計§7.1「非対応形式」）。署名はあるが、ZIP として開けない（途中で切れている、中央ディレクトリが壊れている）ときは `CORRUPT`（同「EPUBが破損している」）。署名があるだけでは、ZIP とは決めない。
 
@@ -1256,6 +1256,144 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 ### 9.4 登録
 
 基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。
+
+### 9.6 XML の読み取りと、container.xml・OPF の読み取り（main/import）
+
+M2-07c1。§9.2 の 5・6・8・9・10 の、XML を読む部分。ZIP から項目を取り出すこと（§9.5）と、保護の判定・判定の組み立て（§9.3、M2-07c2）は、ここではしない。ここの部品は、バイト列（XML）か、読んだ木を受け取る関数で、ファイルにも ZIP にも触らない。
+
+#### 9.6.1 ライブラリ
+
+`saxes` 6.0.0（ISC。依存は `xmlchars` 2.2.0〔MIT〕だけ。どちらも、インストール時のスクリプトを持たない。版は基本設計§3.3.1）を、`xml.ts` の中だけで使う。選んだ理由：
+
+- 名前空間を解決する（`xmlns: true`）。接頭辞の違い（`opf:package` と、既定の名前空間の `package`）を、同じ要素として扱える。本を描く foliate-js も、名前空間つきで要素を探す（`getElementsByTagNameNS`）ので、同じ要素が見える。
+- 仕様どおりに厳しい。sax を作り直したもので、閉じ忘れ・複数のルート・重複した属性・ルートの外の文字・定義のない実体・使えない文字を、エラーにする（saxes の README）。
+- DTD の実体を展開しない（saxes の README。展開爆弾・外部の実体が、起きない。§5.23 で確かめる）。
+- DOM が要らない（main に DOM はない）。純粋な JavaScript で、WebAssembly も、ネイティブの部品も使わない。
+- jsdom（31 系）が使っている（`saxes ^6.0.0`）。更新は止まっている（最新の 6.0.0 の公開は 2021-11-07）が、XML 1.0 の仕様は動かない。取り替えられるように、ライブラリは `xml.ts` の中に閉じ込める。
+
+選ばなかったもの：`sax`（saxes の元。「厳密モード」でも、整形式でない XML を受け入れる〔saxes の README〕）、`fast-xml-parser`（依存が 6 つあり、名前空間を解決しない）、`@xmldom/xmldom`（DOM を作る。木の部品は、自作で足りる）。
+
+#### 9.6.2 木と読み方（`xml.ts`）
+
+```ts
+/** 検査用の軽い木。名前は、接頭辞を除いた名前（局所名）と、名前空間の URI で持つ */
+interface XmlAttribute { readonly name: string; readonly namespace: string; readonly value: string }
+interface XmlElement {
+  readonly name: string;
+  readonly namespace: string;                    // 名前空間の URI。なければ ''
+  readonly attributes: readonly XmlAttribute[];  // 名前空間の宣言（xmlns・xmlns:x）は含めない。接頭辞のない属性の namespace は ''
+  readonly children: readonly XmlElement[];
+  readonly text: string;                         // 直下の文字列（子の間の文字列も、順につなげる。CDATA も含む）
+}
+/** 既定は §13 の IMPORT_MAX_XML_BYTES・IMPORT_MAX_XML_DEPTH・IMPORT_MAX_XML_NODES */
+interface XmlLimits { readonly maxBytes: number; readonly maxDepth: number; readonly maxNodes: number }
+type XmlFailure = 'CORRUPT' | 'TOO_LARGE';
+declare function parseXml(bytes: Uint8Array, limits?: XmlLimits): Result<XmlElement, XmlFailure>;
+```
+
+次の順に確かめる。
+
+1. バイト列が `maxBytes` を超える → `TOO_LARGE`（読み始めない）。ちょうど `maxBytes` なら読む。
+2. UTF-8 として読む。先頭の BOM（EF BB BF）は捨てる。UTF-8 として正しくないバイト列（UTF-16 の BOM つきの文書も）→ `CORRUPT`。XML 宣言の `encoding` は見ない。
+3. 先頭から読みながら、木を作る。整形式でない（閉じ忘れ、複数のルート、ルートの外の文字、重複した属性、束縛のない接頭辞、定義のない実体、使えない文字、ルートがない、空）→ `CORRUPT`。要素の入れ子が `maxDepth` を超える、または、要素と属性（名前空間の宣言も数える）の合計が `maxNodes` を超える → その場で止めて `TOO_LARGE`。整形式でないことと、上限を超えることの両方がある文書は、先に起きた方の理由にする。
+4. コメント・処理命令・`DOCTYPE` は読み捨てる。`DOCTYPE` の中の実体の宣言は使わない（その実体を参照すると、定義のない実体として `CORRUPT`。外部の実体は、読みにいかない）。
+
+`parseXml` は、XML の不備では例外を投げない（失敗を値で返す）。
+
+木から引く、2 つの小さな関数も、`xml.ts` に置く（container.ts・opf.ts と、保護の判定〔M2-07c2〕が使う）。
+
+```ts
+/** 名前空間のない属性の値。ない → undefined。接頭辞つきの属性（`x:id`）は、別の属性として扱い、`id` としては見ない */
+declare function attributeValue(element: XmlElement, name: string): string | undefined;
+/** 直下の子のうち、名前空間と名前が一致するものを、出てきた順に（接頭辞は見ない。孫より深くは探さない） */
+declare function childrenOf(element: XmlElement, namespace: string, name: string): readonly XmlElement[];
+```
+
+#### 9.6.3 container.xml（`container.ts`）
+
+```ts
+declare function readRootfilePath(root: XmlElement): Result<string, 'CORRUPT'>;
+```
+
+- ルートが `container`（名前空間 `urn:oasis:names:tc:opendocument:xmlns:container`）。その直下の、最初の `rootfiles` の直下にある `rootfile` のうち、`media-type` が `application/oebps-package+xml`（完全一致）の最初のものの、`full-path` を返す。
+- ルートが違う、`rootfiles` がない、該当する `rootfile` がない、`full-path` がない・空 → `CORRUPT`。
+- 返す文字列は、そのまま（先頭の `/` や `./` も直さない）。呼ぶ側は、その名前で、ZIP の項目を完全一致で探し（§9.5）、ない → `CORRUPT`（§9.2 の 5）。
+- 「`media-type` が OPF の最初の `rootfile`」を選ぶのは、foliate-js の選び方と同じにするため（判定した OPF と、表示に使う OPF が、食い違わないように）。
+
+#### 9.6.4 package の版（`opf.ts`）
+
+```ts
+declare function readPackageVersion(root: XmlElement): Result<'3.0' | '3.1', 'CORRUPT' | 'UNSUPPORTED_VERSION' | 'INVALID_VERSION'>;
+```
+
+- ルートが `package`（名前空間 `http://www.idpf.org/2007/opf`）でない → `CORRUPT`。
+- `version` 属性（名前空間なし）の値を、文字列のまま使う（前後の空白もそのまま。数値にしない）。`3.0` または `3.1` と完全に一致 → ok。`[0-9]+\.[0-9]+`（ASCII の数字）に完全に一致して、上の 2 つでない（`2.0`、`3.2`、`4.0`、`3.10`、`03.0`、`3.00` など）→ `UNSUPPORTED_VERSION`。それ以外（属性がない、空、`30`、`3`、`3.0.1`、` 3.0`、全角の数字など）→ `INVALID_VERSION`。
+
+#### 9.6.5 manifest と spine（`opf.ts`）
+
+```ts
+/** 属性がなければ ''（`properties` は []） */
+interface ManifestItem { readonly id: string; readonly href: string; readonly mediaType: string; readonly properties: readonly string[] }
+interface SpineItem { readonly idref: string; readonly properties: readonly string[] }
+interface OpfStructure { readonly manifest: readonly ManifestItem[]; readonly spine: readonly SpineItem[] }
+declare function readStructure(root: XmlElement): Result<OpfStructure, 'CORRUPT'>;
+```
+
+- ルートが `package`（§9.6.4）でない → `CORRUPT`。`package` の直下の、最初の `manifest` と、最初の `spine`。どちらかがない → `CORRUPT`。
+- `manifest` の直下の `item` を、順に、すべて読む。`properties`（`item`・`itemref` とも）は、空白（半角の空白・タブ・改行）で分けた語の並び（空の語は捨てる）。
+- `spine` の直下の `itemref` が 0 件 → `CORRUPT`。`itemref` の `idref` が、ない・空、または、同じ `id`（空でない）の `item` が `manifest` にない → `CORRUPT`。`id` が重複する `item` は、エラーにしない（`itemref` の指す先が、あることだけを確かめる）。`linear="no"` の `itemref` も数える。
+
+#### 9.6.6 レイアウト（`opf.ts`）
+
+```ts
+declare function isFixedLayout(root: XmlElement, structure: OpfStructure): boolean;
+```
+
+次のどちらかなら `true`（§9.2 の 9）。
+
+- `package` の直下の `metadata`（複数あれば、すべて）の直下に、`meta`（名前空間 OPF）で、`property` が `rendition:layout` で、文字列（前後の空白を除く）が `pre-paginated` のものが 1 つでもある（`refines` があるものも数える）。値は、大文字小文字を区別する。
+- `structure.spine` の `itemref` の `properties` に、`rendition:layout-pre-paginated` の語が 1 つでもある。
+
+`reflowable` の指定は、ほかの指定を打ち消さない（1 か所でも固定なら、断る）。
+
+#### 9.6.7 書誌（`opf.ts`）
+
+```ts
+interface Bibliography {
+  readonly title: string | null;                                 // 書名がないときの扱いは、取り込み（M2-08）が決める
+  readonly authors: readonly string[];
+  readonly language: string | null;
+  readonly pageProgressionDirection: PageProgressionDirection;   // 'ltr' | 'rtl' | 'default'（§4.1）
+  readonly cover: ManifestItem | null;                           // href は、OPF からの相対のまま（解決は M2-08）
+}
+declare function readBibliography(root: XmlElement, structure: OpfStructure): Bibliography;
+```
+
+欠落は正常で、失敗しない（§9.2 の 10）。
+
+- 文字列は、前後の空白（半角の空白・タブ・改行）を除き、中の空白の連続を、1 つの半角の空白にする。全角の空白は触らない（姓と名の間の全角の空白を、変えない）。空になったものは、ないものとして扱う。
+- `title`：`package` の直下の `metadata`（複数あれば、出てきた順に、すべて）の直下の `dc:title`（名前空間 `http://purl.org/dc/elements/1.1/`）のうち、空でない最初のもの。`authors`：同じ `dc:creator` のうち、空でないものすべて（出てきた順。重複は消さない）。`language`：同じ `dc:language` のうち、空でない最初のもの（形は確かめない）。
+- `pageProgressionDirection`：`spine` の `page-progression-direction` 属性が `ltr`・`rtl`・`default` のどれか → その値。ない・ほかの値 → `default`。
+- `cover`：`manifest` の、`properties` に `cover-image` の語がある最初の項目。なければ、EPUB 2 の書き方（`metadata` の直下の `meta` のうち、`name` が `cover` の最初のものの `content` が、`manifest` の `id`〔空でない〕に一致する項目。2 つ目以降の `meta` は見ない）。どちらもなければ `null`。EPUB 2 の書き方も見るのは、foliate-js が見るため（§9.2 の 10 の「`cover-image` の項目」を、広げた）。
+
+#### 9.6.8 あえてやらなかったこと
+
+- 名前空間を見ない探し方（接頭辞つきの名前での一致、要素をどの深さでも探すこと）：foliate-js は、名前空間つきで探す。判定が、描く側と違う要素を見ると、判定した本と、開く本が食い違う。標準の位置（`container/rootfiles/rootfile`、`package/manifest/item` など）の直下だけを見る。
+- UTF-16 や、XML 宣言の `encoding` に従った読み方：foliate-js は、XML を UTF-8 の文字列として読む（zip.js の `TextWriter`）。取り込みだけが読める本は、開けない本になる。
+- 木を作らずに、必要な所だけを取り出すこと（ストリーム）：保護の判定（M2-07c2）の `encryption.xml` も、同じ木を使う。メモリは、上限（深さ、要素と属性の数）で守る。実測（saxes 6.0.0、Node 26）では、1,600 万バイトの `<a/>`（約 400 万要素）を、上限なしで木にすると、約 2.6 秒・約 560 MB になる。
+- XML の大きさの上限だけで守ること：小さい文書でも、要素の洪水で、メモリが膨らむ。
+- DTD の実体（内部・外部）を解決すること：展開爆弾と、外部のファイルを読みにいく入口になる。
+- `id` の重複・`manifest` の項目の属性の欠落の検査：本を開く側（foliate-js）が受け入れるので、取り込みで断らない。
+- `fixed-layout` の `meta`、`ibooks:` などの独自の指定を見ること：判定表（§9.2 の 9）にない。要件（FR-LIB-05）の固定レイアウトは、`rendition:` の指定で決める。
+- `href` の解決（OPF からの相対、`%` の復号、`..`）：表紙の取り出し（M2-08）が行う。
+- `guide` の `reference type="cover"` を表紙として見ること：EPUB 2 の古い書き方。foliate-js は見るが、取り込みの書誌では見ない（その本は、一覧に表紙なしで出る。読むことには影響しない）。
+- `META-INF/com.apple.ibooks.display-options.xml`・`com.kobobooks.display-options.xml` の `fixed-layout`：foliate-js は、これを見て固定レイアウトにする。判定表（§9.2 の 9）にない独自の指定なので、`rendition:` の指定がなく、この指定だけの本は、取り込めてしまう（既知）。
+- package の `prefix` 属性による、接頭辞の読み替え：`rendition:` は、EPUB 3 があらかじめ決めている接頭辞だけを見る。
+- 属性の値の補正（前後の空白を除く、小文字にそろえる）：`version`・`properties`・`media-type` などは、書いてあるとおりに使う。本を開く側が受け付けない書き方を、取り込みが通さないため。補正するのは、書誌の文字列（表示用）だけ。
+- 前後の空白を、正規表現（`\s+$` の形）で除くこと：空白が長く続く文字列（最大 16 MB）で、時間が長さの二乗で増える（実測、Node 26：4 万文字で約 2.7 秒、8 万文字で約 9.4 秒）。1 文字ずつ見る。
+- `manifest`・`spine` が複数あるとき、すべてを見ること：本を開く側（foliate-js）は、最初のものだけを見る。判定する構造と、開く構造を、そろえる。`metadata` は、固定レイアウトの見落としを避け、書誌の欠落を減らすため、すべて見る。
+- 書誌の文字列の長さの制限：保存の前に、取り込み（M2-08）が決める。
+- `dc:language` の形の検査、`dc:creator` の `role` による絞り込み、`title-type` による書名の選び分け：書誌は、表示のための情報で、判定に使わない。
 
 ## 10. 検索（renderer/domain/search）
 
@@ -1866,6 +2004,9 @@ declare function readerKeyAction(
 | `ZIP_MAX_ENTRIES` | 10,000【Q7】 | EPUB・バックアップZIPの最大エントリ数 |
 | `ZIP_MAX_ENTRY_BYTES` | 200 MB【Q7】 | 1エントリの最大展開サイズ |
 | `ZIP_MAX_TOTAL_BYTES_BOOK`・`ZIP_MAX_TOTAL_BYTES_BACKUP` | 1 GB【Q7】・50 GB【Q7】 | 合計の最大展開サイズ（書籍・バックアップ） |
+| `IMPORT_MAX_XML_BYTES` | 16 MB【Q7】 | 取り込みで読む XML（container.xml・OPF・encryption.xml など）1 つの、最大の大きさ（§9.6.2） |
+| `IMPORT_MAX_XML_DEPTH` | 64【Q7】 | XML の要素の入れ子の、最大の深さ（§9.6.2） |
+| `IMPORT_MAX_XML_NODES` | 200,000【Q7】 | XML の要素と属性（名前空間の宣言も数える）の、合計の最大数（§9.6.2）。項目が 1 万の本の OPF・`encryption.xml` は、約 10 万以下の見込み【推測】の、約 2 倍 |
 | `POSITION_DEBOUNCE_MS` | 1,000 | 位置の保存をまとめる待ち時間 |
 | `POSITION_MAX_INTERVAL_MS` | 5,000 | 連続移動中の最大保存間隔（Q9） |
 | `FLUSH_TIMEOUT_MS` | 3,000 | 終了時の保存待ちの上限 |

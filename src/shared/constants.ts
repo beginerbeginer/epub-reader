@@ -103,6 +103,15 @@ export const ZIP_MAX_ENTRY_BYTES = 200 * MIB;
 export const ZIP_MAX_TOTAL_BYTES_BOOK = GIB;
 export const ZIP_MAX_TOTAL_BYTES_BACKUP = 50 * GIB;
 
+/** 取り込みで読む XML（container.xml・OPF・encryption.xml など）1 つの、最大の大きさ（バイト）。【Q7】 */
+export const IMPORT_MAX_XML_BYTES = 16 * MIB;
+
+/** XML の要素の入れ子の、最大の深さ。【Q7】 */
+export const IMPORT_MAX_XML_DEPTH = 64;
+
+/** XML の要素と属性（名前空間の宣言も数える）の、合計の最大数。【Q7】 */
+export const IMPORT_MAX_XML_NODES = 200_000;
+
 /** 位置の保存を、まとめる待ち時間（ミリ秒）。 */
 export const POSITION_DEBOUNCE_MS = 1000;
 

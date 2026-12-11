@@ -961,6 +961,26 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 試験は、経路ごとに動きを差し込むので、本番の処理が足されたあとも（M2-07〜M2-10）、差し込んだ動きが優先され、結果は変わらない。
 - **ここでは確かめないこと：** 経路ごとの処理の中身（M2-07〜M2-10）。送信元が、メインウインドウでも、最上位でないフレーム・自アプリ以外のページである場合（部品の試験〔§5.19〕が、偽物の `event` で確かめる。実Electronでは、preload が最上位のフレームにだけ付くので、画面の側から、その呼び出しを作れない）。登録の順序（ウインドウより前）だけを取り出した確認（順序を入れ替えても、画面を読み込んだあとの呼び出しは通るので、実Electronの試験では見分けられない。起動の順序は、`main/index.ts` の並びと、設計書§7.1 で守る）。開発用サーバーの URL の配線（`createSenderCheck` に渡す `devServerOrigin`）：試験用ビルドは開発用サーバーを使わず、値がいつも `null` なので、実Electronの試験では、渡す値を取り違えても見分けられない。値の取り出し元は型（`string | null`）で守り、この値を使った判定そのものは、部品の試験〔§5.19〕が確かめる。試験用の差し込みに、本番の処理を渡していること（`installIpcTest(globalThis, productionHandlers)`）：本番の処理が空の間は、渡さなくても結果が変わらない。差し込みの部品が、本番の処理を呼ぶことは、部品の試験が確かめている。配線のほうは、M2-07 が本番の処理を足したとき、その実Electronの試験が、差し込みなしで本番の処理に届くことで確かめる。
 
+### 5.23 XML の読み取りと、container.xml・OPF の読み取りの試験（M2-07c1）
+
+取り込みの判定（詳細設計§9.2）の、XML を読む部分（詳細設計§9.6）。ZIP もファイルも触らないので、XML の文字列（UTF-8 のバイト列にしたもの）を渡して、結果を確かめる（コンポーネントテスト。MT）。F-11 の全行の確認は、判定を組み立てる M2-07c2 で行う。
+
+- **`tests/main/import-xml.test.ts`（新規、MT）：** `parseXml`（`src/main/import/xml.ts`）。
+  - 木の形：要素の名前・名前空間・属性・子・文字列が、1 つの文書で、すべて期待どおりに出る。接頭辞つき（`opf:package`）と既定の名前空間（`package`）は、同じ名前・同じ名前空間になる。属性は、名前空間つき（`xml:lang`・接頭辞つき）と、接頭辞なし（名前空間は `''`。要素の名前空間を引き継がない）が区別される。名前空間の宣言（`xmlns`・`xmlns:x`）は、属性に入らない。
+  - 文字列：子の間の文字列が、順につながる。CDATA が入る。定義済みの実体（`&lt;`・`&amp;`・`&#x3042;`）が展開される。改行コードは LF にそろう。コメント・処理命令・DOCTYPE は、木に入らない。
+  - 実体：DOCTYPE で宣言した実体（内部）の参照は `CORRUPT`。展開爆弾（実体の入れ子）は、展開されずに `CORRUPT`（時間がかからない）。外部の実体は、読みにいかず、`CORRUPT`。
+  - 符号化：BOM つきの UTF-8、日本語の UTF-8 は読める。不正な UTF-8（単独の 0xFF、途中で切れた多バイトの文字、過長な符号）と、UTF-16（BOM つき。LE・BE）は `CORRUPT`。XML 宣言が ISO-8859-1 でも UTF-8 として読む（ASCII だけの文書は読め、非 ASCII の Latin-1 のバイトは `CORRUPT`）。
+  - 整形式でない文書は `CORRUPT`（閉じ忘れ、対応しない閉じタグ、複数のルート、ルートの外の文字、重複した属性、束縛のない接頭辞〔要素・属性〕、定義のない実体、使えない文字、属性値の `<`、途中で切れた文書、空、空白だけ、先頭の空白のあとの XML 宣言、接頭辞の取り消し）。
+  - 上限：バイト列が `maxBytes` ちょうどなら読め、1 バイト超えると `TOO_LARGE`（中身が壊れていても `TOO_LARGE`。読み始めない）。入れ子の深さが `maxDepth` ちょうどなら読め、1 深いと `TOO_LARGE`。要素の数が `maxNodes` ちょうどなら読め、1 つ多いと `TOO_LARGE`。属性の数も同じ。名前空間の宣言も数える。整形式でない誤りと上限の超過が両方ある文書は、先に起きた方の理由になる。
+  - 既定の上限（§13 の定数）：深さ・要素の数・大きさのそれぞれが、定数ちょうどなら読め、1 超えると `TOO_LARGE`。100 万個の要素を並べた文書（約 4 MB）は、`TOO_LARGE` で止まる。
+- **`tests/main/import-container.test.ts`（新規、MT）：** `readRootfilePath`（`src/main/import/container.ts`）。標準の container.xml から OPF のパスが返る。接頭辞つきでも同じ。`rootfile` が複数あれば、`media-type` が `application/oebps-package+xml`（完全一致。大文字小文字違いは別）の最初のものを選ぶ。OPF の型の `rootfile` がない、その `full-path` がない・空、`rootfiles` がない、`rootfile` が `rootfiles` の外にある、2 つ目以降の `rootfiles` にしかない、ルートが `container` でない、名前空間が違う・ない → `CORRUPT`。パスは、日本語・空白・先頭の `/`・`./` も、そのまま返る。
+- **`tests/main/import-opf.test.ts`（新規、MT）：** `src/main/import/opf.ts`。
+  - `readPackageVersion`：`3.0`・`3.1` は ok。`2.0`・`3.2`・`4.0`・`3.10`・`03.0`・`3.00`・`1.2` は `UNSUPPORTED_VERSION`。`30`・空・`3`・`3.`・`.0`・`3.0.1`・` 3.0`・`3.0 `・`v3.0`・全角の数字・属性がない・接頭辞つきの `version` だけ、は `INVALID_VERSION`。ルートが `package` でない（名前・名前空間・名前空間なし）は `CORRUPT`。接頭辞つきの `package` も読める。
+  - `readStructure`：正常な manifest・spine が、順に読める（属性がなければ空の文字列。`properties` は空白で分ける）。`manifest`・`spine` がない、`itemref` が 0 件、`idref` がない・空・manifest にない、manifest の項目に `id` がなく `idref` が空、は `CORRUPT`。`id` の重複と `linear="no"` は、エラーにしない。2 つ目の `manifest`・`spine` は見ない。ルートが `package` でないと `CORRUPT`。
+  - `isFixedLayout`：package の `rendition:layout` が `pre-paginated`（前後の空白は除く。`refines` つきも）、または、`itemref` の `properties` に `rendition:layout-pre-paginated` の語が 1 つでもあれば `true`。`reflowable`・指定なし・別の値（大文字小文字違いも）・OPF でない名前空間の `meta`・`metadata` の外の `meta`・語の一部だけが一致する `properties`・`fixed-layout` の `meta` は `false`。`metadata` が複数あれば、2 つ目の `meta` も見る。package が `pre-paginated` なら、`itemref` が `reflowable` でも `true`。
+  - `readBibliography`：書名・著者（複数。順序と重複を保つ）・言語・ページ進行方向（`ltr`・`rtl`・`default`。ない・ほかの値は `default`）・表紙（`cover-image` の項目。なければ EPUB 2 の `meta name="cover"`。指す先がなければ `null`）が読める。欠落は、書名と言語が `null`、著者が空、方向が `default`、表紙が `null`。複数の書名は、空でない最初のもの。空白は、前後を除いて、中の連続を 1 つにする（全角の空白・U+00A0 は、そのまま）。`metadata` が複数あれば、出てきた順に、すべて見る。`metadata` の外の `dc:title` は見ない。`meta name="cover"` が複数あれば、最初のものだけを見る。
+- **ここでは確かめないこと：** ZIP から項目を取り出すこと（M2-07b）。保護の判定と、判定の順序の組み立て（M2-07c2）。`href` の解決と、表紙の取り出し（M2-08）。ライブラリ（saxes）の内部の細かい動き（上の「実体」「整形式でない文書」の試験が、取り込みに必要な性質を、まとめて確かめる）。
+
 ## 6. セキュリティの試験
 
 | ID | 内容 | 層 | AC |
