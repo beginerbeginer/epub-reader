@@ -1,7 +1,7 @@
 import { expect, type JSHandle, type Page, test, type TestInfo } from '@playwright/test';
 import type { EngineMove } from '../../src/renderer/application/ports/reader-engine.ts';
 import type { Settings } from '../../src/shared/types/settings.ts';
-import { paragraphBoxes } from '../engine/support/engine-harness.ts';
+import { bodyFrame, paragraphBoxes } from '../engine/support/engine-harness.ts';
 import { registerPageErrorGuard } from '../engine/support/sp02-common.ts';
 import {
   expectMovedAcross,
@@ -33,9 +33,11 @@ import {
 // `prevSection` に、呼ばれたこと・終わったことを数える見張りをつける（`watchEngineMoves`）。見張りは、元の操作を、
 // そのまま呼ぶ。
 //
+// 本の中（iframe）にフォーカスがあるとき（本文をクリックしたあと）のキーは、アダプタが、入れ物へ転送する（M3-10e。詳細設計§5.4
+// 「本の中で押されたキー」）。転送そのものの確かめは、エンジン契約試験（tests/engine/foliate-engine-keys.spec.ts）。ここでは、
+// 転送されたキーで、読書の画面の本文が動くことだけを、本文をクリックしてから確かめる。
+//
 // あえてやらなかったこと：
-// - 本の中（iframe）にフォーカスがあるときのキー。本の中で押されたキーを、ホストへ届けるのは M3-10e。ここでは、
-//   フォーカスが `body`・ボタン・入力欄にある場合だけを確かめる。
 // - 本文を少しずつ動かすキー（横書きのスクロール表示の ↓・↑）。M3-10f（エンジンに操作を足す）。
 // - パネル・しおり・文字の大きさ・Esc・蔵書へ戻る（Cmd＋W）のつなぎ。それぞれのタスクが、パネルなどと一緒に足す。
 //   つないでいないキーが、ブラウザの既定の動作を止めないことだけを、ここで確かめる。
@@ -187,6 +189,18 @@ async function focusDecoyInput(page: Page): Promise<void> {
     container.append(input);
   });
   await root.getByTestId('decoy-input').focus();
+}
+
+/**
+ * 本の文書（iframe）へ、フォーカスを移す。本文の最初の段落を、実際にクリックする（利用者が、本文を押したのと同じ）。
+ * 本の文書がフォーカスを持つことを、先に確かめる（フォーカスがホストにあると、転送がなくても、キーが届いてしまう）。
+ */
+async function focusBookText(page: Page): Promise<void> {
+  const frame = await bodyFrame(page);
+  await frame.locator('p').first().click();
+  expect(await frame.evaluate(() => document.hasFocus()), '本の文書が、フォーカスを持つ').toBe(
+    true,
+  );
 }
 
 test.describe('S-02 読書のキー操作：横書き・頁をめくる表示（F-03）', () => {
@@ -462,6 +476,71 @@ test.describe('S-02 読書のキー操作：右開きの横書き（F-06）', ()
     await press(page, watch, 'ArrowRight');
 
     expect((await firstVisibleParagraph(page, order)).id, '→ で、元の頁に戻る').toBe(
+      step.before.id,
+    );
+    expect(await watch.started()).toStrictEqual(['next', 'prev']);
+  });
+});
+
+test.describe('S-02 読書のキー操作：本の中（iframe）にフォーカスがあるとき（M3-10e）', () => {
+  registerPageErrorGuard();
+
+  test('本の文字をクリックしたあとも、→・Space で頁がめくれ、←・Shift＋Space で戻り、Cmd＋] で次の章へ移る。キーは1回ずつ届き、ブラウザの既定の動作を止める @AC-04', async ({
+    page,
+  }, testInfo) => {
+    const { order } = await openReader(page, testInfo, 'F-03');
+    const watch = await watchEngineMoves(page);
+    const keydowns = await watchKeydowns(page);
+    await focusBookText(page);
+
+    const step = await pressStep(page, watch, 'ArrowRight', order);
+
+    expect(step.before.id, 'ArrowRight の前は、最初の頁').toBe(order[0]);
+    expectMovedLeft(step, 'ArrowRight');
+    expect(
+      step.after.index,
+      'ArrowRight：画面内の先頭の段落が、後ろの段落に変わる',
+    ).toBeGreaterThan(step.before.index);
+    await press(page, watch, 'ArrowLeft');
+    expect((await firstVisibleParagraph(page, order)).id, 'ArrowLeft で、元の頁に戻る').toBe(
+      step.before.id,
+    );
+    await press(page, watch, 'Space');
+    await press(page, watch, 'Shift+Space');
+    expect((await firstVisibleParagraph(page, order)).id, 'Shift＋Space で、元の頁に戻る').toBe(
+      step.before.id,
+    );
+    await press(page, watch, 'Meta+]');
+
+    expect((await readerSection(page))?.sectionIndex, 'Cmd＋] で、次の章').toBe(1);
+    expect(await watch.started()).toStrictEqual(['next', 'prev', 'next', 'prev', 'nextSection']);
+    expect(
+      (await keydowns()).filter((record) => record.key !== 'Shift' && record.key !== 'Meta'),
+      'ホストの window に、キーが1回ずつ届き、受けたキーは止められている',
+    ).toStrictEqual([
+      { key: 'ArrowRight', defaultPrevented: true },
+      { key: 'ArrowLeft', defaultPrevented: true },
+      { key: ' ', defaultPrevented: true },
+      { key: ' ', defaultPrevented: true },
+      { key: ']', defaultPrevented: true },
+    ]);
+  });
+
+  test('縦書きの本でも、本の文字をクリックしたあと、← で進み（本文が右へ動く）、→ で戻る @AC-10', async ({
+    page,
+  }, testInfo) => {
+    const { order } = await openReader(page, testInfo, 'F-04');
+    const watch = await watchEngineMoves(page);
+    await focusBookText(page);
+
+    const step = await pressStep(page, watch, 'ArrowLeft', order);
+
+    expectMovedRight(step, '縦書きの ArrowLeft');
+    expect(step.after.index, 'ArrowLeft：画面内の先頭の段落が、後ろの段落に変わる').toBeGreaterThan(
+      step.before.index,
+    );
+    await press(page, watch, 'ArrowRight');
+    expect((await firstVisibleParagraph(page, order)).id, 'ArrowRight で、元の位置に戻る').toBe(
       step.before.id,
     );
     expect(await watch.started()).toStrictEqual(['next', 'prev']);
