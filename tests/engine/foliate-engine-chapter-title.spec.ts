@@ -290,6 +290,55 @@ test.describe('FoliateEngine：章名（頁を進めて読むとき）', () => {
   });
 });
 
+/**
+ * 本を開いた直後に、目次の項目が指す要素を引く道具（`getTOCFragment`）を、本から外す細工を、ページに入れる。以後の `open` に効く。
+ * `foliate-view` の `open` を包み、foliate-js 自身の目次の準備が済んだあと（アダプタが、章名の道具を作る前）に外す。
+ * foliate-js が作る本は、どの形式（EPUB・MOBI・FB2・CBZ・PDF）も、この道具を持つので、道具が足りない本は、こう作るしかない。
+ */
+async function removeTocFragmentToolOnOpen(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    interface ToollessView {
+      book: object;
+      open: (this: ToollessView, url: string) => Promise<void>;
+    }
+    const constructor = customElements.get('foliate-view');
+    if (constructor === undefined) throw new Error('foliate-view が登録されていない');
+    const prototype = constructor.prototype as ToollessView;
+    const original = prototype.open;
+    prototype.open = async function (this: ToollessView, url: string): Promise<void> {
+      await original.call(this, url);
+      Object.defineProperty(this.book, 'getTOCFragment', { value: undefined });
+    };
+  });
+}
+
+test.describe('FoliateEngine：章名（目次を引く道具が足りない本）', () => {
+  registerPageErrorGuard();
+
+  test('目次の項目が指す要素を引く道具（getTOCFragment）が足りない本でも、開けて、届く通知の章名は、空の文字列でなく null になる @AC-07', async ({
+    page,
+  }, testInfo) => {
+    await bootEngine(page);
+    await removeTocFragmentToolOnOpen(page);
+    const opened = await openAndSettle(page, testInfo);
+    const before = await eventCount(page);
+
+    const moved = await goToHref(page, hrefOf(opened.toc, '第2章 海沿いの道'));
+    await quiet(page);
+
+    expect(moved.ok, '道具が足りなくても、目次の項目へ移動できる').toBe(true);
+    const jumps = (await relocationsSince(page, before)).filter(
+      (relocation) => relocation.cause === 'jump',
+    );
+    expect(jumps, '移動した jump が届く').toHaveLength(1);
+    const relocations = await recordedRelocations(page);
+    expect(
+      relocations.map((relocation) => relocation.chapterTitle),
+      '開いたときの通知も、移動の通知も、章名は null',
+    ).toStrictEqual(relocations.map(() => null));
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 // 作り物の文書：章名を決める部品（chapter-titles.ts）を、ページの中で、直接動かす。
 // 画面の大きさに依らず、決まった形（見出しを包む要素、空白だけの文字列、空の目印）を作れる。
