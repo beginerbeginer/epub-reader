@@ -17,8 +17,8 @@ import { parseSettings } from '../types/settings.ts';
 import { parseBookmark, parseHighlight, parseReadingPosition } from '../types/user-data.ts';
 import { inField, invalid, parseFields } from '../validation.ts';
 import type { FieldResult } from '../validation.ts';
-import type { IpcInvokeChannel } from './channels.ts';
-import type { IpcInput } from './contract.ts';
+import type { IpcInvokeChannel, IpcPushChannel } from './channels.ts';
+import type { IpcInput, IpcPushPayload } from './contract.ts';
 
 /** 経路 1 つぶんの検証関数。`payload` は、`ipcRenderer.invoke(channel, payload)` の、2 つ目の引数。 */
 export type InputParser<T> = (payload: unknown) => Result<T, ValidationError>;
@@ -195,4 +195,26 @@ export function parseIpcInput<C extends IpcInvokeChannel>(
   payload: unknown,
 ): Result<IpcInput<C>, ValidationError> {
   return IPC_INPUT_PARSERS[channel](payload);
+}
+
+/**
+ * main から画面への通知の、経路ごとの検証（詳細設計§6.4）。通知を受けるのは preload（M2-05c1）。
+ * 通知も、信頼できる送り手（main）からだが、受ける側で、形を確かめてから使う。形が崩れた通知で、窓口が落ちない・
+ * 誤った応えを返さないため。`lifecycle:flushRequest` の `requestId` は、`lifecycle:flushDone` と同じ規則にそろえる。
+ */
+export const IPC_PUSH_PARSERS = {
+  'lifecycle:flushRequest': (payload) =>
+    parseFields<IpcPushPayload<'lifecycle:flushRequest'>>(
+      payload,
+      'lifecycle:flushRequest の内容',
+      { requestId: parseRequestId },
+    ),
+} satisfies { readonly [C in IpcPushChannel]: InputParser<IpcPushPayload<C>> };
+
+/** 通知の内容を検証する。例外を投げない（不正は `VALIDATION` の失敗）。 */
+export function parseIpcPush<C extends IpcPushChannel>(
+  channel: C,
+  payload: unknown,
+): Result<IpcPushPayload<C>, ValidationError> {
+  return IPC_PUSH_PARSERS[channel](payload);
 }

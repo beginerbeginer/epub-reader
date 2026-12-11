@@ -8,7 +8,12 @@ import {
 import { IPC_INVOKE_CHANNELS, IPC_PUSH_CHANNELS } from '../../src/shared/ipc/channels.ts';
 import type { IpcInvokeChannel } from '../../src/shared/ipc/channels.ts';
 import type { IpcInput } from '../../src/shared/ipc/contract.ts';
-import { IPC_INPUT_PARSERS, parseIpcInput } from '../../src/shared/ipc/input.ts';
+import {
+  IPC_INPUT_PARSERS,
+  IPC_PUSH_PARSERS,
+  parseIpcInput,
+  parseIpcPush,
+} from '../../src/shared/ipc/input.ts';
 import type { ValidationError } from '../../src/shared/types/errors.ts';
 import type {
   AnnotationId,
@@ -127,6 +132,10 @@ describe('経路の一覧', () => {
   it('呼び出しの経路すべてに、検証関数がある（抜けも、余りもない）', () => {
     expect(Object.keys(IPC_INPUT_PARSERS).sort()).toStrictEqual([...IPC_INVOKE_CHANNELS].sort());
     expect(Object.keys(VALID).sort()).toStrictEqual([...IPC_INVOKE_CHANNELS].sort());
+  });
+
+  it('通知の経路すべてに、検証関数がある（抜けも、余りもない）', () => {
+    expect(Object.keys(IPC_PUSH_PARSERS).sort()).toStrictEqual([...IPC_PUSH_CHANNELS].sort());
   });
 
   it('上限の定数が、設計書の値（ファイル名 255、外部リンク 2048）と同じ', () => {
@@ -509,6 +518,47 @@ describe('lifecycle:flushDone', () => {
       expect(errorOf('lifecycle:flushDone', { requestId }).detail, String(requestId)).toMatch(
         /^requestId:/,
       );
+    }
+  });
+});
+
+describe('lifecycle:flushRequest（main から画面への通知。詳細設計§6.4）', () => {
+  it('requestId は、1 以上の整数だけが通る。lifecycle:flushDone と同じ規則', () => {
+    for (const requestId of [1, 2, 1000, Number.MAX_SAFE_INTEGER]) {
+      expect(parseIpcPush('lifecycle:flushRequest', { requestId }).ok, String(requestId)).toBe(
+        true,
+      );
+    }
+    for (const requestId of [0, -1, 1.5, Number.NaN, Infinity, 2 ** 53, '1', null, undefined]) {
+      const result = parseIpcPush('lifecycle:flushRequest', { requestId });
+      expect(result.ok, String(requestId)).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('VALIDATION');
+        expect(result.error.detail).toMatch(/^requestId:/);
+      }
+    }
+  });
+
+  it('通ったときは、requestId だけを写した、新しいオブジェクトを返す（知らない項目と __proto__ は写さない）', () => {
+    const payload: unknown = JSON.parse(
+      '{"requestId": 7, "extra": "x", "__proto__": {"polluted": true}}',
+    );
+    const result = parseIpcPush('lifecycle:flushRequest', payload);
+    expect(result).toStrictEqual({ ok: true, value: { requestId: 7 } });
+    if (!result.ok) return;
+    expect(result.value).not.toBe(payload);
+    expect(Object.getPrototypeOf(result.value)).toBe(Object.prototype);
+  });
+
+  it('オブジェクトでない値（null・undefined・配列・文字列・数）は、断られる。入力の値は detail に入らない', () => {
+    for (const payload of [null, undefined, [], [1], 'SECRET-MARKER-91ab', 7, true]) {
+      const result = parseIpcPush('lifecycle:flushRequest', payload);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('VALIDATION');
+        expect(result.error.detail).toMatch(/^lifecycle:flushRequest の内容/);
+        expect(result.error.detail).not.toContain(MARKER);
+      }
     }
   });
 });

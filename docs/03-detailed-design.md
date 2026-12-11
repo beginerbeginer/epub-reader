@@ -48,7 +48,7 @@ epub-reader/
 │  └─ foliate-js/               foliate-jsへの変更が必要な場合のパッチ（§3.3）
 ├─ src/
 │  ├─ shared/                   main と renderer の両方が使う型・定数・検証スキーマ
-│  │  ├─ ipc/                   IPCの経路名（channels.ts）・入出力の型（contract.ts）・入力の検証（input.ts）（§6）
+│  │  ├─ ipc/                   IPCの経路名（channels.ts）・入出力の型（contract.ts）・入力の検証（input.ts）・窓口の型（reader-api.ts）（§6）
 │  │  ├─ types/                 ドメインの型と、その形の検証（§4）
 │  │  ├─ constants.ts           §13 の定数
 │  │  ├─ result.ts              Result型（§5.1）
@@ -64,7 +64,8 @@ epub-reader/
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
 │  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点。§7.1。書き込み失敗の注入は、テスト計画書§7）
 │  ├─ preload/
-│  │  └─ index.ts               contextBridge で公開する窓口（§6.3）
+│  │  ├─ index.ts               `window.readerApi` を公開する（contextBridge。Electron とつなぐ部分だけ。§6.3）
+│  │  └─ reader-api.ts          窓口の中身 `createReaderApi(deps)`（Electron を import しない。§6.3）
 │  └─ renderer/
 │     ├─ index.html
 │     ├─ main.tsx
@@ -86,7 +87,7 @@ epub-reader/
 │     └─ styles/                テーマのCSS変数（UI設計書）
 ├─ tests/
 │  ├─ unit/                     Vitest（renderer の domain・application。Node に依存しない main の判定の PT も置く。この層の型検査は Node の型を持たない）
-│  ├─ main/                     Vitest（Node環境、main のモジュール）
+│  ├─ main/                     Vitest（Node環境、main と preload のモジュール。両方とも、型検査は tsconfig.node.json）
 │  ├─ ui/                       Playwright（Vite開発サーバー＋メモリ保存）
 │  ├─ engine/                   Playwright（foliate-jsアダプタの契約試験。SP-00 の試験もここ。support/ に、試験が使う型の定義など）
 │  ├─ e2e/                      Playwright _electron（パッケージ前の試験用ビルド。support/ に、起動とダイアログ・外部ブラウザの置き換えの補助。§15）
@@ -689,7 +690,7 @@ interface ReaderApi {
   };
   import: {
     pick(): Promise<Result<ImportSource[], AppError>>;
-    fromDroppedFiles(files: File[]): Promise<Result<ImportSource[], AppError>>;
+    fromDroppedFiles(files: readonly File[]): Promise<Result<ImportSource[], AppError>>;
     run(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
   };
   backup: {
@@ -710,11 +711,58 @@ interface ReaderApi {
 
 `fromDroppedFiles` は preload の中で `webUtils.getPathForFile(file)` を呼び、得たパスを `import:fromPaths` に渡す。renderer はパスを受け取らない。Electron 32 で `File.path` は削除されている。
 
+**実装の決まり（M2-05c1）：** 場所は、`src/shared/ipc/reader-api.ts`（窓口の型 `ReaderApi`。上の定義。preload が作り、画面側のアダプタ〔M3-03〕が使う。関数は、`load(): …` でなく `readonly load: () => …` の形で書く。分割代入しても `this` を失わない形にし、`unbound-method` の検査に当たらないようにするため）、`src/preload/reader-api.ts`（`createReaderApi(deps)`。窓口の中身）、`src/preload/index.ts`（Electron とつなぐ部分だけ）。`createReaderApi` は、Electron を import せず、次の 3 つを受け取る（`ReaderApiDeps`）。試験が、本物の Electron なしに、偽物を渡して動かせる（§6.5 と同じ作り）。
+
+| 受け取るもの | 本物（`index.ts` が渡す） | 役目 |
+|---|---|---|
+| `invoke(channel, payload)` | `ipcRenderer.invoke` | 経路を 1 回呼ぶ。引数は、経路名と、1 つの `payload`（§6.4） |
+| `getPathForFile(file)` | `webUtils.getPathForFile` | ドロップされた `File` の、パスを返す |
+| `onPush(channel, listener)` | `ipcRenderer.on` | main からの通知を、受け始める。受けるのをやめる手段は、持たない（窓口は、画面が閉じるまで生きる） |
+
+- **窓口 → 経路：** 窓口の関数 1 つは、経路 1 つを、1 回だけ呼ぶ（`fromDroppedFiles` と `onFlushRequest` を除く）。`payload` は、§6.2 の「入力」の形の、1 つの値。引数が 2 つ以上の関数は、項目名をつけた 1 つのオブジェクトにまとめる。
+
+  | 窓口の関数 | 経路 | `payload` |
+  |---|---|---|
+  | `library.load()` | `library:load` | `undefined` |
+  | `library.markOpened(bookId, at)` | `library:markOpened` | `{ bookId, at }` |
+  | `library.delete(bookId)` | `library:delete` | `{ bookId }` |
+  | `settings.load()` | `settings:load` | `undefined` |
+  | `settings.save(s)` | `settings:save` | `s`（`Settings` そのもの） |
+  | `userdata.load(bookId)` | `userdata:load` | `{ bookId }` |
+  | `userdata.savePosition(bookId, p)` | `userdata:savePosition` | `{ bookId, position: p }` |
+  | `userdata.upsertBookmark(bookId, b)` | `userdata:upsertBookmark` | `{ bookId, bookmark: b }` |
+  | `userdata.deleteBookmark(bookId, id)` | `userdata:deleteBookmark` | `{ bookId, id }` |
+  | `userdata.upsertHighlight(bookId, h)` | `userdata:upsertHighlight` | `{ bookId, highlight: h }` |
+  | `userdata.deleteHighlight(bookId, id)` | `userdata:deleteHighlight` | `{ bookId, id }` |
+  | `import.pick()` | `import:pick` | `undefined` |
+  | `import.run(sources)` | `import:run` | `{ sources }` |
+  | `backup.pickZip()` | `backup:pickZip` | `undefined` |
+  | `backup.pickSave(suggestedName)` | `backup:pickSave` | `{ suggestedName }` |
+  | `backup.export(target)` | `backup:export` | `{ target }` |
+  | `backup.restore(source)` | `backup:restore` | `{ source }` |
+  | `file.pickSave(kind, suggestedName)` | `file:pickSave` | `{ kind, suggestedName }` |
+  | `file.writeText(target, text)` | `file:writeText` | `{ target, text }` |
+  | `shell.openExternal(url)` | `shell:openExternal` | `{ url }` |
+  | `shell.showDataFolder()` | `shell:showDataFolder` | `undefined` |
+  | `app.dataFolderPath()` | `app:dataFolderPath` | `undefined` |
+
+  `import.fromDroppedFiles(files)` と `lifecycle.onFlushRequest(handler)` は、下に書く。画面の値は、検証せずに送る（検証は main の受け口。§6.5。preload で検証しても、画面が preload を通らずに main へ送る道はないが、検証が 2 か所になり、食い違いの置き場が増える）。
+- **戻り値：** main が返した `Result` を、そのまま返す（main が作る値なので、形を検査しない。§6.4）。`invoke` が失敗したとき（登録のない経路を呼んだ〔Electron が「ハンドラがない」で失敗させる。§6.5〕、main が応じない、複製できない値を渡した）も、例外にせず、`IO` の失敗にそろえる。`detail` は固定の文言（`main への呼び出しに失敗した`）で、元のメッセージ・スタック・経路名は入れない（§6.1）。窓口の関数は、どんなときも、拒否される Promise を返さない。
+- **`import.fromDroppedFiles(files)`：** `files` の先頭から順に、`getPathForFile(file)` を呼ぶ。パスを取り出せないとき（例外が出る、または空の文字列。ブラウザから落としたファイルなど、ディスク上の実体がないもの。配列でないもの、`File` でない要素も同じ）は、そこで止めて、`VALIDATION`（`detail`：`files[<番号>]: パスを取り出せない`。配列でないときは `files: 配列でなければならない`）を返し、main は呼ばない。全部取り出せたら、パスの配列を `import:fromPaths`（`{ paths }`）に渡し、その `Result` を返す（`ImportSource[]`。token だけで、パスは入らない）。0 件の配列は、そのまま main に渡し、main の検証が断る（§6.4）。パスは、preload の外へ出ない。
+- **`lifecycle.onFlushRequest(handler)`：** main からの終了時の保存依頼（`lifecycle:flushRequest`。`{ requestId }`）を受ける。登録した `handler` の一覧を、`createReaderApi` が持つ。`createReaderApi` が、作られたときに 1 回だけ、通知を受け始める（`onPush`）。依頼を受けたら、内容を検証し（`parseIpcPush`。§6.4。不正なら、応えようがないので、何もしない）、そのとき登録されている `handler` を、すべて同時に呼び、すべてが終わるのを待つ。**すべて成功したとき（何も登録されていないときも）、`lifecycle:flushDone`（`{ requestId }`）で応える。**どれかが失敗した（例外・拒否）ときは、応えない（保存できていないのに、終わったと伝えないため。main は、時間切れ〔`FLUSH_TIMEOUT_MS`。§7.4〕で、終了を続ける）。戻り値は、登録を解除する関数（2 回呼んでも、害はない）。同じ関数を 2 回登録したら、2 回呼ぶ（登録ごとに、別のもの）。依頼が重なったら、依頼ごとに、別に処理する。
+- **窓口の形：** `createReaderApi` が返すのは、上の `ReaderApi` が持つ関数だけ（呼ぶたびに、新しいオブジェクト）。`index.ts` は、これを `contextBridge.exposeInMainWorld('readerApi', …)` で公開する。`ipcRenderer`・`webUtils`・経路名・`createReaderApi` の `deps` は、公開しない。preload は、最上位のフレームにだけ付く（§6.5）。
+- **あえてやらなかったこと：**
+  - 画面の値を、preload で検証すること：上に書いたとおり。検証は main の 1 か所（§6.5）。
+  - `invoke` の失敗の種類を見分けること（「ハンドラがない」と、複製できない値など）：メッセージの文面で見分けることになり、Electron の版で変わる。画面が知りたいのは「呼べなかった」ことだけ。
+  - 保存に失敗したときも `lifecycle:flushDone` で応えること：保存できていないのに、終わったと伝えることになる。失敗を main に伝える必要は、main の終了処理（M2-06）と、未保存の確認（UI設計書 D-04）を作るときに決める（要るなら、`flushDone` の内容を足して、§6.4 を直す）。
+  - 保存依頼の通知を、`onFlushRequest` が呼ばれてから受け始めること：何も登録がない画面にも、応える必要がある（応えないと、main が、毎回、時間切れまで待つ）。
+  - 窓口の関数を、経路の一覧から自動で作ること：経路名と引数の対応は、上の表のとおり、1 つずつ決めてある。自動で作ると、引数の名前と順序が、型から消える。
+
 ### 6.4 入力の検証（M2-05a）
 
-場所：`src/shared/ipc/`（main と preload が、同じものを使う）。`channels.ts`（経路名の一覧と、経路名の型 `IpcChannel`）、`contract.ts`（経路名ごとの入力・出力の型 `IpcContract`・`IpcInput<C>`・`IpcOutput<C>`）、`input.ts`（経路名ごとの検証関数 `IPC_INPUT_PARSERS` と、`parseIpcInput(channel, payload)`）。
+場所：`src/shared/ipc/`（main と preload が、同じものを使う）。`channels.ts`（経路名の一覧と、経路名の型 `IpcChannel`）、`contract.ts`（経路名ごとの入力・出力の型 `IpcContract`・`IpcInput<C>`・`IpcOutput<C>`）、`input.ts`（経路名ごとの検証関数 `IPC_INPUT_PARSERS` と、`parseIpcInput(channel, payload)`）、`reader-api.ts`（窓口の型 `ReaderApi`。§6.3）。
 
-- **経路：** 呼び出し（`invoke`）が 24、main から画面への通知が 1（`lifecycle:flushRequest`。§7.4）。§6.2 の表のほかに、`lifecycle:flushDone`（`{ requestId }`。画面が、保存を終えたことを知らせる。`invoke`。§6.1 の「`invoke` だけを使う」に合わせた）。`requestId` は、1 以上の整数（main が数える。M2-06）。
+- **経路：** 呼び出し（`invoke`）が 24、main から画面への通知が 1（`lifecycle:flushRequest`。§7.4）。§6.2 の表のほかに、`lifecycle:flushDone`（`{ requestId }`。画面が、保存を終えたことを知らせる。`invoke`。§6.1 の「`invoke` だけを使う」に合わせた）。`requestId` は、1 以上の整数（main が数える。M2-06）。通知の内容の型は `IpcPushContract`・`IpcPushPayload<C>`（`contract.ts`）、検証は `parseIpcPush(channel, payload)`（`input.ts`。preload が、受けた通知を使う前に通す。M2-05c1）。いまある通知は、`lifecycle:flushRequest`（`{ requestId }`）だけで、`requestId` の規則は `lifecycle:flushDone` と同じ。
 - **入力は 1 つの値：** `ipcRenderer.invoke(channel, payload)` の `payload` だけ。入力のない経路は、`undefined` だけを通し、それ以外（`null`・`{}`・数・文字列）は断る。
 - **検証関数の形：** `(payload: unknown) => Result<入力の型, ValidationError>`。通ったときは、型の項目だけを写した、新しいオブジェクトを返す（知らない項目と、`__proto__` などの余計な名前は、捨てる）。文字列でない値は、文字列に直さずに断る。例外を投げない。`detail` は、どの項目が、どう不正かの種類だけで、入力の値は入れない（長い入力や、書名・本文の一部が、ログに残らない）。
 - **経路ごとの規則：**
@@ -964,6 +1012,8 @@ sequenceDiagram
 ```
 
 時間切れは `FLUSH_TIMEOUT_MS`（§13）。時間切れのときも、確定済みのデータは失われない（保存は原子的）。
+
+preload の側（M2-05c1）：画面が登録した保存の処理（`lifecycle.onFlushRequest`）が、すべて終わったとき（何も登録がないときも）に、`lifecycle:flushDone`（`{ requestId }`）で応える。どれかが失敗したときは、応えない（§6.3）。main の側の待ち（`before-quit` を止める、時間切れ）は M2-06。
 
 ## 8. 保存（main/storage）
 
