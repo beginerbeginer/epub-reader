@@ -11,6 +11,7 @@ import type {
   PositionRestore,
   ReaderEngine,
   Relocation,
+  RenderSettings,
   SectionInfo,
   TocItem,
 } from '../ports/reader-engine.ts';
@@ -26,6 +27,11 @@ import type {
 //   代わりに、エンジンを呼ぶ前にできる失敗（蔵書にない、読書データが読めない）は、前の本を閉じる前に調べる。
 // - まだ使うタスクがない通知（選択・注釈・リンク）を、先に受けること。M4・M3-13 で足す。位置の保存（M3-12a）、
 //   最終閲覧日時の更新（M3-03）も同じ。
+// - `applySettings` を、`open`・`close` と同じ列に並べること。エンジン（アダプタ）が、自分の列に並べているので、
+//   `open` の最中に呼んでも、`open` が終わってから当たる。ここで並べると、長い `open`（本の読み込み）の間、
+//   設定の反映が止まり、呼んだ側の結果も遅れる。
+// - `applySettings` の失敗を、書き込み先（`sink.failed`）へ流すこと。結果は、呼んだ側が受け取る。サービスが流すと、
+//   呼んだ側の処理と二重になる。
 
 export interface OpenedBook {
   book: Book;
@@ -56,11 +62,15 @@ export interface ReaderService {
   element(): HTMLElement;
   open(bookId: BookId): Promise<Result<OpenedBook, AppError>>;
   close(): Promise<Result<void, AppError>>;
+  /** いまの設定を、エンジンへ渡す（設定や OS の外観が変わったとき）。エンジンがまだなければ、何もせず成功する。 */
+  applySettings(): Promise<Result<void, AppError>>;
 }
 
 export interface ReaderServiceDeps {
   ports: Ports;
   sink: ReaderSink;
+  /** エンジンへ渡す、いまの設定。本を開く前と、`applySettings()` のたびに呼ぶ。 */
+  renderSettings: () => RenderSettings;
 }
 
 /** エンジンが出した例外を、`ENGINE` の失敗にする。`detail` は、ログ用（画面には出さない）。 */
@@ -70,7 +80,11 @@ function engineFailure(error: unknown): AppError {
   return { code: 'ENGINE', detail: `${kind}: ${message}` };
 }
 
-export function createReaderService({ ports, sink }: ReaderServiceDeps): ReaderService {
+export function createReaderService({
+  ports,
+  sink,
+  renderSettings,
+}: ReaderServiceDeps): ReaderService {
   /** はじめて要るときに作る。 */
   let engine: ReaderEngine | null = null;
   /** いま開いている本の通知を、聞くのをやめる関数。本が開いていなければ `null`。 */
@@ -152,6 +166,8 @@ export function createReaderService({ ports, sink }: ReaderServiceDeps): ReaderS
 
     let opened: Result<EngineOpened, AppError>;
     try {
+      // 設定は、開く前に渡す（最初の表示から、設定どおりに出る。アダプタは、開く本のために、設定を覚えている）
+      await target.applySettings(renderSettings());
       opened = await target.open(ports.storage.bookUrl(bookId));
     } catch (error) {
       stop();
@@ -175,9 +191,21 @@ export function createReaderService({ ports, sink }: ReaderServiceDeps): ReaderS
     });
   }
 
+  async function applyNow(): Promise<Result<void, AppError>> {
+    // エンジンがまだなければ、渡す先がない。作らずに、開くときの設定に任せる
+    if (engine === null) return ok(undefined);
+    try {
+      await engine.applySettings(renderSettings());
+      return ok(undefined);
+    } catch (error) {
+      return err(engineFailure(error));
+    }
+  }
+
   return {
     element: () => engineOf().element(),
     open: (bookId) => serialize(() => openNow(bookId)),
     close: () => serialize(closeNow),
+    applySettings: applyNow,
   };
 }

@@ -41,6 +41,8 @@ export interface FakeEngineOptions {
   onOpen?: (bookUrl: string, options?: OpenOptions) => Promise<Result<EngineOpened, AppError>>;
   /** `close` の中身を、試験が決める（例外を出す、終わる時機を決めるなど）。 */
   onClose?: () => Promise<void>;
+  /** `applySettings` の中身を、試験が決める（例外を出す、終わる時機を決めるなど）。呼ばれたことは、これに関わらず記録する。 */
+  onApplySettings?: (settings: RenderSettings) => Promise<void>;
 }
 
 type Listener = (event: EngineEvent) => void;
@@ -138,7 +140,7 @@ export class FakeEngine implements ReaderEngine {
 
   applySettings(settings: RenderSettings): Promise<void> {
     this.calls.push({ name: 'applySettings', settings });
-    return Promise.resolve();
+    return this.#options.onApplySettings?.(settings) ?? Promise.resolve();
   }
 
   subscribe(listener: Listener): () => void {
