@@ -18,6 +18,9 @@ import type { StoragePort } from '../ports/storage-port.ts';
 // - 直前に保存した位置と同じなら書かない、という比較。同じ位置が続けて来るのは、利用者が行き来したときだけで、
 //   書き込みは数秒に1回に収まる。比べる仕事のほうが多い。
 // - 閉じたあとの通知を、ここで断ること。`ReaderService` が、閉じる前にエンジンの通知を聞くのをやめるので、届かない。
+// - 失敗した位置を、「いまの保留があるか」だけで、戻すかどうかを決めること。新しい位置が、待ち時間が過ぎて書き込みの列に
+//   入っているときは、保留が空なので、古い位置が戻ってしまい、新しい位置のあとに書き直される（最新の位置が、上書きされる）。
+//   位置に、受けた順の番号をつけて、失敗した位置がいちばん新しいときだけ戻す。
 
 export interface PositionSaver {
   /** エンジンの位置変更を受ける。復元中は無視する。 */
@@ -41,6 +44,13 @@ export interface PositionSaverDeps {
 
 type Timer = ReturnType<typeof setTimeout>;
 
+/** まだ保存していない位置と、それを受けた順の番号。 */
+interface Held {
+  relocation: Relocation;
+  /** 受けた順の番号（1から）。書き込みが失敗したとき、それより新しい位置があるかを調べる。 */
+  sequence: number;
+}
+
 /** 保存先が出した例外を、`IO` の失敗にする。`detail` は、ログ用（画面には出さない）。 */
 function storageFailure(error: unknown): AppError {
   const kind = error instanceof Error ? error.name : 'Error';
@@ -55,8 +65,10 @@ export function createPositionSaver({
   onSaved,
   onFailure,
 }: PositionSaverDeps): PositionSaver {
-  /** まだ保存していない、いちばん新しい位置。 */
-  let pending: Relocation | null = null;
+  /** まだ書き込みを頼んでいない、いちばん新しい位置。 */
+  let pending: Held | null = null;
+  /** いちばん新しく受けた位置の番号。保留にあっても、書き込みの列に入っていても、書けていても、同じ番号で数える。 */
+  let latest = 0;
   let restoring = false;
   /** 最後の変更から `POSITION_DEBOUNCE_MS`。変わるたびに、数え直す。 */
   let debounceTimer: Timer | null = null;
@@ -72,14 +84,15 @@ export function createPositionSaver({
     maxTimer = null;
   }
 
-  function takePending(): Relocation | null {
+  function takePending(): Held | null {
     const taken = pending;
     pending = null;
     return taken;
   }
 
   /** 書き込みを1回行う。失敗しても、例外にはしない（列を止めない）。 */
-  async function persist(relocation: Relocation): Promise<Result<void, AppError>> {
+  async function persist(held: Held): Promise<Result<void, AppError>> {
+    const { relocation } = held;
     const position: ReadingPosition = {
       cfi: relocation.cfi,
       progress: relocation.progress,
@@ -96,14 +109,15 @@ export function createPositionSaver({
       onSaved();
       return result;
     }
-    // 書き込みの最中に、もっと新しい位置が来ていたら、そちらを残す（古い位置で、上書きしない）
-    pending ??= relocation;
+    // 戻すのは、失敗した位置が、いちばん新しいときだけ。新しい位置があれば、それが書かれる（保留にあっても、書き込みの列に
+    // 入っていても）。古い位置を戻すと、新しい位置のあとに書き直して、最新の位置を上書きする
+    if (held.sequence === latest) pending = held;
     onFailure(result.error);
     return result;
   }
 
-  function enqueue(relocation: Relocation): Promise<Result<void, AppError>> {
-    const written = chain.then(() => persist(relocation));
+  function enqueue(held: Held): Promise<Result<void, AppError>> {
+    const written = chain.then(() => persist(held));
     // 呼び出し側の例外（`onSaved`・`onFailure`）で、列が壊れたままにならないようにする
     chain = written.then(
       () => undefined,
@@ -114,15 +128,16 @@ export function createPositionSaver({
 
   function saveNow(): void {
     clearTimers();
-    const relocation = takePending();
-    if (relocation !== null) void enqueue(relocation);
+    const held = takePending();
+    if (held !== null) void enqueue(held);
   }
 
   return {
     onRelocate: (relocation) => {
       if (restoring) return;
       if (relocation.cause !== 'user' && relocation.cause !== 'jump') return;
-      pending = relocation;
+      latest += 1;
+      pending = { relocation, sequence: latest };
       if (debounceTimer !== null) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(saveNow, POSITION_DEBOUNCE_MS);
       maxTimer ??= setTimeout(saveNow, POSITION_MAX_INTERVAL_MS);
@@ -135,9 +150,9 @@ export function createPositionSaver({
       // 進行中の書き込みが失敗すると、その位置が保留に戻る。待ったあとで取り出せば、もう一度書ける
       await chain;
       clearTimers();
-      const relocation = takePending();
-      if (relocation === null) return ok(undefined);
-      return enqueue(relocation);
+      const held = takePending();
+      if (held === null) return ok(undefined);
+      return enqueue(held);
     },
   };
 }

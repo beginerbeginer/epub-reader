@@ -388,6 +388,38 @@ describe('PositionSaver：保存の結果', () => {
     expect(cfisOf(writes)).toEqual([at(1).cfi, at(2).cfi]);
   });
 
+  it('書き込みの最中に、新しい位置の待ち時間が過ぎて、書き込みの列に入ったら、前の書き込みが失敗しても、古い位置を保留に戻さない', async () => {
+    // 戻すと、新しい位置のあとに、古い位置を書き直して、最新の位置を上書きしてしまう（A、B、A の順）
+    const { saver, writes } = setup((index) => (index === 0 ? 'hold' : ok(undefined)));
+    saver.onRelocate(at(1));
+    await advance(POSITION_DEBOUNCE_MS); // 1つ目の書き込みが、終わらないまま進行中
+    saver.onRelocate(at(2));
+    await advance(POSITION_DEBOUNCE_MS); // 2つ目の位置は、待ち時間が過ぎて、書き込みの列で、1つ目の終わりを待つ
+    expect(writes).toHaveLength(1);
+
+    writes[0]?.settle(err(IO_ERROR));
+    await advance(0);
+
+    expect(await saver.flush()).toEqual(ok(undefined));
+    expect(cfisOf(writes)).toEqual([at(1).cfi, at(2).cfi]);
+  });
+
+  it('書き込みの列に入った新しい位置も失敗したら、新しい位置だけを保留に戻す（flush が書き直すのは、新しい位置）', async () => {
+    const { saver, writes } = setup((index) =>
+      index === 0 ? 'hold' : index === 1 ? err(IO_ERROR) : ok(undefined),
+    );
+    saver.onRelocate(at(1));
+    await advance(POSITION_DEBOUNCE_MS);
+    saver.onRelocate(at(2));
+    await advance(POSITION_DEBOUNCE_MS);
+
+    writes[0]?.settle(err(IO_ERROR));
+    await advance(0);
+
+    expect(await saver.flush()).toEqual(ok(undefined));
+    expect(cfisOf(writes)).toEqual([at(1).cfi, at(2).cfi, at(2).cfi]);
+  });
+
   it.each(['throw', 'reject'] as const)(
     '保存先が例外を出しても（%s）、IO の失敗にして、あとの保存は止めない',
     async (outcome) => {
