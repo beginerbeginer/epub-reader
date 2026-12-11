@@ -15,6 +15,8 @@ import type {
   SectionInfo,
   TocItem,
 } from '../ports/reader-engine.ts';
+import { createPositionSaver } from './position-saver.ts';
+import type { PositionSaver } from './position-saver.ts';
 
 // 読書の窓口（詳細設計§11.2。M3-07a）。本を開く・閉じる手順と、エンジンの通知を画面の状態へ運ぶ仕事を持つ。
 // エンジンのインスタンスは、ここが持つ（ストアには入れない。§11.3）。
@@ -25,8 +27,14 @@ import type {
 // - 通知を、サービスの `subscribe` で UI に渡して、UI がストアにつなぐこと。UI が、ストアとサービスの両方を見る仕事が増える。
 // - `open` が失敗したとき、前の本を開き直すこと。エンジン（アダプタ）が、`open` の初めに、前の本を閉じるので、戻せない。
 //   代わりに、エンジンを呼ぶ前にできる失敗（蔵書にない、読書データが読めない）は、前の本を閉じる前に調べる。
-// - まだ使うタスクがない通知（選択・注釈・リンク）を、先に受けること。M4・M3-13 で足す。位置の保存（M3-12a）、
-//   最終閲覧日時の更新（M3-03）も同じ。
+// - まだ使うタスクがない通知（選択・注釈・リンク）を、先に受けること。M4・M3-13 で足す。最終閲覧日時の更新（M3-03）も同じ。
+// - 位置を保存する仕事（待ち時間・書き込みの順序・失敗の扱い）を、ここに書くこと。`PositionSaver` に任せ、ここは、
+//   いつ作り、いつ流し込み、いつ `flush` するか（本を開く・閉じる手順）だけを持つ。
+// - 位置の保存の失敗を、`open`・`close` の結果に混ぜること。保存の失敗は、本を開く・閉じる手順の失敗ではない。
+//   書き込み先（`sink.saveFailed`）で知らせ、手順は先へ進める。
+// - 同じ本を開いたまま `open` し直すとき、前の本を閉じて保存したあとで、読書データを読み直すこと。読むのは、前の本を
+//   閉じる前（読めなかったときに、いまの本を開いたままにするため）。画面の遷移（蔵書 → 読書）は、先に `close` するので、
+//   保存したばかりの位置より古い位置で開くことは、ない。
 // - `applySettings` を、`open`・`close` と同じ列に並べること。エンジン（アダプタ）が、自分の列に並べているので、
 //   `open` の最中に呼んでも、`open` が終わってから当たる。ここで並べると、長い `open`（本の読み込み）の間、
 //   設定の反映が止まり、呼んだ側の結果も遅れる。
@@ -55,6 +63,12 @@ export interface ReaderSink {
   sectionChanged(section: SectionInfo): void;
   /** エンジンの失敗の通知。 */
   failed(error: AppError): void;
+  /** 保存した位置が使えず、本文の先頭で開いた（`positionRestore` が `failed`）。 */
+  restoreFailed(): void;
+  /** 位置の保存に失敗した。もう一度書くのは、次の位置の変更か、`flush`。 */
+  saveFailed(error: AppError): void;
+  /** 位置の保存に成功した。保存の失敗の知らせが残っていれば、消す。 */
+  saved(): void;
 }
 
 export interface ReaderService {
@@ -64,6 +78,11 @@ export interface ReaderService {
   close(): Promise<Result<void, AppError>>;
   /** いまの設定を、エンジンへ渡す（設定や OS の外観が変わったとき）。エンジンがまだなければ、何もせず成功する。 */
   applySettings(): Promise<Result<void, AppError>>;
+  /**
+   * 終了時の保存依頼に応える。保留中の位置を保存して、結果を返す（失敗なら、その `AppError`）。
+   * 本が開いていなければ、何もせず成功する。
+   */
+  flush(): Promise<Result<void, AppError>>;
 }
 
 export interface ReaderServiceDeps {
@@ -89,6 +108,8 @@ export function createReaderService({
   let engine: ReaderEngine | null = null;
   /** いま開いている本の通知を、聞くのをやめる関数。本が開いていなければ `null`。 */
   let stopListening: (() => void) | null = null;
+  /** いま開いている本の、位置の保存。本が開いていなければ `null`。 */
+  let saver: PositionSaver | null = null;
   /** `open`・`close` を、呼んだ順に1つずつ動かすための列。末尾は、最後に動いた呼び出しが終わる約束。 */
   let queue: Promise<void> = Promise.resolve();
 
@@ -111,6 +132,7 @@ export function createReaderService({
     switch (event.type) {
       case 'relocate':
         sink.relocated(event.relocation);
+        saver?.onRelocate(event.relocation);
         break;
       case 'section-change':
         sink.sectionChanged(event.section);
@@ -124,11 +146,17 @@ export function createReaderService({
     }
   }
 
-  /** 聞くのをやめ、書き込み先に知らせ、エンジンを閉じる。エンジンの例外は、失敗にして返す（片付けは済んでいる）。 */
+  /**
+   * 聞くのをやめ、保留中の位置を保存し、書き込み先に知らせ、エンジンを閉じる。
+   * エンジンの例外は、失敗にして返す（片付けは済んでいる）。位置の保存の失敗は、書き込み先で知らせ、先へ進む。
+   */
   async function closeNow(): Promise<Result<void, AppError>> {
     if (stopListening !== null) {
       stopListening();
       stopListening = null;
+      const closing = saver;
+      saver = null;
+      await closing?.flush();
       sink.closed();
     }
     if (engine === null) return ok(undefined);
@@ -164,11 +192,16 @@ export function createReaderService({
       else pending.push(event);
     });
 
+    // 保存した位置があれば、前回の位置として渡す。検査と復元は、アダプタの仕事（§5.4「位置の復元」）
+    const lastLocation = userData.value.position?.cfi;
     let opened: Result<EngineOpened, AppError>;
     try {
       // 設定は、開く前に渡す（最初の表示から、設定どおりに出る。アダプタは、開く本のために、設定を覚えている）
       await target.applySettings(renderSettings());
-      opened = await target.open(ports.storage.bookUrl(bookId));
+      opened = await target.open(
+        ports.storage.bookUrl(bookId),
+        lastLocation === undefined ? undefined : { lastLocation },
+      );
     } catch (error) {
       stop();
       return err(engineFailure(error));
@@ -179,9 +212,25 @@ export function createReaderService({
     }
 
     stopListening = stop;
+    // 開いている最中の通知は、復元の通知（位置の保存の対象でない）。復元中の印をつけたまま、渡し終える
+    const current = createPositionSaver({
+      bookId,
+      storage: ports.storage,
+      clock: () => ports.clock(),
+      onSaved: () => {
+        sink.saved();
+      },
+      onFailure: (error) => {
+        sink.saveFailed(error);
+      },
+    });
+    current.setRestoring(true);
+    saver = current;
     sink.opened(book, opened.value.toc);
     for (const event of pending) forward(event);
+    current.setRestoring(false);
     live = true;
+    if (opened.value.positionRestore === 'failed') sink.restoreFailed();
     return ok({
       book,
       toc: opened.value.toc,
@@ -202,10 +251,15 @@ export function createReaderService({
     }
   }
 
+  function flushNow(): Promise<Result<void, AppError>> {
+    return saver === null ? Promise.resolve(ok(undefined)) : saver.flush();
+  }
+
   return {
     element: () => engineOf().element(),
     open: (bookId) => serialize(() => openNow(bookId)),
     close: () => serialize(closeNow),
     applySettings: applyNow,
+    flush: () => serialize(flushNow),
   };
 }
