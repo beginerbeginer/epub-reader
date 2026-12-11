@@ -124,9 +124,8 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     assert.deepEqual(filesMatching(e2e, TEST_ONLY_NAME, 'renderer/'), []);
   });
 
-  // M1-05c：本を表示する、確認用のページ（e2e-host）と、本の置き場の仮実装（testDataRoot）。
-  // どちらも、試験用ビルドにだけ入る。本番に残ると、本番のアプリが、試験のための入り口と、
-  // 試験のための本の置き場を持つことになる。
+  // M1-05c：本を表示する、確認用のページ（e2e-host）。試験用ビルドにだけ入る。
+  // 本番に残ると、本番のアプリが、試験のための入り口を持つことになる。
   test('確認用のページ（e2e-host）は、試験用ビルドの renderer にだけ出力される', () => {
     assert.ok(
       filesUnder(e2e).includes('renderer/adapters/foliate/e2e-host.html'),
@@ -157,8 +156,10 @@ describe('ビルドの種類：本番のバンドルから、試験用の仕掛�
     );
   });
 
-  test('本の置き場の仮実装（testDataRoot）は、試験用ビルドの main にだけある', () => {
-    assert.deepEqual(filesMatching(e2e, /testDataRoot/), ['main/index.js']);
+  // M2-04：M1-05c が入れた、試験用ビルドだけの仮の本の置き場（testDataRoot）を、取り除いた。試験用ビルドも、本番と同じ、
+  // 有効世代（active.json が指す世代）を使う。仮の置き場が、どちらのバンドルにも、戻ってきていないことを見張る。
+  test('仮の本の置き場（testDataRoot）は、試験用ビルドにも、本番ビルドにも、残っていない', () => {
+    assert.deepEqual(filesMatching(e2e, /testDataRoot/), []);
     assert.deepEqual(filesMatching(production, /testDataRoot/), []);
   });
 

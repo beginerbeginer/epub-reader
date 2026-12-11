@@ -58,11 +58,11 @@ epub-reader/
 │  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
 │  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
-│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
+│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）。起動時に開いた結果を持つ部品（data-folder-holder.ts。§7.1）
 │  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
-│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
+│  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
 │  ├─ preload/
 │  │  ├─ index.ts               `window.readerApi` を公開する（contextBridge。Electron とつなぐ部分だけ。§6.3）
 │  │  └─ reader-api.ts          窓口の中身 `createReaderApi(deps)`（Electron を import しない。§6.3）
@@ -847,6 +847,53 @@ interface ReaderApi {
 
 1 を 2 より前にする理由：単一インスタンスのロックのファイル（`SingletonLock`・`SingletonSocket`・`SingletonCookie`）は、そのときの `userData` の中に作られる（SP-07a で確認。`docs/spikes/SP-07a.md`）。切り替えがあとだと、試験が、製品のデータフォルダにロックを作る。製品のアプリが動いているあいだは試験が始まらず、試験が製品のデータフォルダにファイルを書く。切り替えを先にすれば、ロックが試験用のフォルダごとに取られ、製品と試験、試験どうしを、同時に動かせる。
 
+#### データフォルダを開く（M2-04）
+
+起動の順序の 4 の「データフォルダの検証と回収」（§8.5）を、`src/main/index.ts` に配線する。開く処理と、結果を持つ状態は、Electron に依存しない部品 `src/main/storage/data-folder-holder.ts` に置く（試験は、Electron なしで動かせる）。
+
+```ts
+type DataFolderState =
+  | { readonly kind: 'pending' }                                  // まだ開いていない（開いている途中も）
+  | { readonly kind: 'open'; readonly opened: OpenedDataFolder }  // 開けた（検証が通り、回収もすんだ。§8.1）
+  | { readonly kind: 'unavailable'; readonly error: AppError };   // 開けなかった
+
+interface DataFolderHolder {
+  /** いまの状態。 */
+  readonly state: () => DataFolderState;
+  /**
+   * 有効世代のフォルダ（`OpenedDataFolder.generationRoot`）。`open` でないときは、例外を投げる。
+   * プロトコルの `dataRoot`（§7.3）に、そのまま渡す。
+   */
+  readonly generationRoot: () => string;
+  /**
+   * データフォルダを開き（`openDataFolder`。§8.1・§8.5）、結果を持つ。何度呼んでも、開くのは 1 回だけ（同時に呼んでも）。
+   * 失敗は、例外にせず、`unavailable` にする。
+   */
+  readonly open: () => Promise<DataFolderState>;
+}
+
+declare function createDataFolderHolder(options: {
+  root: string;                                   // `<userData>/ReaderData`
+  appVersion: string;                             // `meta.json` の `appVersion`
+  open?: typeof openDataFolder;                   // 既定は `openDataFolder`。試験が、失敗を起こすために差し替える
+  onUnexpectedError?: (error: unknown) => void;   // `open` が例外を投げたとき、元の例外を渡す（main の記録のため）
+}): DataFolderHolder;
+
+/** 開けなかったことの、標準エラーへ書く 1 行（改行で終わる）。`code` と `detail` だけで、パスは入らない。 */
+declare function describeUnavailable(error: AppError): string;
+```
+
+- **配線：** 準備完了後に、`installSecurity` → `installAppProtocol`（`dataRoot` は `holder.generationRoot`）→ IPC の登録 → `await holder.open()` → ウインドウ作成。`root` は `data-layout.ts` の `dataRootPath(app.getPath('userData'))`（`<userData>/ReaderData`）、`appVersion` は `app.getVersion()`。ウインドウは、開けても、開けなくても、作る。
+- **開けたとき：** `state()` が `open`。`generationRoot()` が、有効世代のフォルダ（`ReaderData/sets/<世代ID>`）を返す。プロトコルの `book`・`cover` は、そこから `books/<bookId>/…` を読む（§7.3）。`opened`（索引の内容〔`library`〕と、回収の件数）は、IPC の処理（M2-08e・M2-10）が、必要なときに読む。
+- **開けなかったとき：** `state()` が `unavailable`。`error` は、`openDataFolder` の失敗のまま（`IO`〔`detail`：`ACTIVE_INVALID` など〕・`SCHEMA_UNKNOWN`・`DISK_FULL`・`PERMISSION_DENIED`）。利用者のデータには、何も書かず、何も消さない（`openDataFolder` の決まり。§8.5）。アプリは、起動する。`generationRoot()` は例外を投げ、`book`・`cover` は 503 になる（§7.3）。標準エラーへ、`describeUnavailable(error)` の 1 行を書く（`データフォルダを開けなかった：IO（ACTIVE_INVALID）` のような形）。復元を案内する画面は、ここでは作らない（バックアップと復元〔M5〕と、画面〔M3〕が足す。基本設計§6.4）。IPC の処理（M2-07〜M2-10）は、`holder.state()` が `unavailable` のとき、`error` を、そのまま失敗として返す（決め。処理を作るタスクが守る）。
+- **予期しない例外：** `openDataFolder` は、失敗を `Result` で返し、例外を投げない作りだが、投げたとき（`fs` の想定外の失敗など）も、起動を止めない。`unavailable`（`error`：`{ code: 'IO', detail: 'データフォルダを開く処理で、予期しない例外が起きた' }`。元のメッセージは入れない）にして、元の例外を `onUnexpectedError` に渡す（main は、標準エラーへ書く）。
+- **あえてやらなかったこと：**
+  - 開けなかったとき、アプリを終了すること。復元の案内（基本設計§6.4）は、アプリの中でしかできない。終了すると、利用者は、壊れたデータを前にして、何もできない。
+  - 開けなかったとき、新しい世代を作って、先へ進むこと。壊れた索引のまま新しい世代へ移ると、利用者の本が、どこにあるか分からなくなる（§8.1）。
+  - 開く処理を、ウインドウの作成のあとに回すこと。「新規操作を受け付ける前に、有効世代・索引を検証する」（基本設計§6.4）。画面が先に出ると、画面からの IPC が、検証の前に届く。
+  - `generationRoot` を、起動のときに 1 回だけ読んで、プロトコルに値で渡すこと。世代が替わる（復元。M5）ので、プロトコルは、要求のたびに、いまの有効世代を読む（§7.3）。
+  - 開いたあとの状態を、書き換えられるようにすること（開き直す・閉じる）。復元による世代の切り替えは、M5 が、必要な形で足す。
+
 #### 試験用ビルド
 
 実Electronの試験は、本番とは別の「試験用ビルド」を起動する。
@@ -856,13 +903,13 @@ interface ReaderApi {
 | 作り方 | `pnpm build:e2e`（`electron-vite build --mode e2e`）。出力は `out-e2e/`。出力先は、ビルドのモードで決まり、`electron.vite.config.ts` に置く（本番は `out/`、`e2e` は `out-e2e/`。3つのプロセスとも絶対パス）。本番の `pnpm build` と出力先を分け、試験用ビルドを `.app` に入れてしまわないようにする。コマンドラインの `--outDir` に相対パスは渡さない：electron-vite 6.0.0 は、相対パスを renderer だけ、その root（`src/renderer`）から解決し、`src/renderer/out-e2e/` に出てしまう（SP-07a の試験①が、画面が出ないことで見つけた。検査は `scripts/build-modes.test.ts`） |
 | ビルド時の定数 | `__READER_TEST_HOOKS__`（真偽値）。`electron.vite.config.ts` が、main の `define` で、`--mode e2e` のときだけ `true`、ほかは `false` にする。試験用の仕掛け（`src/main/test-hooks/`）は、`if (__READER_TEST_HOOKS__) { … }` の中からだけ呼ぶ。本番では `false` に置き換わり、その中身と、呼ばれなくなった仕掛けのコードが、バンドルから消える |
 | 確認用のページ | 試験用ビルドだけに入る、本を表示するページ。`src/renderer/adapters/foliate/e2e-host.html`・`e2e-host.ts`（foliate-js を import してよい場所に置く。§3.1 D-04）。`electron.vite.config.ts` が、`--mode e2e` のときだけ、renderer の入り口に足す。出力は `out-e2e/renderer/adapters/foliate/e2e-host.html`、アプリからは `app://ui/adapters/foliate/e2e-host.html?book=<bookId>`。本番のウインドウは、これまでどおり `app://ui/index.html` を開き、試験が、このページへ移る（遷移の判定は、自アプリ（`app://ui/…`）への遷移を許すので止まらない）。ページは、`fetch('app://book/<bookId>')` で本を取り、`<foliate-view>` で開く。状態は `data-testid="host-status"` の `data-state`（`loading`・`ready`・`error`。`error` のときは本文に理由）。試験が操作するための入り口は、`globalThis.e2eHost` の `view`（`<foliate-view>`）と `Overlayer`（foliate-js の `overlayer.js` のもの。注釈の描画の試験が、`draw-annotation` の中で、図形を作るのに使う。M1-05e。型は、同じフォルダの `foliate-js.d.ts` が宣言する。型だけで、実行時のコードは無い）だけ。URL に `csp=<方針>` があれば、その方針を `<meta http-equiv="Content-Security-Policy">` として、`<head>` へ足す（M1-05e。本を開くより前に足す）。`style-src` を、製品の CSP より狭めたときの動きを、実Electronで確かめる試験（SP-05 ⑨）のため。メタ要素の方針は、ヘッダの方針に**重ねて**働くので、緩めることはできず、狭める方向にしか使えない。製品の CSP（§7.2。`csp.ts`）は変えない（CLAUDE.md 6）。このページは試験用ビルドだけに入るので、`csp=` の口も、本番には入らない。アダプタ（M3-06）ができたら、実際の画面を使う試験に置き換えて、取り除く |
-| 本の置き場（仮） | 試験用ビルドだけの `dataRoot`。`src/main/test-hooks/data-root.ts` の `testDataRoot(userData)` が、`<userData>/ReaderData/sets/e2e` を返し、`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で使う。本番では、これまでどおり、`dataRoot` は例外を投げる（M2-03 ができるまで）。試験は、`tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` で、`books/<bookId>/book.epub` を置く（`bookId` は、本のバイト列の SHA-256 の小文字16進。基本設計§7.1）。M2-03・M2-04 が、有効世代（`active.json`）を作ったら、この仮の置き場と、補助の置き方を、有効世代のレイアウトに直す |
+| 本の置き場 | 試験用ビルドも、本番と同じ、有効世代（`active.json` が指す世代。§8.1）のフォルダに、本を置く。試験は、起動したあとで、`tests/e2e/support/book-store.ts` の `placeBook(userDataDir, epubPath)` を呼ぶ。補助は、`ReaderData/active.json` の `generationId` を読んで、`sets/<世代ID>/books/<bookId>/book.epub` に置く（`bookId` は、本のバイト列の SHA-256 の小文字16進。基本設計§7.1）。起動（上の 4）が、ウインドウを作る前に世代を作るので、ウインドウが出たあとなら、世代は、必ずある。置いた本は、`library.json` に載せない（`app://book` は、索引を見ずに、ファイルを返す）。索引に載らない本は、次の起動の回収（§8.5）が消すので、再起動をまたぐ試験は、取り込み（M2-08e の `import:run`）で置く。M1-05c から M2-03 までは、試験用ビルドだけの仮の `dataRoot`（`testDataRoot`。`sets/e2e`）を使っていた。M2-04 で、取り除いた |
 | 止めた記録 | 試験用ビルドだけの、main が止めた・断ったことの記録（§7.2 の `observer`）。`src/main/test-hooks/security-log.ts` の `installSecurityLog(globalThis)` が、記録を、main の `globalThis.__readerSecurityLog`（`SECURITY_LOG_KEY`。列挙されず、書き換えられない）に置き、`observer` を返す。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で、セキュリティの設定に渡す（画面の最初の読み込みより前に作る）。記録は `events()`（古い順の写し）と `clear()` を持ち、数の上限は付けない（上限を超えた分を捨てると、「0件」を確かめる試験が、黙って少なく数えて通ってしまう）。試験は `app.evaluate` で読む：起動の補助の `reader.security.events()`・`clear()`（テスト計画書§2.1）。試験用ビルドでなく、記録が無いときは、補助が、理由つきの例外にする。**記録が数えるのは、main まで届いたものだけ**：CSP や、本文の iframe の sandbox が、main に届く前に止めた攻撃は、入らない（§7.2）。だから、記録が空でも、攻撃が止まったことの証拠にはならず、「0件」の確認は、受け口の側（届いた要求と接続の数）と目印でも行う（SP-05。`docs/spikes/SP-05.md`） |
-| 強制終了の地点 | 試験用ビルドだけの、環境変数 `READER_TEST_CRASH_AT`（`TEST_CRASH_AT_ENV`）が指す地点に来たら、後始末をせずにプロセスを終える仕掛け（テスト計画書§7.1。M2-03c）。地点の名前は、`src/shared/constants.ts` の `CRASH_POINT_NAMES`（7 つ：取り込み 3、削除 1、userdata 1、復元 2）。保存の処理は、地点に来たところで `crashPoint(name)` を呼ぶ。`CrashPoint` 型（`(name: CrashPointName) => void`）と、何もしない `noCrashPoint` は、`src/main/storage/crash-point.ts` に置く（本番にも残る、型と空の関数だけ。環境変数は見ない）。中身の `createCrashPoint(env, kill?)` は `src/main/test-hooks/crash-point.ts`：`READER_TEST_CRASH_AT` が無い・空なら `noCrashPoint`、地点の名前なら、**その地点だけで** `kill` を呼ぶ関数を返す。地点の名前でない値（打ち間違い・大文字・前後の空白）は、`refused`（理由つき）で断る：打ち間違いのまま起動すると、強制終了が起きず、試験が「終わらなかった」ことに気づかないまま、別の結果を確かめてしまうため。`kill` の既定は、`process.kill(process.pid, 'SIGKILL')`（自分に `SIGKILL` を送る）。`exit` の処理も、`before-quit` も、書き込みの続きも、何も走らない。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で `createCrashPoint(process.env)` を呼び、`refused` のときは、`prepareTestBuild` と同じく、理由を標準エラーへ書いて、`EXIT_CODE_TEST_BUILD_MISUSE` で終了する。作った関数を、保存の処理へ渡す。本番は `noCrashPoint` を渡す（配線は M2-04）。地点を、実際の処理の中に置くのは、その処理を作るタスク（M2-08〜M2-10、M5-06）。 |
+| 強制終了の地点 | 試験用ビルドだけの、環境変数 `READER_TEST_CRASH_AT`（`TEST_CRASH_AT_ENV`）が指す地点に来たら、後始末をせずにプロセスを終える仕掛け（テスト計画書§7.1。M2-03c）。地点の名前は、`src/shared/constants.ts` の `CRASH_POINT_NAMES`（7 つ：取り込み 3、削除 1、userdata 1、復元 2）。保存の処理は、地点に来たところで `crashPoint(name)` を呼ぶ。`CrashPoint` 型（`(name: CrashPointName) => void`）と、何もしない `noCrashPoint` は、`src/main/storage/crash-point.ts` に置く（本番にも残る、型と空の関数だけ。環境変数は見ない）。中身の `createCrashPoint(env, kill?)` は `src/main/test-hooks/crash-point.ts`：`READER_TEST_CRASH_AT` が無い・空なら `noCrashPoint`、地点の名前なら、**その地点だけで** `kill` を呼ぶ関数を返す。地点の名前でない値（打ち間違い・大文字・前後の空白）は、`refused`（理由つき）で断る：打ち間違いのまま起動すると、強制終了が起きず、試験が「終わらなかった」ことに気づかないまま、別の結果を確かめてしまうため。`kill` の既定は、`process.kill(process.pid, 'SIGKILL')`（自分に `SIGKILL` を送る）。`exit` の処理も、`before-quit` も、書き込みの続きも、何も走らない。`src/main/index.ts` が、`if (__READER_TEST_HOOKS__)` の中で `createCrashPoint(process.env)` を呼び、`refused` のときは、`prepareTestBuild` と同じく、理由を標準エラーへ書いて、`EXIT_CODE_TEST_BUILD_MISUSE` で終了する。作った関数を、保存の処理へ渡す。本番は `noCrashPoint` を渡す（配線は M2-08e。取り込みの処理を、IPC につなぐ作業で、いっしょに行う）。地点を、実際の処理の中に置くのは、その処理を作るタスク（M2-08〜M2-10、M5-06）。 |
 | 採らなかった案（強制終了の地点） | ① 保存の処理の中に、`if (__READER_TEST_HOOKS__) crashPoint('…')` と直接書く案。地点が増えるたびに、同じ判定を書き、Vitest（定数が定義されない）でも、定義を足す必要がある。判定は `index.ts` の 1 か所に置き、保存の処理には、関数を渡す（注入）。② `process.exit()` で終える案。`exit` の処理が走り、本物の強制終了（電源断・kill）と違うものを試すことになる。③ `process.abort()` で終える案。OS の異常終了の報告が出て、自動の試験を止めることがある（macOS）。`SIGKILL` は、報告が出ず、後始末が走らないことが、確実。 |
 | IPC の処理の差し替え | 試験用ビルドだけの、IPC の処理を、試験が差し替える仕掛け（M2-05c2）。`src/main/test-hooks/ipc-handlers.ts` の `installIpcTest(globalThis, production)` が、**すべての経路**に処理を登録するための `handlers` と、`onUnexpectedError` を返す。登録する処理は、呼ばれると、①入力を `calls` に記録し、②試験が差し込んだ動き（`behaviors[経路名]`）があれば、その動き（`ok`：値を返す、`fail`：失敗の `Result` を返す、`throw`：例外を投げる）、なければ本番の処理（`production`）を呼び、③どちらもなければ `IO`（`detail`：`試験用ビルド：この経路の処理は、まだない`）の失敗を返す。試験の入り口は、main の `globalThis.__readerIpcTest`（`IPC_TEST_KEY`。列挙されず、書き換えられない）：`behaviors`（経路名 → 動き。試験が `app.evaluate` で差し込む）、`calls`（処理に届いた呼び出し `{ channel, input }`。古い順。送信元・引数・入力の検証で止まった呼び出しは入らない）、`errors`（`onUnexpectedError` が受けた `{ channel, message }`）。`src/main/index.ts` の `setUpIpc` が、`__READER_TEST_HOOKS__` が真のときだけ、本番の処理（いまは空）を渡して作り、`registerIpc` に渡す（本番のビルドでは、定数が偽に置き換わり、仕掛けは、バンドルから消える）。関数でなく、動きの名前を差し込む作りなのは、`app.evaluate` に渡す関数は、文字列にされて main に送られ、外の変数が見えないため |
 | 採らなかった案（IPC の処理の差し替え） | ① 試験が、`ipcMain.handle` で直接登録する案：`registerIpc` を通らないので、送信元の検査と入力の検証が、本物の配線で確かめられない（M2-05c1 の試験は、窓口だけを確かめるために、この方法を使う）。② 試験用ビルドだけが、本番の経路とは別の経路（`test:echo` など）を登録する案：経路の契約（§6.2）に、本番に残らない経路を足すことになり、`registerIpc` が `IPC_INVOKE_CHANNELS` だけを登録する作りも崩れる。③ 試験用の処理が、本番の処理を、常に上書きする案：M2-07 以降の、本番の処理を通す実Electronの試験が、試験用の処理に置き換わってしまう。差し替えは、試験が、その試験の中で、経路を指して行う（差し込まなければ、本番の処理が動く）。 |
-| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前と `testDataRoot` が1つもなく、試験用のバンドルにはあることを確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。IPC の処理の差し替えの置き場所（`__readerIpcTest`）と、仕掛けの関数（`installIpcTest`）も、本番のバンドルに 1 つもなく、試験用の `main/index.js` にだけあることを確かめる（M2-05c2）。配布物の側の検査は、PKG で足す（M3-18） |
+| 本番に残らないことの検査 | `scripts/build-modes.test.ts` が、本番と試験用の2つをビルドし、本番のバンドルに `READER_TEST_` で始まる名前が1つもなく、試験用のバンドルにはあることを確かめる。M2-04 で取り除いた、仮の置き場（`testDataRoot`）が、どちらのバンドルにも無いことも確かめる。本番の renderer の出力に、確認用のページ（`e2e-host`）が無く、試験用の出力にはあることも確かめる。止めた記録の置き場所（`__readerSecurityLog`）と、記録の関数（`installSecurityLog`・`createSecurityLog`）も、本番のバンドルに1つもなく、試験用の `main/index.js` にだけあることを確かめる（M1-05d。`pnpm test:scripts`）。IPC の処理の差し替えの置き場所（`__readerIpcTest`）と、仕掛けの関数（`installIpcTest`）も、本番のバンドルに 1 つもなく、試験用の `main/index.js` にだけあることを確かめる（M2-05c2）。配布物の側の検査は、PKG で足す（M3-18） |
 | 起動の条件 | `READER_TEST_USER_DATA` が、空でない絶対パスでなければ、データフォルダに何も触れずに、標準エラーへ理由を書いて、終了コード 64（`EXIT_CODE_TEST_BUILD_MISUSE`）で終了する。最初の案は「環境変数があれば切り替える」だった。それだと、指定を忘れた試験が、既定のデータフォルダ（製品や開発のデータ、または Electron 共通の置き場所）を使ってしまう。試験用ビルドは、製品のデータを読み書きできない作りにする |
 | 採らなかった案 | 環境変数だけで切り替える仕掛けを、本番にも残す案。本番のアプリが、環境変数ひとつで、データの置き場所を変えられてしまう。ビルド時の定数にして、本番のバンドルから消した |
 | 採らなかった案（止めた記録） | 記録を、ファイルや IPC で、main の外へ出す案。本番に残る仕掛け（IPC の経路）が増える。記録は main の配列だけに置き、試験が `app.evaluate` で読む。置き場所の名前を `READER_TEST_` で始める案も採らなかった：その接頭辞は、環境変数の名前の決まりで、本番に出てはならない名前の目印（`scripts/build-modes.test.ts`）。ここは globalThis のキー |
@@ -955,6 +1002,7 @@ F-03 を、本物の経路（`app://book` → foliate-js → `blob:` の iframe�
 declare function registerAppScheme(protocol: Pick<Electron.Protocol, 'registerSchemesAsPrivileged'>): void;
 /**
  * 準備完了後に呼ぶ（§7.1 の 4）。dataRoot は、有効世代のフォルダ（ReaderData/sets/<世代ID>）を返す。
+ * 実体は、`DataFolderHolder.generationRoot`（§7.1。M2-04）。開けていないとき（開く前・開けなかったとき）は、例外を投げる。
  * 世代が替わる（復元）ので、要求のたびに呼ぶ。
  */
 declare function installAppProtocol(
@@ -981,7 +1029,7 @@ declare function createAppRequestHandler(ctx: {
   5. `ui` は、区切りが0個（`app://ui/`。ルート自身）なら 404。`book`・`cover` は、区切りが1個で、bookId の規則（§4.1。`BOOK_ID_PATTERN`）に合わなければ 400。合えば、`books/<bookId>/book.epub`（`cover` は `books/<bookId>/cover.<拡張子>`）を、`dataRoot()` の下の相対パスにする。
   6. `fs.realpath` で、ルートと対象の、シンボリックリンクを解決し、解決した対象が、解決したルートに `path.sep` を足したもので始まらなければ 403。ルートも解決して比べるのは、ルートがシンボリックリンクの下にあるとき、解決していないルートと比べると、正しい要求を 403 にしてしまうため（macOS では `/var` が `/private/var` への別名で、`os.tmpdir()` もそこを通る）。読むのは、解決したあとのパス。
   7. ファイルでなければ（ない、フォルダ、リンクが切れている・ループ、名前が長すぎる）404。
-  - `dataRoot()` が例外を投げたら 503（データフォルダが使えない。起動の途中や、案内画面のとき）。上のどれでもない読み取りの失敗は 500。応答の本文に、パスや例外の文面は入れない。
+  - `dataRoot()` が例外を投げたら 503（データフォルダが使えない。開けなかったとき〔§7.1〕や、案内画面のとき）。上のどれでもない読み取りの失敗は 500。応答の本文に、パスや例外の文面は入れない。
 - 応答：`Content-Type`（下の表）、`Content-Length`、`X-Content-Type-Options: nosniff`、§7.2 のCSP。エラーの応答（`text/plain; charset=utf-8`）にも同じヘッダを付ける。HEAD は、本文なしで、同じヘッダを返す。
 
 | 経路・拡張子 | Content-Type |
@@ -1036,7 +1084,7 @@ preload の側（M2-05c1）：画面が登録した保存の処理（`lifecycle.
 
 - **ファイルの置き場所：** `data-layout.ts`（名前とパスの組み立て）、`data-files.ts`（保存ファイルの型と検査）、`data-folder.ts`（`openDataFolder`）。
 - **名前：** `active.json`・`sets/`・`work/`（取り込み・復元の作業領域。基本設計§6.4。データフォルダと同じボリュームに置くため、`ReaderData/` の直下。起動時に、中身を消す〔§8.5 の 3。M2-03b〕）。世代の中は、`meta.json`・`library.json`・`settings.json`・`books/<bookId>/`・`userdata/<bookId>.json`。
-- **世代のフォルダは、`GenerationId` の規則（§4.1）に合う名前だけ。** 規則に合わない名前（Finder が作る `.DS_Store`、利用者が置いた別のフォルダ、試験用ビルドの仮の世代 `e2e`〔§7.1〕）は、世代と見なさない。
+- **世代のフォルダは、`GenerationId` の規則（§4.1）に合う名前だけ。** 規則に合わない名前（Finder が作る `.DS_Store`、利用者が置いた別のフォルダ）は、世代と見なさない。
 - **保存ファイルの形：** §4.5 のとおり。JSON は、インデント 2 で書き、末尾に改行を付ける（利用者が Finder で見ても読める）。型は `ActiveFile`・`MetaFile`・`LibraryFile`（`{ schemaVersion, books: Book[] }`）。検査は、`parseActiveFile`・`parseMetaFile`・`parseLibraryFile`・`parseBook`。どれも、信頼できない入力として、`unknown` を受け、型・範囲・形を調べ、既知の項目だけを持つ新しいオブジェクトを返す（知らない項目は、捨てる）。失敗は `ValidationError` で、`detail` に、どの項目かの種類だけを書く（値は入れない）。
 - **`parseBook` の規則：** `id` は `parseBookId`。`title`・`originalFileName` は文字列（空でもよい）。`authors` は文字列の配列。`language` は文字列か `null`。`pageProgressionDirection` は `ltr`・`rtl`・`default`。`coverPath` は `null`、または `books/<id>/cover.<拡張子>`（`<id>` は、その本の `id`。拡張子は `COVER_EXTENSIONS`）。`fileSize` は 0 以上の安全な整数。`importedAt` は `IsoDateTime`、`lastOpenedAt` は `IsoDateTime` か `null`。`parseLibraryFile` は、同じ `id` が 2 件あれば断る。
 - **版の検査（`schemaVersion`）：** 整数で、1 以上。`SCHEMA_VERSION`（§13）より大きければ、`SCHEMA_UNKNOWN`（アプリが知らない版。形も知らないので、ほかの項目は見ない）。それ以外で、`SCHEMA_VERSION` より小さい版は、移行（§8.7）の対象。初版は版 1 だけで、移行は 0 件なので、いまは起きない。
