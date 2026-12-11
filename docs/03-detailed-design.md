@@ -1238,6 +1238,8 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 | 9 | レイアウト：`rendition:layout` が package で `pre-paginated`、または spine の `itemref` の `properties` に `rendition:layout-pre-paginated` が1つでもある | `FIXED_LAYOUT` |
 | 10 | 書誌（タイトル、著者、言語、ページ進行方向、表紙）を読む。表紙は `properties="cover-image"` の項目 | 欠落は正常として扱う |
 
+3 の「ZIPとして開ける」は、まず、ファイルの先頭の 4 バイトが ZIP の署名（`PK\x03\x04`）かで分ける（M2-07a の決め。拒否用の本 F-11〔docs/05 §3.10〕の期待値は、これに従う）。署名がない（PDF など、ZIP でないファイル。空のファイルも）ときは `NOT_EPUB`（基本設計§7.1「非対応形式」）。署名はあるが、ZIP として開けない（途中で切れている、中央ディレクトリが壊れている）ときは `CORRUPT`（同「EPUBが破損している」）。署名があるだけでは、ZIP とは決めない。
+
 ### 9.3 保護の判定
 
 | 条件 | 判定 |
