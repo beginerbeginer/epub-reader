@@ -24,6 +24,8 @@ import type {
   WritingAxis,
 } from '../../application/ports/reader-engine.ts';
 import { buildBookStyles } from './book-styles.ts';
+import { createChapterTitles } from './chapter-titles.ts';
+import type { ChapterTitles } from './chapter-titles.ts';
 import {
   axisOfWritingMode,
   causeOfReason,
@@ -47,7 +49,8 @@ import { readThemeTokens } from './theme-tokens.ts';
 // foliate-js を import してよいのは、このフォルダだけ（CLAUDE.md 5）。
 //
 // このファイルが受け持つのは、入れ物・開く・閉じる・購読・位置の通知・章の通知（M3-06a）と、移動・位置の復元・操作の順序
-// （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）、表示方式（flow）と縦書きのスクロール固定（M3-06c-2）。
+// （M3-06b）、本文の色・文字の大きさ・行間・余白（M3-06c-1）、表示方式（flow）と縦書きのスクロール固定（M3-06c-2）、
+// 章名の決めかた（M3-06f。決める部品は chapter-titles.ts）。
 // 本文の安全（06d）は、続く子のイシューで足す。それまでは、呼ぶと例外を投げる。注釈と検索（R2・R3）も同じ。黙って何もしない
 // 実装にすると、作り忘れに気づけない。
 
@@ -176,6 +179,11 @@ export class FoliateEngine implements ReaderEngine {
   /** いま表示している（または、開いている最中の）`<foliate-view>`。閉じると `null`。 */
   #view: FoliateViewElement | null = null;
   /**
+   * 章名を決める道具（詳細設計§5.4「章名」）。本（`<foliate-view>`）ごとに作り、その `view` に結びつけて持つ。閉じた本の道具は、
+   * `view` が捨てられれば、ともに捨てられる（閉じたあとに、前の本の目次が残らない）。目次を引く道具が足りない本には、無い。
+   */
+  readonly #titles = new WeakMap<FoliateViewElement, ChapterTitles>();
+  /**
    * いま動いている操作。位置の通知の `cause` を決める手がかり（`causeOfReason`）。操作は、1つずつ動く（`#serialize`）ので、
    * 1つだけ持てばよい。本を開く操作と、頁めくり・章の移動の操作だけが、これを変える。移動（`goTo*`）は、変えない（`idle`）。
    */
@@ -247,6 +255,9 @@ export class FoliateEngine implements ReaderEngine {
     let failure: AppError;
     try {
       await view.open(bookUrl);
+      // 章名の道具は、最初の位置の通知（`view.init` が起こす）より前に作る
+      const titles = await createChapterTitles(view.book);
+      if (titles !== null) this.#titles.set(view, titles);
       // renderer は、`view.open` が作る。`foliate-view` 自身の聞き手（`lastLocation` を更新する）が、すでに付いているので、
       // これから付ける聞き手は、それより後に動く（詳細設計§5.4）
       this.#listen(view);
@@ -515,7 +526,8 @@ export class FoliateEngine implements ReaderEngine {
   /**
    * 位置の通知。paginator の `relocate`（`reason` を持つ）を聞き、位置は、そのとき `view.lastLocation` から読む。
    * 閉じた `view` から届いたものと、仮の通知（割合が有限でない。SP-00）は、捨てる。
-   * 保存する位置は、いま見えている範囲の始点（詳細設計§5.4「保存する位置」）。
+   * 保存する位置は、いま見えている範囲の始点（詳細設計§5.4「保存する位置」）。章名は、その始点にある目次の項目の名前
+   * （同「章名」）。
    */
   #onRelocate(view: FoliateViewElement, detail: RendererRelocateDetail): void {
     if (view !== this.#view) return;
@@ -526,19 +538,37 @@ export class FoliateEngine implements ReaderEngine {
       CFI.collapse(location.cfi),
       causeOfReason(detail.reason, this.#context),
       detail.index,
+      this.#chapterTitle(view, detail.index, detail.range),
     );
   }
 
   /**
-   * 移動が終わったあとの通知（`jump`）。移動先の始点（`destination`）を、保存する位置にする。進捗・章名・章の番号は、
-   * 移動が終わったあとの `view.lastLocation` から読む。仮の通知のときは、出さない。
+   * 移動が終わったあとの通知（`jump`）。移動先の始点（`destination`）を、保存する位置にする。進捗・章の番号は、移動が
+   * 終わったあとの `view.lastLocation` から読む。章名は、移動先の始点で決める（詳細設計§5.4「章名」）。仮の通知のときは、
+   * 出さない。
    * あえてやらなかったこと：`view.lastLocation.cfi`（見えている範囲）を、そのまま保存すること。移動の最中の `navigation` を
-   * `jump` にすること（`causeOfReason`）。
+   * `jump` にすること（`causeOfReason`）。`view.lastLocation` の章名を使うこと（見えている範囲の終わりで決まるので、
+   * 移動先の章の先頭の頁に、節の見出しが入ると、節の名前になる。#152）。
    */
   #emitJump(view: FoliateViewElement, index: number, destination: Range): void {
     const location = realLocation(view);
     if (location === null) return;
-    this.#publish(location, view.getCFI(index, destination), 'jump', index);
+    this.#publish(
+      location,
+      view.getCFI(index, destination),
+      'jump',
+      index,
+      this.#chapterTitle(view, index, destination),
+    );
+  }
+
+  /** 章 `index` の中の、`position` の始点にある、目次の項目の名前（詳細設計§5.4「章名」）。決められないときは `null`。 */
+  #chapterTitle(
+    view: FoliateViewElement,
+    index: number,
+    position: Range | undefined,
+  ): string | null {
+    return this.#titles.get(view)?.titleAt(index, position) ?? null;
   }
 
   /** 位置の通知を出す。`cfi` が検査に通らないときは、通知の代わりに、`ENGINE` の `error` を出す。 */
@@ -547,6 +577,7 @@ export class FoliateEngine implements ReaderEngine {
     cfiText: string,
     cause: RelocationCause,
     fallbackIndex: number,
+    chapterTitle: string | null,
   ): void {
     const cfi = parseCfi(cfiText);
     if (!cfi.ok) {
@@ -559,7 +590,7 @@ export class FoliateEngine implements ReaderEngine {
         cfi: cfi.value,
         cause,
         progress: location.fraction,
-        chapterTitle: location.tocItem?.label ?? null,
+        chapterTitle,
         sectionIndex: location.section?.current ?? fallbackIndex,
       },
     });

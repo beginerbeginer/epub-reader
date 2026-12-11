@@ -39,7 +39,6 @@ export interface SyntheticLocation {
   fraction?: number;
   cfi: string;
   section?: { current: number; total: number };
-  tocItem?: { label: string };
 }
 
 /** 作り物の通知を出す相手（`<foliate-view>`）の、最小の型。 */

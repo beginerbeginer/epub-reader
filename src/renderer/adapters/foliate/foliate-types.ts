@@ -18,6 +18,12 @@ export interface FoliateTocItem {
 
 export interface FoliateBook {
   toc?: readonly FoliateTocItem[] | null;
+  /** spine の章。`id` は、目次の `href` の、ファイルの部分と突き合わせる（章名の決定。`chapter-titles.ts`）。 */
+  sections?: readonly { id: string }[];
+  /** 目次の `href` を、ファイルの部分と、節の `id` の部分に分ける（`文書.xhtml#id` → `['文書.xhtml', 'id']`）。 */
+  splitTOCHref?(href: string | undefined): readonly string[];
+  /** 目次の項目が指す要素。文書の中に、無ければ `null`。 */
+  getTOCFragment?(doc: Document, id: string | undefined): Element | null;
   /** spine の `page-progression-direction`。指定が無ければ `null`。 */
   dir?: string | null;
   /** 読み込み済みの資源（blob の URL）を解放する。`view.close()` は呼ばない。 */
@@ -30,7 +36,6 @@ export interface FoliateLocation {
   fraction?: number;
   /** いま見えている範囲の範囲CFI。 */
   cfi: string;
-  tocItem?: { label?: string | null } | null;
   section?: { current: number; total: number };
 }
 
@@ -39,6 +44,8 @@ export interface RendererRelocateDetail {
   reason?: string | null;
   /** 章の番号（spine）。 */
   index: number;
+  /** いま見えている範囲（表示している文書の中）。表示している文書が無い作り物の通知には、無い。 */
+  range?: Range;
 }
 
 /** 表示中の章。 */
