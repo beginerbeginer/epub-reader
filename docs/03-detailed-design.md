@@ -73,6 +73,7 @@ epub-reader/
 │     │  ├─ search/             正規化・照合・位置対応（§10）
 │     │  ├─ ordering.ts         並び順（蔵書、注釈）。蔵書は §11.7
 │     │  ├─ book-label.ts       蔵書のカードの文字（著者の行、代替表紙の文字。§11.7）
+│     │  ├─ grid-navigation.ts  カードの並びでの、矢印キーによる選択の移動（§11.8）
 │     │  ├─ markdown.ts         Markdown整形（§12）
 │     │  └─ validation.ts
 │     ├─ application/           ユースケース（§11）
@@ -2092,6 +2093,7 @@ declare function createMemoryPorts(seed?: MemorySeed): Ports;   // UI試験用
 interface MemorySeedBook {
   book: Book;
   epub?: Uint8Array;                        // 本の中身。`bookUrl` が `blob:` の URL にする。なければ、中身が空
+  cover?: { bytes: Uint8Array; mediaType: string };  // 表紙の画像。`coverUrl` が `blob:` の URL にする。なければ、`null`（M3-03c）
   userData?: BookUserData;                  // なければ、空（位置なし・しおりなし・注釈なし）
 }
 
@@ -2107,6 +2109,7 @@ interface MemorySeed {
 **メモリ用のポートの振る舞い**（場所：`src/renderer/adapters/memory/`。データはメモリの中だけで、ファイルには書かない。基本設計§8.1）：
 
 - `StoragePort`：§5.2 の契約のとおり。`loadLibrary` は、蔵書を入れた順に返す（並び替えは UI の側。`domain/ordering.ts`。§11.7）。`bookUrl` は、本ごとに1つの `blob:` の URL（同じ本には同じ URL。媒体の種類は `application/epub+zip`。蔵書にない本は、中身が空）。`deleteBook` は、その本の URL も使えなくする（取得すると失敗する）。`coverUrl` は、常に `null`（表紙の画像は持たない。必要になったタスクで足す）。`exportBackup`・`restoreBackup` は `IO`（バックアップに対応しない）。`dataFolderPath` は、メモリ上であることを示す固定の文字列。
+- `coverUrl`（M3-03c）：`cover` のある本には、本ごとに 1 つの `blob:` の URL（同じ本には同じ URL。媒体の種類は、シードの `mediaType`）。`cover` のない本・蔵書にない本には `null`（`Book.coverPath` は見ない：メモリ用は、パスを持たず、表紙の有無を `cover` で決める）。本を削除（`deleteBook`）すると、その本の本の URL と表紙の URL を、どちらも使えなくする。
 - `importBooks`：`imports` の表のとおりに、結果を返す。`imported` は、蔵書に加わり、空の読書データができる。`duplicate`・`rejected` は、蔵書を変えない。`imported` の本がすでに蔵書にあるときも、蔵書と読書データを変えない（読書データを、空に戻して失わないため）。表にない token と、使い済みの token（1回で無効。§5.3）は `VALIDATION`。1回の呼び出しに、同じ token が2つあるときと、無効な token が1つでも混ざるときも、全体を `VALIDATION` にして、有効な token も使わない。
 - `FilePort`：`pickEpubs`・`pickBackupZip`・`pickSaveTarget` は、利用者が取り消した（`CANCELLED`）。ダイアログの結果を決める仕組みは、使うタスクで足す（M3-04）。`fromDroppedFiles` は、ファイル名を token にする。`writeText` は成功する。
 - `ShellPort`：どちらも成功する。
@@ -2416,7 +2419,7 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 
 | 場所 | 中身 |
 |---|---|
-| `renderer/ui/app.tsx` | `mountApp(container, deps)`：ストア・窓口・設定の反映を組み立て、React の根を作って、`App` を描く。`App`：`uiStore.screen` が `reader` なら `ReaderScreen`。`library`・`data` は、作るタスク（M3-03・M3-16）まで、仮の表示（`data-testid="hello"` の見出し。既存の UI 試験・E2E が、これを目印にしている。M3-03 が、S-01 に置き換えて、試験を直す） |
+| `renderer/ui/app.tsx` | `mountApp(container, deps)`：ストア・窓口・設定の反映を組み立て、React の根を作って、`App` を描く。`App`：`uiStore.screen` が `reader` なら `ReaderScreen`。`library` なら `LibraryScreen`（§11.8。M3-03c）。`data` は、作るタスク（M3-16）まで、仮の表示（`data-testid="data-placeholder"` の見出し）。起動の直後の画面が出たことは、`library-screen` で確かめる（それまで目印にしていた `hello` の見出しは、M3-03c で、蔵書の画面に置き換えた） |
 | `renderer/ui/reader-actions.ts` | `createReaderActions({ stores, readerService, sink })`：画面をまたぐ操作。`openBook`・`backToLibrary` |
 | `renderer/ui/reader-screen.tsx` | `ReaderScreen`：S-02 の骨組み（上部バー、本文の領域、下部の進捗）。画面が出ている間だけ、キー操作（`installReaderKeys`）を受ける（M3-10b） |
 | `renderer/ui/reader-keys.ts` | `installReaderKeys`：`document` の `keydown` を受け、規則（§11.6）で操作を決め、窓口の `move` につなぐ。`keyInputOf`・`keyTargetOf`：イベントと要素から、規則への入力を作る（M3-10b） |
@@ -2694,7 +2697,99 @@ declare function altCoverText(title: string): string;
 - 並び順のキャッシュ・差分の更新：蔵書は、数千冊までを見込む（個人用）。並べ替えは、`n` 回の日時の解釈と、`n log n` 回の比較で、体感に出ない。遅いと分かってから、足す。
 - 著者の名前の整形（空白・全角半角）：取り込みの `tidyBibliography`（§9.8.3）の仕事。画面に出す側で、もう一度整えると、保存された値と、画面の値が食い違う。
 - コードポイントでの切り出し：結合文字・異体字セレクタ・ZWJ の絵文字を割って、代替表紙に、欠けた文字が出る。日本語の書名には、異体字セレクタが付く漢字（葛・辻・吉など）が、ふつうにある。
-- 進捗（％・「未読」）の表示名：進捗の出どころ（読書データか、蔵書か）が決まる M3-03b で決める。
+- 進捗（％・「未読」）の表示名：進捗の出どころ（読書データ。§11.2）が決まった M3-03b のあと、M3-03c で足した（§11.8）。
+
+### 11.8 蔵書の画面（M3-03c）
+
+S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）だけを、窓口（`LibraryService.load`。§11.2）へ返す。本を開く動き（M3-03d）、取り込み（M3-04）、削除（M3-05）は、あとのタスクが足す。
+
+| 場所 | 中身 |
+|---|---|
+| `renderer/domain/book-label.ts`（足す） | `progressLabel`・`progressPercent`（カードの進捗の文字と、棒の長さ） |
+| `renderer/domain/grid-navigation.ts`（新規） | `moveSelection`・`isArrowKey`：矢印キーによる、カードの選択の移動（純粋な規則） |
+| `renderer/ui/messages.ts`（新規） | 蔵書の画面の文言（`LIBRARY_MESSAGES`）と、版が新しいときの案内（`SCHEMA_UNKNOWN_MESSAGE`） |
+| `renderer/ui/library-screen.tsx`（新規） | `LibraryScreen`：S-01 の画面（ツールバー、状態ごとの表示、カードの並び、矢印キー） |
+| `renderer/ui/book-card.tsx`（新規） | `BookCard`：1 冊のカード |
+| `renderer/styles/library.css`（新規） | S-01 の配置と色。色は `var(--color-*)` だけ。`index.css` が読み込む |
+| `renderer/adapters/memory/`（足す） | `MemorySeedBook.cover`（表紙の画像の中身と種類）。`coverUrl` は、`cover` がある本には `blob:` の URL（本ごとに 1 つ。本を削除すると、解放する）、ない本には `null` |
+
+```ts
+// src/renderer/domain/book-label.ts（足す）
+/** カードの進捗の文字。進捗がなければ「未読」。あれば、四捨五入した整数の百分率に `%`（例：0.356 → 「36%」）。 */
+declare function progressLabel(progress: number | undefined): string;
+/** 進捗（0〜1）を、0〜100 の整数の百分率にする（四捨五入。範囲の外は、0 か 100 に丸める）。棒の長さにも使う。 */
+declare function progressPercent(progress: number): number;
+
+// src/renderer/domain/grid-navigation.ts
+type ArrowKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown';
+/** `KeyboardEvent.key` が、4 つの矢印キーのどれかか（大文字・小文字も、そのまま比べる）。 */
+declare function isArrowKey(key: string): key is ArrowKey;
+/** 選択を、矢印キーで動かした先の番号（0 始まり）。`count`：カードの数。`columns`：1 行のカードの数。 */
+declare function moveSelection(
+  index: number,
+  key: ArrowKey,
+  columns: number,
+  count: number,
+): number;
+
+// src/renderer/ui/library-screen.tsx
+interface LibraryScreenProps {
+  stores: Pick<Stores, 'library'>;
+  libraryService: Pick<LibraryService, 'load'>;
+  /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
+  coverUrl: (bookId: BookId) => string | null;
+}
+
+// src/renderer/ui/book-card.tsx
+interface BookCardProps {
+  book: Book;
+  /** 読書位置の進捗（0〜1）。なければ（読書位置のない本）「未読」。 */
+  progress: number | undefined;
+  /** 表紙の画像の URL。表紙のない本は `null`（代替表紙）。 */
+  coverUrl: string | null;
+  /** `Tab` の停止位置か（選んでいるカードだけ）。 */
+  tabStop: boolean;
+  /** フォーカスが入った（`Tab`・クリック・矢印キー）。 */
+  onSelect: () => void;
+  /** ボタン本体。矢印キーで、フォーカスを移すために、画面が持つ。 */
+  buttonRef: Ref<HTMLButtonElement>;
+}
+```
+
+**`moveSelection` の規則**（UI設計書§3.1「選択」、§6.2）：
+
+1. `count` が 0 以下なら、0（選ぶカードがない。呼ぶ側は、カードがあるときだけ呼ぶ）。
+2. `index` は、先に、0〜`count - 1` に収める（選んでいた本が消えたあとの、古い番号）。`columns` は、1 以上の整数に直す（有限でない値と 1 未満は 1、小数は切り捨てる。計算済みのスタイルの読み違いで、0 や `NaN` が来ても、動きが壊れないように）。
+3. `ArrowRight`：1 つ後ろ（最後のカードでは動かない）。`ArrowLeft`：1 つ前（先頭では動かない）。
+4. `ArrowDown`：1 行下の、同じ列（`index + columns`）。それが範囲の外のとき、`index` が最後の行にいれば、動かない。そうでなければ（最後の行が短い）、最後のカードへ動く。
+5. `ArrowUp`：1 行上の、同じ列（`index - columns`）。先頭の行では、動かない。
+6. 結果は、いつも 0〜`count - 1` の整数。
+
+**`LibraryScreen` の作り：**
+
+- **状態の読み方：** `books`・`progress`・`status`・`error` を `libraryStore` から読む。カードの順は `sortBooks(books)`（§11.7）。描き分けは、UI設計書§3.1「S-01 の作り」の、読み込み中・読み込み失敗・0 冊・カードの並び。`status` が `idle` のときも、読み込み中と同じに扱う（起動のとき、`mountApp` が `load` を呼んでから描くので、`idle` は、ふつう見えない）。
+- **［再試行］：** `libraryService.load()` を呼ぶだけ（結果は、`LibrarySink` が、ストアに入れる。§11.2）。待たない。
+- **選択：** 選んでいる本の ID を、画面の中の状態として持つ（`useState`。ストアには置かない：選択は、この画面が出ているあいだだけの、見た目の状態）。選んでいる本がなければ（最初、または、一覧から消えたとき）、先頭のカード。カードにフォーカスが入ったら（`focus`。`Tab`・クリック・矢印キー）、その本を選んだことにする。ロービング tabindex：選んでいるカードだけが `tabindex="0"`、ほかは `-1`（`Tab` で、一覧に入る場所が 1 つになる）。
+- **矢印キー：** 一覧の入れ物（`library-grid`）の `keydown` で受ける。修飾キー（`Cmd`・`Ctrl`・`Alt`・`Shift`）つきは、何もしない。`moveSelection` で動く先を決め、その本を選び、そのカードに `focus()` する（描画を待たない：フォーカスは `tabindex="-1"` のボタンにも移せる）。修飾キーなしの矢印キーは、動かない端でも `preventDefault()` する（一覧を、矢印キーでは、スクロールさせない。端で押すたびに一覧だけが動くと、選択とスクロールがちぐはぐになる。選択が動けば、フォーカスが、見える位置まで、スクロールする）。ほかのキーは、何もせず、受け流す（`Enter` は、ボタンの動きで、クリックになる。M3-03d が、押したときの動きを足す）。
+- **1 行のカードの数：** 一覧の入れ物の、計算済みの `grid-template-columns`（トラックの数）。カードの 1 つめの位置と、2 つめ以降の位置を比べて数える作りにしない（行の折り返しが、CSS の設定と食い違う）。
+- **表紙：** `book.coverPath !== null` のときだけ `coverUrl(book.id)` を呼び、`null` でなければ、画像（`<img src>`。`alt` は空：書名は、すぐ下に書いてある）。画像の読み込みが失敗したら（`error` イベント）、そのカードだけ代替表紙にする（失敗した URL を、カードの中だけで持つ。URL が変われば〔本を入れ直せば〕、もう一度、画像を試す。本を並べ直しても、カードの key〔本の ID〕が同じなら、残る）。
+- **カード（`BookCard`）：** 1 冊分の見た目だけを持つ（ストアも窓口も知らない。状態は、props で受ける）。カード全体が、`<button type="button">` で、中身は、すべて `<span>`（ボタンの中に置けるのは、文字の要素だけ）。表紙の箱・書名・著者・進捗の順。代替表紙と進捗の棒は、`aria-hidden`（書名と進捗の文字の繰り返しなので、読み上げに入れない）。進捗の文字は、`progressLabel`、棒の幅は、`progressPercent`（§11.7）。
+- **文言：** `messages.ts` から引く。試験は、文言でなく、`data-testid` と `data-error-code` で見る。
+
+**`App` の組み立て（§11.5）：** `uiStore.screen` が `library` なら、`LibraryScreen` に、`stores`、`libraryService`、`coverUrl: (bookId) => ports.storage.coverUrl(bookId)` を渡す（`unbound-method` を避けるため、関数で包む）。
+
+**あえてやらなかったこと：**
+
+- `messages.ts` に、UI設計書§8 の表の全部を入れること。表にない失敗の種類（`VALIDATION`・`NOT_FOUND`・`CANCELLED`・`IMPORT_REJECTED`）の文言は、決まっていない。通知帯（M3-15）が、表の全体と、表にない種類の扱いを決めるときに、まとめて作る。ここでは、蔵書の画面が使う文言だけ。
+- 選択を `libraryStore` に置くこと。選択は、この画面が出ているあいだだけの、見た目の状態。削除（M3-05）や、本を開く（M3-03d）が、選んだ本の ID を要るなら、そのときに、画面の中から渡す。
+- 矢印キーを、`document` で受けること。一覧の外（ツールバーの入力欄など）の矢印キーを横取りする。一覧の入れ物で受ければ、フォーカスが一覧の中にあるときだけ働く。
+- `Home`・`End`・`PageUp`・`PageDown`・`Cmd+A`（全選択）。UI設計書§6.2 にない。
+- カードの中の `<div>`。ボタンの中に置けるのは、文字の要素（`<span>`）だけ。ブロックの見た目は、CSS（`display`）で付ける。
+- 表紙の読み込みの失敗を、ストアに置くこと。そのカードの見た目だけの状態で、カードの中（`useState`）に持つ。
+- 一覧の仮想化（見えるカードだけを描く）。蔵書は数千冊までを見込む（個人用）。表紙は、画像の遅延読み込み（`loading="lazy"`）にする：画面の外の画像を、先に取りに行かない。
+- 表紙の画像の読み込み中の表示（骨組みの枠など）。表紙の箱の大きさは、縦横比で決まっていて、画像が来ても、動かない。
+- 失敗の案内に、失敗の種類ごとの文言（`IO`・`PERMISSION_DENIED` など）を出すこと。見出しと［再試行］で足りる。版が新しいときだけは、UI設計書§8 が専用の案内を決めている。
+- ツールバーの中身。［取り込む］は M3-04b、［データ管理］は M3-16、絞り込み欄は M4-08 が置く。ここでは、枠だけ。
 
 ## 12. Markdown書き出し
 

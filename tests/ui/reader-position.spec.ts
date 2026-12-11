@@ -292,7 +292,7 @@ test.describe('読書位置の保存と復元（F-03。メモリ用の保存先�
     expect(await visibleParagraphIds(page)).toContain(mark.paragraphId);
 
     await page.evaluate(() => window.readerApp.mounted.actions.backToLibrary());
-    await expect(readerLocators(page).hello, '蔵書の画面に戻る').toBeVisible();
+    await expect(readerLocators(page).library, '蔵書の画面に戻る').toBeVisible();
     expect(await savedCfiOf(page), '閉じるときに、保留中の位置を保存する').not.toBeNull();
 
     expect(await openBook(page)).toStrictEqual({ ok: true });

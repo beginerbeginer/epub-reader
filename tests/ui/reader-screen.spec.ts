@@ -357,7 +357,7 @@ test.describe('S-02 読書の画面', () => {
     }
   });
 
-  test('キーボードの Enter で蔵書へ戻ると、本が閉じ、読書の画面が取り除かれ、蔵書の画面（仮）になる。もう一度開ける @AC-33', async ({
+  test('キーボードの Enter で蔵書へ戻ると、本が閉じ、読書の画面が取り除かれ、蔵書の画面になる。もう一度開ける @AC-33', async ({
     page,
   }, testInfo) => {
     const expected = await loadExpectedBook(page, testInfo);
@@ -370,7 +370,7 @@ test.describe('S-02 読書の画面', () => {
     await expect(ui.back).toBeFocused();
     await page.keyboard.press('Enter');
 
-    await expect(ui.hello).toBeVisible();
+    await expect(ui.library).toBeVisible();
     await expect(ui.screen).toHaveCount(0);
     const afterBack = await page.evaluate(() => {
       const { stores, actions } = window.readerApp.mounted;
@@ -433,7 +433,7 @@ test.describe('S-02 読書の画面', () => {
     await openAndWait(page, expected.title);
     await page.keyboard.press('Tab');
     await page.keyboard.press('Enter');
-    await expect(ui.hello).toBeVisible();
+    await expect(ui.library).toBeVisible();
 
     // エンジンは残っているが、入れ物は、画面から外れている。この間に、設定を変える
     await page.evaluate((fontScale) => {

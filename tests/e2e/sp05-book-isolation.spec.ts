@@ -317,7 +317,7 @@ test.describe('SP-05 悪意のある本の封じ込め @spike', () => {
     }) => {
       await withBeacon(async (beacon) => {
         const reader = await launchReaderApp();
-        await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+        await expect(reader.window.getByTestId('library-screen')).toBeVisible();
         await reader.security.clear();
         const target = `${beacon.origin}/scaffold-window`;
 

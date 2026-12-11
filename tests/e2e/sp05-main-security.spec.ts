@@ -133,7 +133,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
     }) => {
       const reader = await launchReaderApp();
 
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
       expect(reader.window.url()).toBe(APP_UI_ENTRY_URL);
       const page = await reader.window.evaluate(() => {
         const globals = globalThis as unknown as PageGlobals;
@@ -147,7 +147,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
       launchReaderApp,
     }) => {
       const reader = await launchReaderApp();
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
 
       const outcome = await reader.window.evaluate(
         () =>
@@ -220,7 +220,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
       launchReaderApp,
     }) => {
       const reader = await launchReaderApp();
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
 
       const results = await fetchFromPage(
         reader,
@@ -241,7 +241,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
     }) => {
       await withBeacon(async (beacon) => {
         const reader = await launchReaderApp();
-        await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+        await expect(reader.window.getByTestId('library-screen')).toBeVisible();
 
         const outcome = await reader.window.evaluate(async (origin) => {
           const page = globalThis as unknown as PageGlobals;
@@ -281,7 +281,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
     }) => {
       await withBeacon(async (beacon) => {
         const reader = await launchReaderApp();
-        await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+        await expect(reader.window.getByTestId('library-screen')).toBeVisible();
         await recordNavigations(reader);
         const target = `${beacon.origin}/navigate`;
 
@@ -299,10 +299,11 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
           const globals = globalThis as unknown as PageGlobals;
           return {
             href: globals.location.href,
-            hello: globals.document.querySelector('[data-testid="hello"]')?.textContent,
+            libraryScreen:
+              globals.document.querySelector('[data-testid="library-screen"]') !== null,
           };
         });
-        expect(page).toEqual({ href: APP_UI_ENTRY_URL, hello: 'Hello' });
+        expect(page).toEqual({ href: APP_UI_ENTRY_URL, libraryScreen: true });
         expect(beacon.requests(), 'サーバーには、何も届かない').toEqual([]);
       });
     });
@@ -312,7 +313,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
     }) => {
       await withBeacon(async (beacon) => {
         const reader = await launchReaderApp();
-        await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+        await expect(reader.window.getByTestId('library-screen')).toBeVisible();
 
         // 拒否されると、window.open は、その場で null を返す
         const opened = await reader.window.evaluate((origin) => {
@@ -335,7 +336,7 @@ test.describe('SP-05 main のセキュリティ設定と app プロトコル @sp
   test.describe('④ 権限', () => {
     test('通知と位置情報は、要求も確認も拒否される', async ({ launchReaderApp }) => {
       const reader = await launchReaderApp();
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
 
       const outcome = await reader.window.evaluate(async () => {
         const page = globalThis as unknown as PageGlobals;

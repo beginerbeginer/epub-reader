@@ -406,6 +406,63 @@ describe('メモリ用の StoragePort：取り込み・本の URL・そのほか
     expect((await (await fetch(storage.bookUrl(BOOK_B))).arrayBuffer()).byteLength).toBe(0);
   });
 
+  it('coverUrl は、cover のある本に、blob: の URL。同じ本には同じ URL で、取得すると、シードの中身と媒体の種類が返る（M3-03c）', async () => {
+    const png = new Uint8Array([137, 80, 78, 71, 1, 2]);
+    const svg = new Uint8Array([60, 115, 118, 103, 62]);
+    const storage = storageOf({
+      books: [
+        { book: makeBook(BOOK_A), cover: { bytes: png, mediaType: 'image/png' } },
+        { book: makeBook(BOOK_B), cover: { bytes: svg, mediaType: 'image/svg+xml' } },
+      ],
+    });
+
+    const urlA = storage.coverUrl(BOOK_A);
+    const urlB = storage.coverUrl(BOOK_B);
+    if (urlA === null || urlB === null) throw new Error('cover のある本の URL は、null でない');
+    expect(urlA.startsWith('blob:')).toBe(true);
+    expect(storage.coverUrl(BOOK_A)).toBe(urlA);
+    expect(urlB).not.toBe(urlA);
+    expect(new Uint8Array(await (await fetch(urlA)).arrayBuffer())).toStrictEqual(png);
+    expect((await fetch(urlA)).headers.get('content-type')).toBe('image/png');
+    expect(new Uint8Array(await (await fetch(urlB)).arrayBuffer())).toStrictEqual(svg);
+    expect((await fetch(urlB)).headers.get('content-type')).toBe('image/svg+xml');
+  });
+
+  it('coverUrl は、cover のない本と、蔵書にない本に null。本の URL とは別のもの', () => {
+    const storage = storageOf({
+      books: [
+        { book: makeBook(BOOK_A), epub: new Uint8Array([80, 75, 3, 4]) },
+        { book: makeBook(BOOK_B), cover: { bytes: new Uint8Array([1]), mediaType: 'image/png' } },
+      ],
+    });
+
+    expect(storage.coverUrl(BOOK_A)).toBeNull();
+    expect(storage.coverUrl(MISSING)).toBeNull();
+    expect(storage.coverUrl(BOOK_B)).not.toBe(storage.bookUrl(BOOK_B));
+  });
+
+  it('deleteBook は、表紙の URL も、本の URL も、使えなくする（取得すると失敗する。M3-03c）', async () => {
+    const storage = storageOf({
+      books: [
+        {
+          book: makeBook(BOOK_A),
+          epub: new Uint8Array([80, 75, 3, 4]),
+          cover: { bytes: new Uint8Array([1, 2]), mediaType: 'image/png' },
+        },
+      ],
+    });
+    const bookUrl = storage.bookUrl(BOOK_A);
+    const coverUrl = storage.coverUrl(BOOK_A);
+    if (coverUrl === null) throw new Error('cover のある本の URL は、null でない');
+    expect((await fetch(coverUrl)).ok).toBe(true);
+
+    unwrap(await storage.deleteBook(BOOK_A));
+
+    await expect(fetch(coverUrl)).rejects.toThrow();
+    await expect(fetch(bookUrl)).rejects.toThrow();
+    expect(storage.coverUrl(BOOK_A)).toBeNull();
+  });
+
   it('deleteBook は、本の URL も使えなくする（取得すると失敗する）', async () => {
     const storage = storageOf({
       books: [{ book: makeBook(BOOK_A), epub: new Uint8Array([80, 75, 3, 4]) }],
@@ -427,7 +484,8 @@ describe('メモリ用の StoragePort：取り込み・本の URL・そのほか
       bookmarks: [],
       highlights: [],
     };
-    const entry = { book: makeBook(BOOK_A), epub, userData };
+    const cover = { bytes: new Uint8Array([1, 2, 3]), mediaType: 'image/png' };
+    const entry = { book: makeBook(BOOK_A), epub, userData, cover };
     const seed = { books: [entry] };
     const first = createMemoryPorts(seed).storage;
 
@@ -445,15 +503,21 @@ describe('メモリ用の StoragePort：取り込み・本の URL・そのほか
     // シードの書き換えは、すでに作ったものを変えない
     entry.book.title = '書き換えた題名';
     epub[0] = 0;
+    cover.bytes[0] = 0;
     expect(unwrap(await first.loadLibrary()).map((book) => book.title)).toStrictEqual([
       '吾輩は猫である',
     ]);
     expect(new Uint8Array(await (await fetch(first.bookUrl(BOOK_A))).arrayBuffer())).toStrictEqual(
       new Uint8Array([80, 75, 3, 4]),
     );
+    const coverUrl = first.coverUrl(BOOK_A);
+    if (coverUrl === null) throw new Error('cover のある本の URL は、null でない');
+    expect(new Uint8Array(await (await fetch(coverUrl)).arrayBuffer())).toStrictEqual(
+      new Uint8Array([1, 2, 3]),
+    );
   });
 
-  it('coverUrl は常に null。バックアップは対応しない（IO）。dataFolderPath は文字列', async () => {
+  it('cover のない本の coverUrl は null。バックアップは対応しない（IO）。dataFolderPath は文字列', async () => {
     const storage = storageOf();
     expect(storage.coverUrl(BOOK_A)).toBeNull();
     expectCode(await storage.exportBackup({ kind: 'token', token: 't' }), 'IO', 'exportBackup');

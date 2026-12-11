@@ -105,12 +105,12 @@ function runUntilExit(environment: Record<string, string>): Promise<ExitResult> 
 
 test.describe('SP-07a 実Electronの自動起動 @spike', () => {
   test.describe('① ウインドウが開く', () => {
-    test('試験用ビルドを起動すると、ウインドウが1つだけ開き、画面（renderer）に Hello が表示される', async ({
+    test('試験用ビルドを起動すると、ウインドウが1つだけ開き、画面（renderer）に蔵書の画面が表示される', async ({
       launchReaderApp,
     }) => {
       const reader = await launchReaderApp();
 
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
       expect(reader.app.windows()).toHaveLength(1);
       const state = await reader.app.evaluate(({ BrowserWindow }) => ({
         windows: BrowserWindow.getAllWindows().length,
@@ -167,7 +167,7 @@ test.describe('SP-07a 実Electronの自動起動 @spike', () => {
       try {
         const reader = await launchReaderApp();
 
-        await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+        await expect(reader.window.getByTestId('library-screen')).toBeVisible();
       } finally {
         if (before === undefined) delete process.env.ELECTRON_RENDERER_URL;
         else process.env.ELECTRON_RENDERER_URL = before;

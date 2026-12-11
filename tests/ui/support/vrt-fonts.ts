@@ -133,18 +133,31 @@ async function renderedFamilies(
   return [...families].sort();
 }
 
-/**
- * 画面の字が、同梱のフォントだけで描かれていることを、Chromium に聞いて確かめる（`CSS.getPlatformFontsForNode`）。
- * 見るのは、アプリの画面（`appTestId` の入れ物）の字がすべて同梱のゴシックで、本文の字がすべて同梱の明朝であること。
- * 同梱に無い字が OS のフォントに落ちたり、強制が効いていなかったりすると、書体の名前を添えて、落ちる。
- * 本が開いていて、本文の iframe があるときに呼ぶ。
- */
-export async function expectOnlyTestFonts(page: Page, appTestId: string): Promise<void> {
+/** DOM と CSS の CDP のセッションを開き、文書の根を渡して、`use` を動かす。終わったら（失敗しても）セッションを閉じる。 */
+async function withDocument<T>(
+  page: Page,
+  use: (cdp: CDPSession, root: DomNode) => Promise<T>,
+): Promise<T> {
   const cdp = await page.context().newCDPSession(page);
   try {
     await cdp.send('DOM.enable');
     await cdp.send('CSS.enable');
     const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
+    return await use(cdp, root);
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/**
+ * 画面の字が、同梱のフォントだけで描かれていることを、Chromium に聞いて確かめる（`CSS.getPlatformFontsForNode`）。
+ * 見るのは、アプリの画面（`appTestId` の入れ物）の字がすべて同梱のゴシックで、本文の字がすべて同梱の明朝であること。
+ * 同梱に無い字が OS のフォントに落ちたり、強制が効いていなかったりすると、書体の名前を添えて、落ちる。
+ * 本が開いていて、本文の iframe があるときに呼ぶ。本が開いていない画面（蔵書の画面）は、
+ * `expectOnlyTestHostFonts` を呼ぶ。
+ */
+export async function expectOnlyTestFonts(page: Page, appTestId: string): Promise<void> {
+  await withDocument(page, async (cdp, root) => {
     const book = findBookDocument(root);
     if (book === undefined) throw new Error('本文の iframe の文書が見つからない');
 
@@ -155,7 +168,22 @@ export async function expectOnlyTestFonts(page: Page, appTestId: string): Promis
     expect(await renderedFamilies(cdp, book.nodeId, 'html'), '本文の字を描いた書体').toStrictEqual([
       FONTS.mincho.internal,
     ]);
-  } finally {
-    await cdp.detach();
-  }
+  });
+}
+
+/**
+ * 本が開いていない画面（蔵書の画面）の字が、同梱のゴシックだけで描かれていることを、Chromium に聞いて確かめる。
+ * 本文の iframe を探さない（無い）ほかは、`expectOnlyTestFonts` と同じ。
+ *
+ * あえてやらなかったこと：`expectOnlyTestFonts` に、「本文の iframe が無ければ、本文は確かめない」という分岐を足すこと。
+ * 本が開いているはずの試験で、本文が出ていなくても、通ってしまう。呼ぶ側が、どちらを確かめるつもりかを、関数の名前で
+ * 選ぶ。
+ */
+export async function expectOnlyTestHostFonts(page: Page, appTestId: string): Promise<void> {
+  await withDocument(page, async (cdp, root) => {
+    expect(
+      await renderedFamilies(cdp, root.nodeId, `[data-testid="${appTestId}"]`),
+      'アプリの画面の字を描いた書体',
+    ).toStrictEqual([FONTS.gothic.internal]);
+  });
 }

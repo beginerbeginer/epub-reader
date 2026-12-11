@@ -207,7 +207,7 @@ test.describe('取り込みと蔵書の経路（実Electron） @env', () => {
       await writeFile(droppedPath, source.bytes);
       const reader = await launchReaderApp();
       // 画面の読み込みが終わってから、入力欄を足す（読み込みの途中だと、文書が替わって、足した入力欄が消える）
-      await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+      await expect(reader.window.getByTestId('library-screen')).toBeVisible();
       await reader.window.evaluate(() => {
         const page = globalThis as unknown as PageGlobals;
         const input = page.document.createElement('input');
@@ -306,7 +306,7 @@ test.describe('取り込みと蔵書の経路（実Electron） @env', () => {
         seedBrokenDataFolder(root);
         const before = snapshotTree(root);
         const reader = await launchReaderApp({ userDataDir });
-        await expect(reader.window.getByTestId('hello')).toHaveText('Hello');
+        await expect(reader.window.getByTestId('library-screen')).toBeVisible();
         await reader.dialogs.queueOpen({ selected: [source.path] });
 
         const loaded = await loadLibrary(reader);
