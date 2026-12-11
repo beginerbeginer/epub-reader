@@ -15,9 +15,10 @@ import { expect, test, type ReaderApp } from './support/reader-app.ts';
 // ③処理の例外が、画面には固定の文言の失敗として返り、元のメッセージは main の記録にだけ残る、
 // ④main から画面への保存依頼と、画面からの応答が、同じ配線の上を通る。
 //
-// 経路ごとの処理は、まだない（M2-07〜M2-10 が足す）。試験用ビルドだけが、試験が差し込んだ動き（`reader.ipc.setBehavior`）で
-// 処理を差し替える（詳細設計§7.1「IPC の処理の差し替え」）。差し込んだ動きは、本番の処理より優先されるので、
-// あとの工程で、本番の処理が足されても、この試験の結果は変わらない。
+// 経路ごとの処理は、M2-07〜M2-10 が足している最中（M2-08e1 で、`library:load` と `import:*` が入った）。試験用ビルドだけが、
+// 試験が差し込んだ動き（`reader.ipc.setBehavior`）で処理を差し替える（詳細設計§7.1「IPC の処理の差し替え」）。差し込んだ動きは、
+// 本番の処理より優先されるので、この試験は、使う経路すべてに動きを差し込む。あとの工程で、本番の処理が足されても、
+// 結果は変わらない。
 //
 // 試験の名前の `@env` は、特定の AC でなく、画面から main までの配線そのものを確かめる、足場の試験（docs/05 §5.21）。
 //
@@ -42,6 +43,8 @@ const TOKEN_SOURCE = { kind: 'token', token: TOKEN };
 const BOOKMARK = { id: BOOKMARK_ID, cfi: CFI, label: '', chapterTitle: '一', createdAt: AT };
 const POSITION = { cfi: CFI, progress: 0.25, chapterTitle: null, updatedAt: AT };
 
+/** 全経路に差し込む失敗の `detail`（本番の処理の失敗や、検証の失敗と、見分けるため）。 */
+const STUBBED_DETAIL = '試験が差し込んだ失敗';
 /** 例外の経路の、画面に返る固定の文言（src/main/ipc/register.ts の UNEXPECTED_DETAIL と同じ）。 */
 const UNEXPECTED_DETAIL = '処理中に予期しない例外が起きた';
 /** 例外のメッセージに混ぜる目印。画面に出てはならない（パス・内部の名前の代わり）。 */
@@ -282,11 +285,21 @@ test.describe('main への IPC の配線（実Electron） @env', () => {
     launchReaderApp,
   }) => {
     const reader = await launchReaderApp();
+    // 全経路に、失敗を返す動きを差し込む（本番の処理が足された経路でも、同じ形で、処理に届いたことを見るため）
+    for (const call of WINDOW_CALLS) {
+      await reader.ipc.setBehavior(call.channel, {
+        kind: 'fail',
+        error: { code: 'IO', detail: STUBBED_DETAIL },
+      });
+    }
 
     for (const call of WINDOW_CALLS) {
       const result = await callWindowFunction(reader.window, call.name, call.args);
-      // 差し込みがないので、処理は「まだない」失敗を返す。検証が断った（VALIDATION）のではないことを、ここで見る
-      expect(result, call.name).toMatchObject({ ok: false, error: { code: 'IO' } });
+      // 差し込んだ失敗が、そのまま返る。検証が断った（VALIDATION）のではなく、処理に届いたことを、ここで見る
+      expect(result, call.name).toStrictEqual({
+        ok: false,
+        error: { code: 'IO', detail: STUBBED_DETAIL },
+      });
     }
 
     expect(await reader.ipc.calls()).toStrictEqual(
