@@ -1,5 +1,6 @@
 import {
   _electron as electron,
+  expect,
   test as base,
   type ElectronApplication,
   type Page,
@@ -109,6 +110,7 @@ export interface ReaderApp {
     setBehavior(channel: IpcInvokeChannel, behavior: IpcTestBehavior): Promise<void>;
     /**
      * 処理に届いた呼び出し（古い順）。送信元の検査・引数の数・入力の検証で止まった呼び出しは、処理に届かないので、入らない。
+     * アプリが、起動のときに自分で呼ぶ経路（`STARTUP_IPC_CHANNELS`）の呼び出しは、起動の補助が取り除いてある（詳細設計§15）。
      */
     calls(): Promise<IpcTestCall[]>;
     /** main の `onUnexpectedError` が受けた例外（古い順）。画面に返った失敗には、元のメッセージが入らない。ここには、入る。 */
@@ -338,6 +340,49 @@ async function waitForExit(child: ChildProcess): Promise<boolean> {
   });
 }
 
+/**
+ * アプリが、起動のときに、自分で呼ぶ経路（詳細設計§15「起動のときの呼び出し」）。
+ * 画面の組み立て（`mountApp`。詳細設計§11.5）が、起動のとき、蔵書を 1 回読み込む（`library:load`）。
+ * 起動のときに呼ぶ経路が増えたら、ここに足す（足し忘れると、`settleStartupCalls` が、記録の食い違いを示して落ちる）。
+ */
+const STARTUP_IPC_CHANNELS: readonly IpcInvokeChannel[] = ['library:load'];
+
+/** 起動のときの呼び出しが、IPC の処理の記録に入るのを待つ最長の時間。macOS の CI の、起動の直後は遅いことがある。 */
+const STARTUP_CALLS_TIMEOUT_MS = 30_000;
+
+/**
+ * 起動のときの呼び出し（`STARTUP_IPC_CHANNELS`）が、IPC の処理の記録に入るのを待ち、記録から外す。
+ * 起動の直後の画面は、読み込みが終わる前に、補助が返ってくることがあるので、記録の中身を見て待つ（固定の時間は待たない）。
+ * 外すのは、記録の先頭の、起動のときの分だけ。そのあとに入った呼び出し（想定外の呼び出しや、試験が起こした呼び出し）は、残す。
+ * 例外の記録（`errors`）は、触らない。起動のときに処理が投げた例外を、隠さないため。
+ */
+async function settleStartupCalls(reader: ReaderApp): Promise<void> {
+  await expect
+    .poll(
+      async () =>
+        (await reader.ipc.calls())
+          .slice(0, STARTUP_IPC_CHANNELS.length)
+          .map((call) => call.channel),
+      {
+        message: `起動のとき、画面が呼ぶ経路（${STARTUP_IPC_CHANNELS.join('、')}）の呼び出しが、IPC の処理の記録に入りませんでした。起動のときに呼ぶ経路を増やしたなら、STARTUP_IPC_CHANNELS に足してください（詳細設計§15）`,
+        timeout: STARTUP_CALLS_TIMEOUT_MS,
+      },
+    )
+    .toStrictEqual([...STARTUP_IPC_CHANNELS]);
+  await reader.app.evaluate(
+    (_electron, { key, count }) => {
+      const state = (globalThis as unknown as IpcTestHolder)[key];
+      if (state === undefined) {
+        throw new Error(
+          'IPC の処理の差し替えが、main にありません。試験用ビルド（pnpm build:e2e）で起動していますか',
+        );
+      }
+      state.calls.splice(0, count);
+    },
+    { key: IPC_TEST_KEY, count: STARTUP_IPC_CHANNELS.length },
+  );
+}
+
 export const test = base.extend<{
   /** 試験用ビルドを起動する。試験の終わりに、起動したアプリを閉じ、作った一時フォルダを消す（試験が失敗しても）。 */
   launchReaderApp: (options?: LaunchOptions) => Promise<ReaderApp>;
@@ -388,6 +433,7 @@ export const test = base.extend<{
       // いまの設計にない（ダイアログは、画面の操作から開く）
       await installReplacements(app);
       await reader.window.waitForLoadState('domcontentloaded');
+      await settleStartupCalls(reader);
       return reader;
     });
 
@@ -412,4 +458,4 @@ export const test = base.extend<{
   },
 });
 
-export { expect } from '@playwright/test';
+export { expect };

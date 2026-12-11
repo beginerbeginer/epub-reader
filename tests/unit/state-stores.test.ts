@@ -8,9 +8,15 @@ import { DEFAULT_SETTINGS } from '../../src/shared/constants.ts';
 // 形だけのストア（蔵書・注釈・検索）と、6つをまとめて作る createStores（詳細設計§11.3）。
 
 describe('形だけのストア：初期状態', () => {
-  it('libraryStore は、本も絞り込みも取り込み結果も、空で、取り込み中ではない', () => {
-    expect(createLibraryStore().getState()).toStrictEqual({
+  it('libraryStore は、本も進捗も絞り込みも取り込み結果も、空で、読み込んでおらず（idle）、失敗もなく、取り込み中ではない', () => {
+    const { books, progress, status, error, filter, importing, lastImport } =
+      createLibraryStore().getState();
+
+    expect({ books, progress, status, error, filter, importing, lastImport }).toStrictEqual({
       books: [],
+      progress: new Map(),
+      status: 'idle',
+      error: null,
       filter: '',
       importing: false,
       lastImport: null,
