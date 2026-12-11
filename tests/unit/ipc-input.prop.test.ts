@@ -1,8 +1,8 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { BOOK_ID_PATTERN } from '../../src/shared/constants.ts';
-import { IPC_INVOKE_CHANNELS } from '../../src/shared/ipc/channels.ts';
-import { parseIpcInput } from '../../src/shared/ipc/input.ts';
+import { IPC_INVOKE_CHANNELS, IPC_PUSH_CHANNELS } from '../../src/shared/ipc/channels.ts';
+import { parseIpcInput, parseIpcPush } from '../../src/shared/ipc/input.ts';
 
 // IPC の入力の検証の性質（詳細設計§6.4。M2-05a）。例の試験が見落とす入力（深い入れ子、奇妙な値、プロトタイプのない
 // オブジェクト）を、乱数で探す。画面から届く値は、信頼しないので、どんな値でも、例外を投げずに、結果の値で答えることを守る。
@@ -64,6 +64,20 @@ describe('parseIpcInput の性質', () => {
         ]) {
           const result = parseIpcInput(channel, payload);
           if (!result.ok) expect(result.error.detail).not.toContain(secret);
+        }
+      }),
+    );
+  });
+});
+
+describe('parseIpcPush の性質', () => {
+  it('どんな値でも、どの通知でも、例外を投げず、成功か VALIDATION の失敗を返す', () => {
+    fc.assert(
+      fc.property(fc.constantFrom(...IPC_PUSH_CHANNELS), anything, (channel, payload) => {
+        const result = parseIpcPush(channel, payload);
+        if (!result.ok) {
+          expect(result.error.code).toBe('VALIDATION');
+          expect(typeof result.error.detail).toBe('string');
         }
       }),
     );

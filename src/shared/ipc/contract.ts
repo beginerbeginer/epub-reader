@@ -5,7 +5,7 @@ import type { AnnotationId, BookId, BookmarkId, IsoDateTime } from '../types/ids
 import type { ImportOutcome, ImportSource, OpenSource, SaveTarget } from '../types/import.ts';
 import type { Settings } from '../types/settings.ts';
 import type { Bookmark, BookUserData, Highlight, ReadingPosition } from '../types/user-data.ts';
-import type { IpcInvokeChannel } from './channels.ts';
+import type { IpcInvokeChannel, IpcPushChannel } from './channels.ts';
 
 export interface IpcContract {
   'library:load': { input: undefined; output: Book[] };
@@ -43,3 +43,10 @@ export interface IpcContract {
 
 export type IpcInput<C extends IpcInvokeChannel> = IpcContract[C]['input'];
 export type IpcOutput<C extends IpcInvokeChannel> = IpcContract[C]['output'];
+
+/** main から画面への通知の、経路ごとの内容（詳細設計§6.2、§6.4）。 */
+export interface IpcPushContract {
+  'lifecycle:flushRequest': { payload: { requestId: number } };
+}
+
+export type IpcPushPayload<C extends IpcPushChannel> = IpcPushContract[C]['payload'];
