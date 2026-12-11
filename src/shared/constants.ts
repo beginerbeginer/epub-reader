@@ -154,6 +154,12 @@ export const TOKEN_TTL_MS = 60_000;
 export const EXPORT_TITLE_MAX_CHARS = 80;
 
 /**
+ * 代替表紙に描く、書名の先頭の文字数。数える 1 文字は、見た目の 1 文字（書記素クラスター。詳細設計§11.7）。
+ * UI設計書§3.1 の「先頭8文字程度」。値は仮（M3-03c の画像比較で、カードに収まる長さを確かめる）。
+ */
+export const ALT_COVER_TITLE_CHARS = 8;
+
+/**
  * CFI の最大の長さ（UTF-16 の単位。詳細設計§4.1）。保存ファイルと IPC に、巨大な文字列を入れさせない。
  * foliate-js が作る CFI は、数十〜数百文字の見込み【推測】。
  */

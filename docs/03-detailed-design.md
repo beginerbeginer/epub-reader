@@ -71,7 +71,8 @@ epub-reader/
 │     ├─ main.tsx
 │     ├─ domain/                ドメインの規則（純粋関数）
 │     │  ├─ search/             正規化・照合・位置対応（§10）
-│     │  ├─ ordering.ts         並び順（蔵書、注釈）
+│     │  ├─ ordering.ts         並び順（蔵書、注釈）。蔵書は §11.7
+│     │  ├─ book-label.ts       蔵書のカードの文字（著者の行、代替表紙の文字。§11.7）
 │     │  ├─ markdown.ts         Markdown整形（§12）
 │     │  └─ validation.ts
 │     ├─ application/           ユースケース（§11）
@@ -2064,7 +2065,7 @@ interface MemorySeed {
 
 **メモリ用のポートの振る舞い**（場所：`src/renderer/adapters/memory/`。データはメモリの中だけで、ファイルには書かない。基本設計§8.1）：
 
-- `StoragePort`：§5.2 の契約のとおり。`loadLibrary` は、蔵書を入れた順に返す（並び替えは UI の側。`domain/ordering.ts`）。`bookUrl` は、本ごとに1つの `blob:` の URL（同じ本には同じ URL。媒体の種類は `application/epub+zip`。蔵書にない本は、中身が空）。`deleteBook` は、その本の URL も使えなくする（取得すると失敗する）。`coverUrl` は、常に `null`（表紙の画像は持たない。必要になったタスクで足す）。`exportBackup`・`restoreBackup` は `IO`（バックアップに対応しない）。`dataFolderPath` は、メモリ上であることを示す固定の文字列。
+- `StoragePort`：§5.2 の契約のとおり。`loadLibrary` は、蔵書を入れた順に返す（並び替えは UI の側。`domain/ordering.ts`。§11.7）。`bookUrl` は、本ごとに1つの `blob:` の URL（同じ本には同じ URL。媒体の種類は `application/epub+zip`。蔵書にない本は、中身が空）。`deleteBook` は、その本の URL も使えなくする（取得すると失敗する）。`coverUrl` は、常に `null`（表紙の画像は持たない。必要になったタスクで足す）。`exportBackup`・`restoreBackup` は `IO`（バックアップに対応しない）。`dataFolderPath` は、メモリ上であることを示す固定の文字列。
 - `importBooks`：`imports` の表のとおりに、結果を返す。`imported` は、蔵書に加わり、空の読書データができる。`duplicate`・`rejected` は、蔵書を変えない。`imported` の本がすでに蔵書にあるときも、蔵書と読書データを変えない（読書データを、空に戻して失わないため）。表にない token と、使い済みの token（1回で無効。§5.3）は `VALIDATION`。1回の呼び出しに、同じ token が2つあるときと、無効な token が1つでも混ざるときも、全体を `VALIDATION` にして、有効な token も使わない。
 - `FilePort`：`pickEpubs`・`pickBackupZip`・`pickSaveTarget` は、利用者が取り消した（`CANCELLED`）。ダイアログの結果を決める仕組みは、使うタスクで足す（M3-04）。`fromDroppedFiles` は、ファイル名を token にする。`writeText` は成功する。
 - `ShellPort`：どちらも成功する。
@@ -2572,6 +2573,46 @@ declare function readerKeyAction(
 - `isComposing`（変換の途中）を、規則で見ること。変換の途中のキーは、UI層が、規則に渡す前に捨てる（M3-10b）。規則を、DOM のイベントの事情から離しておく。
 - `control` の要素で、矢印キーを使わせないこと。ボタンは矢印キーを使わないので、本文を動かしてよい。矢印キーを使う部品は、`widget` として分ける。
 
+
+### 11.7 蔵書の並び順と、カードの文字（M3-03a）
+
+蔵書の一覧（S-01。UI設計書§3.1）に出す本の順と、カードの文字を決める、純粋な規則。DOM・Electron・foliate-js を使わない（D-01）。`StoragePort.loadLibrary` は、蔵書を入れた順に返す（§11.1）ので、並べ替えは、画面の側（蔵書のサービスとストア。M3-03b）が、この規則で行う。
+
+```ts
+// src/renderer/domain/ordering.ts
+/** 蔵書を、FR-LIB-03 の順に並べた、新しい配列を返す。入力は書き換えない。 */
+declare function sortBooks(books: readonly Book[]): Book[];
+
+// src/renderer/domain/book-label.ts
+/** カードの著者の行。著者が 0 件なら「著者不明」。 */
+declare function authorsLabel(authors: readonly string[]): string;
+/** 代替表紙に描く文字。書名の先頭の、`ALT_COVER_TITLE_CHARS` 文字。 */
+declare function altCoverText(title: string): string;
+```
+
+**`sortBooks` の規則**（FR-LIB-03。基本設計§6.2）：
+
+1. 既読（`lastOpenedAt` が `null` でない本）が先。`lastOpenedAt` の新しい順。
+2. 未読（`lastOpenedAt` が `null`）は、既読のあと。`importedAt` の新しい順。未読の本の並びに、`lastOpenedAt` は関わらない（`null` なので）。既読の本の並びに、`importedAt` は関わらない。
+3. 日時が同じ（同じ瞬間）の本は、書籍 ID の昇順。ID は、文字コードの順に比べる（`localeCompare` は使わない。実行する環境の言語の設定で、順が変わらないように）。
+4. 日時は、`Date.parse` で瞬間（ミリ秒）にして比べる。文字列のまま比べない：`IsoDateTime` は、`Z` と `±hh:mm` の両方を通す（§4.1）ので、書き方が違うと、文字列の順と、時間の順が食い違う。ミリ秒より細かい差は、見ない（同じ瞬間とする）。
+5. 結果は、入力と同じ本を、過不足なく含む。書籍 ID が重ならなければ、順は、入力の並びによらずに決まる。同じ結果を、もう一度並べても変わらない。入力の配列も、中の本も、書き換えない。空の配列は、空の配列（新しい配列）を返す。
+
+日時は、`parseIsoDateTime`（§4.1）を通った値であること（`Date.parse` が数値を返す）。蔵書は、読み込むときに `parseLibraryFile`（§8）で検証済みなので、この規則は、日時を検証しない。
+
+**`authorsLabel` の規則**（FR-LIB-02）：`authors` が 0 件なら、「著者不明」。それ以外は、著者を「、」でつなぐ（書き出しの「著者: …」〔§12.2〕と同じ区切り）。著者の名前は、取り込みで整えてある（空の名前は、残らない。§9.8.3）ので、ここでは整えない。
+
+**`altCoverText` の規則**（UI設計書§3.1「書名の先頭8文字程度を、テーマの面の色の上に描く」）：書名の先頭から、`ALT_COVER_TITLE_CHARS`（§13。8）文字。数える「1文字」は、見た目の1文字（Unicode の書記素クラスター。`Intl.Segmenter` の `grapheme`）：結合文字（`e` と `´`）、異体字セレクタをつないだ漢字（`葛` と U+E0100）、ZWJ でつないだ絵文字の列を、途中で割らない。書名が `ALT_COVER_TITLE_CHARS` 文字以下なら、そのまま。空の書名は、空の文字列。
+
+**あえてやらなかったこと：**
+
+- 絞り込み（書名・著者。FR-LIB-08）：計画（docs/07 の M4-08）で、R2 の担当。M4-08 で、規則を、ここに足す。
+- 日時の事前の検証・不正な日時の救済（`Date.parse` が `NaN` を返す本を、どこかへ寄せるなど）：検証は、読み込みの側が済ませている。ここでも見ると、検証が 2 か所になる。
+- 並び順のキャッシュ・差分の更新：蔵書は、数千冊までを見込む（個人用）。並べ替えは、`n` 回の日時の解釈と、`n log n` 回の比較で、体感に出ない。遅いと分かってから、足す。
+- 著者の名前の整形（空白・全角半角）：取り込みの `tidyBibliography`（§9.8.3）の仕事。画面に出す側で、もう一度整えると、保存された値と、画面の値が食い違う。
+- コードポイントでの切り出し：結合文字・異体字セレクタ・ZWJ の絵文字を割って、代替表紙に、欠けた文字が出る。日本語の書名には、異体字セレクタが付く漢字（葛・辻・吉など）が、ふつうにある。
+- 進捗（％・「未読」）の表示名：進捗の出どころ（読書データか、蔵書か）が決まる M3-03b で決める。
+
 ## 12. Markdown書き出し
 
 ### 12.1 ファイル名
@@ -2630,6 +2671,7 @@ declare function readerKeyAction(
 | `EXTERNAL_URL_MAX_LENGTH` | 2,048 | 外部に渡すURLの最大長 |
 | `CFI_MAX_LENGTH` | 4,096 | CFI の最大の長さ（UTF-16 の単位。§4.1）。保存ファイルと IPC に、巨大な文字列を入れさせない。foliate-js が作る CFI は、数十〜数百文字の見込み【推測】 |
 | `EXPORT_TITLE_MAX_CHARS` | 80 | 書き出しファイル名の書名部分の最大文字数 |
+| `ALT_COVER_TITLE_CHARS` | 8 | 代替表紙に描く、書名の先頭の文字数（見た目の1文字。書記素クラスター。§11.7）。UI設計書§3.1 の「先頭8文字程度」。値は仮（M3-03c の画像比較で、カードに収まる長さを確かめる） |
 | `FONT_SCALE_RANGE` | 0.75〜2.0、0.125刻み | 文字サイズ |
 | `LINE_HEIGHT_RANGE` | 1.2〜2.4、0.1刻み | 行間 |
 | `MARGIN_RANGE` | 0〜5の段階 | 余白 |
