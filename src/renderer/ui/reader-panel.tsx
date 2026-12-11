@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { useStore } from 'zustand';
+import type { ReaderService } from '../application/services/reader-service.ts';
 import type { Stores } from '../state/stores.ts';
 import { TOC_HEADING_ID, TocPanel } from './toc-panel.tsx';
 
@@ -12,12 +13,19 @@ import { TOC_HEADING_ID, TocPanel } from './toc-panel.tsx';
 // - 枠の位置を、ここで計算すること。上部バー・下部の進捗の高さは、CSS の変数（`reader.css`）の1か所にあり、枠の位置も
 //   同じ変数から決まる。
 // - 開いたときに、フォーカスを枠へ移すこと。フォーカスの規則は M3-10c が、パネルの開閉と戻りをまとめて決める。
+// - 項目を選んだあとに、パネルを閉じること。続けて、別の項目を選べる（UI設計書§3.2）。
+// - 項目を選んだ結果（成功・失敗）を、ここで待つこと。失敗は、窓口が、通知（`sink.failed`）で知らせる。
 
 export interface ReaderPanelHostProps {
   stores: Pick<Stores, 'reader'>;
+  /** 項目を選んだときの移動先（M3-11b）。 */
+  readerService: Pick<ReaderService, 'goToHref'>;
 }
 
-export function ReaderPanelHost({ stores }: ReaderPanelHostProps): ReactElement | null {
+export function ReaderPanelHost({
+  stores,
+  readerService,
+}: ReaderPanelHostProps): ReactElement | null {
   const panel = useStore(stores.reader, (state) => state.panel);
   const toc = useStore(stores.reader, (state) => state.toc);
   const currentLabel = useStore(stores.reader, (state) => state.position?.chapterTitle ?? null);
@@ -30,7 +38,13 @@ export function ReaderPanelHost({ stores }: ReaderPanelHostProps): ReactElement 
       data-panel={panel}
       aria-labelledby={TOC_HEADING_ID}
     >
-      <TocPanel toc={toc} currentLabel={currentLabel} />
+      <TocPanel
+        toc={toc}
+        currentLabel={currentLabel}
+        onSelect={(href) => {
+          void readerService.goToHref(href);
+        }}
+      />
     </aside>
   );
 }
