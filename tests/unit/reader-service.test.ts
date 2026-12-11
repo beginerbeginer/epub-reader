@@ -1082,3 +1082,147 @@ describe('ReaderService：読書位置の保存と復元（M3-12a-1）', () => {
     });
   });
 });
+
+describe('ReaderService.move（M3-10b）', () => {
+  const MOVES = ['next', 'prev', 'nextSection', 'prevSection'] as const;
+
+  /** `move` が、呼んだ側へ、すぐ戻ってくること（列に並んで、前の仕事を待たないこと）を確かめる。 */
+  const returnsPromptly = async (pending: Promise<void>): Promise<boolean> =>
+    (await Promise.race([pending.then(() => 'returned'), settled().then(() => 'waiting')])) ===
+    'returned';
+
+  it.each(MOVES)('本が開いていれば、%s を、エンジンの同名の操作として1回呼ぶ', async (move) => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+
+    await service.move(move);
+
+    expect(operations(engine)).toStrictEqual(['open', move]);
+  });
+
+  it('本を一度も開いていなければ、何もしない（エンジンも作らない）', async () => {
+    const { service, engine, sinkCalls, created } = setup();
+
+    await service.move('next');
+
+    expect(created()).toBe(0);
+    expect(engine.calls).toStrictEqual([]);
+    expect(sinkCalls).toStrictEqual([]);
+  });
+
+  it('本を開いている最中の移動は、待たずに捨てる（開き終わったあとにも、動かさない）', async () => {
+    const opening = deferred<Result<EngineOpened, AppError>>();
+    const { service, engine } = setup({ engine: { onOpen: () => opening.promise } });
+    const open = service.open(BOOK_A.id);
+    await vi.waitFor(() => {
+      expect(operations(engine)).toContain('open');
+    });
+
+    expect(await returnsPromptly(service.move('next'))).toBe(true);
+    opening.resolve(ok({ toc: [], positionRestore: 'start' }));
+    unwrap(await open);
+    await settled();
+
+    expect(operations(engine)).toStrictEqual(['open']);
+  });
+
+  it('本を閉じたあとの移動は、捨てる', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    unwrap(await service.close());
+
+    await service.move('next');
+
+    expect(operations(engine)).toStrictEqual(['open', 'close']);
+  });
+
+  it('閉じ始めたら、閉じ終わるのを待たずに、移動を捨てる', async () => {
+    const closing = deferred<undefined>();
+    const { service, engine } = setup({ engine: { onClose: () => closing.promise } });
+    unwrap(await service.open(BOOK_A.id));
+    const close = service.close();
+    await vi.waitFor(() => {
+      expect(operations(engine)).toContain('close');
+    });
+
+    expect(await returnsPromptly(service.move('next'))).toBe(true);
+    closing.resolve(undefined);
+    unwrap(await close);
+
+    expect(operations(engine)).toStrictEqual(['open', 'close']);
+  });
+
+  it('前の移動が終わっていない間の移動は、種類を問わず、待たずに捨てる。終わったあとは、また動く', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    const turning = deferred<undefined>();
+    const next = vi.spyOn(engine, 'next').mockImplementationOnce(() => turning.promise);
+    const prev = vi.spyOn(engine, 'prev');
+    const nextSection = vi.spyOn(engine, 'nextSection');
+    const first = service.move('next');
+
+    expect(await returnsPromptly(service.move('next'))).toBe(true);
+    expect(await returnsPromptly(service.move('prev'))).toBe(true);
+    expect(await returnsPromptly(service.move('nextSection'))).toBe(true);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(prev).not.toHaveBeenCalled();
+    expect(nextSection).not.toHaveBeenCalled();
+
+    turning.resolve(undefined);
+    await first;
+    await service.move('prev');
+
+    expect(prev).toHaveBeenCalledTimes(1);
+  });
+
+  it('エンジンの操作が失敗したら、ENGINE の失敗を書き込み先に知らせる。呼んだ側へは、例外を返さない', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+    vi.spyOn(engine, 'next').mockImplementationOnce(() => Promise.reject(new Error('めくれない')));
+
+    await expect(service.move('next')).resolves.toBeUndefined();
+
+    expect(sinkCalls).toStrictEqual([
+      { name: 'failed', error: { code: 'ENGINE', detail: 'Error: めくれない' } },
+    ]);
+  });
+
+  it('エンジンの操作が、結果を返さずに、その場で例外を出しても、同じく失敗の知らせにする', async () => {
+    const { service, engine, sinkCalls } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    sinkCalls.length = 0;
+    vi.spyOn(engine, 'nextSection').mockImplementationOnce(() => {
+      throw new TypeError('その場で失敗');
+    });
+
+    await expect(service.move('nextSection')).resolves.toBeUndefined();
+
+    expect(sinkCalls).toStrictEqual([
+      { name: 'failed', error: { code: 'ENGINE', detail: 'TypeError: その場で失敗' } },
+    ]);
+  });
+
+  it('失敗したあとも、次の移動は動く（動いている印が残らない）', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    const next = vi
+      .spyOn(engine, 'next')
+      .mockImplementationOnce(() => Promise.reject(new Error('x')));
+
+    await service.move('next');
+    await service.move('next');
+
+    expect(next).toHaveBeenCalledTimes(2);
+  });
+
+  it('別の本を開き直したあとの移動は、動く', async () => {
+    const { service, engine } = setup();
+    unwrap(await service.open(BOOK_A.id));
+    unwrap(await service.open(BOOK_B.id));
+
+    await service.move('prev');
+
+    expect(operations(engine)).toStrictEqual(['open', 'close', 'open', 'prev']);
+  });
+});
