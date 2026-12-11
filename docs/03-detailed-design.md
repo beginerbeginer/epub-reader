@@ -59,7 +59,7 @@ epub-reader/
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
 │  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）
 │  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）
-│  │  ├─ import/                取り込み、判定表（§9）
+│  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
 │  │  └─ test-hooks/            試験用ビルドだけで有効な仕掛け（データフォルダの切り替え、本の置き場の仮実装、強制終了の地点、IPC の処理の差し替え。§7.1。書き込み失敗の注入は、テスト計画書§7）
@@ -1256,6 +1256,74 @@ declare function inspectEpub(workingCopyPath: string): Promise<Result<InspectedE
 ### 9.4 登録
 
 基本設計§7.1 と §6.4 の確定点に従う。重複（同じ `BookId`）は既存の本と注釈を変えず `duplicate` を返す。
+
+### 9.5 ZIP の読み出し（main/import）
+
+M2-07b。§9.2 の 3・4（ZIP として開ける、`mimetype`、項目数と展開後の大きさの上限）と、必要な項目だけを読む部品。XML を読むこと（M2-07c）と、ファイルへ展開すること（表紙の取り出しは M2-08）は、ここではしない。
+
+**ライブラリ：** `@zip.js/zip.js`（版は基本設計§3.3.1。BSD-3）。入口は `@zip.js/zip.js/lib/zip-core-native.js`（ZIPの読み書きと入出力の部品だけ。Web Worker と WebAssembly を含まない）。選んだ理由は、位置を指定して、必要な項目だけを読めること（基本設計§3.3）と、main で Worker と WebAssembly を動かさずに済むこと。展開は、実行環境の `DecompressionStream`、なければ同梱の JavaScript の実装が行う。
+
+**根拠にした仕様：** EPUB の ZIP の容器（OCF）の条件は、EPUB 3.2 の仕様で確かめた。EPUB 3.3 の仕様は、直接は確かめていない（§9.3 の【要確認】を仕様で確かめる M2-07c2 で、あわせて確かめる）。
+
+**型（`src/main/import/`）：**
+
+```ts
+/** ZIP を読むための入力（位置を指定して読む）。ファイルを読む部分を、試験で差し替えられるように分けた（zip-source.ts） */
+interface ZipSource {
+  readonly size: number;
+  /** offset から length バイトを読む。ファイルの終わりを超える分は返さない（短くなる。length が巨大でも、終わりまでの領域しか用意しない）。読めなければ例外 */
+  readAt(offset: number, length: number): Promise<Uint8Array>;
+  close(): Promise<void>;
+}
+declare function openFileSource(path: string): Promise<ZipSource>;
+
+/** 既定は §13 の ZIP_MAX_ENTRIES・ZIP_MAX_ENTRY_BYTES・ZIP_MAX_TOTAL_BYTES_BOOK（epub-zip.ts） */
+interface ZipLimits { maxEntries: number; maxEntryBytes: number; maxTotalBytes: number }
+type ZipOpenFailure = 'NOT_EPUB' | 'CORRUPT' | 'TOO_LARGE';
+type ZipReadFailure = 'CORRUPT' | 'TOO_LARGE';
+
+interface EpubZip {
+  /** 項目（ディレクトリを除く）があるか。名前は完全一致 */
+  has(name: string): boolean;
+  /** 項目の中身を、最大 maxBytes まで読む。ない項目は ok(null) */
+  readBytes(name: string, maxBytes: number): Promise<Result<Uint8Array | null, ZipReadFailure>>;
+  close(): Promise<void>;
+}
+declare function openEpubZip(source: ZipSource, limits?: ZipLimits): Promise<Result<EpubZip, ZipOpenFailure>>;
+declare function openEpubZipFile(path: string, limits?: ZipLimits): Promise<Result<EpubZip, ZipOpenFailure>>;
+```
+
+`openEpubZip` は `source` の持ち主になる。失敗を返すとき・例外を投げるときも、返す前に `source` を閉じる。`close()` は、何度呼んでもよい（入力は 1 回だけ閉じる）。`close()` のあとの `readBytes` は、入力を読まずに、例外を投げる。
+
+**開く：** 次の順に確かめ、どれかに当たれば、その理由で失敗を返す。
+
+1. 先頭の 4 バイトが ZIP の署名（`PK\x03\x04`）でない（4 バイトに満たない、空のファイルも）→ `NOT_EPUB`（§9.2 の下の段落）。
+2. 中央ディレクトリを読めない（終端の記録がない、構造が壊れている、複数ディスクの ZIP、曖昧な ZIP〔終端の記録が複数ある、など〕、`..` を含む名前・絶対パスの名前）→ `CORRUPT`。
+3. 項目（ディレクトリも数える）を、中央ディレクトリの順に 1 つずつ見る。1 つの項目について、次の順に確かめる：数が `maxEntries` を超える → `TOO_LARGE`／ヘッダーの申告の展開サイズが `maxEntryBytes` を超える → `TOO_LARGE`／申告の展開サイズの合計が `maxTotalBytes` を超える → `TOO_LARGE`／同じ名前（完全一致）の項目がすでにある → `CORRUPT`（どちらの中身を読むかが決まらないため）／局所ヘッダーの位置が 0（ZIP の先頭）の項目がすでにある → `CORRUPT`（先頭の項目が決まらないため）。超えた時点で、残りの項目は見ない。
+4. 局所ヘッダーが ZIP の先頭（位置 0）にある項目が、名前が `mimetype`（完全一致）で、ディレクトリでなく、無圧縮で、展開サイズが `application/epub+zip` の長さ（20 バイト）で、中身がその文字列と完全に等しい。そうでなければ `NOT_EPUB`（位置 0 の項目がない場合も。ディレクトリの印〔属性〕が付いた `mimetype` もディレクトリとして扱う）（§9.2 の 3。EPUB 3.2 OCF の「ZIP File Requirements」が、`mimetype` を先頭・無圧縮・余白なしと定める。EPUB 3.3 の同じ節は未確認）。`mimetype` を読めなければ（CRC-32 の不一致など）`CORRUPT`。
+
+**読む：**
+
+1. 項目がない、またはディレクトリ → `ok(null)`。
+2. 申告の展開サイズが `maxBytes` を超える → `TOO_LARGE`（読み始めない）。
+3. 圧縮方式が、無圧縮（0）と Deflate（8）以外 → `CORRUPT`（EPUB 3.2 OCF が許す方式だけ。zip.js は Deflate64 なども読めるが、許さない）。
+4. 展開しながら、読んだ量が `maxBytes` を超えたら、その場で止めて `TOO_LARGE`。申告と実際の展開サイズが違う、CRC-32 が合わない、ZIP の暗号化がある（EPUB 3.2 OCF は ZIP の暗号化を認めない。暗号化は `encryption.xml` で表す）、展開できない → `CORRUPT`。
+5. 返す配列は、呼ぶ側のものにする（ライブラリの内部の領域と共有しない）。
+
+**ファイルを読めないとき：** `ZipSource.readAt` が投げた例外は、判定の理由にしない。そのまま呼ぶ側へ投げる（作業コピーを読めないのは、本の問題でなく、環境の問題。`CORRUPT` と答えると、利用者が、壊れていない本を捨ててしまう）。zip.js が、読み出しの失敗を別のエラーに包んで投げ直しても、元の例外を投げる。`Error` でない値が投げられたときは、`Error`（`cause` に元の値）にして投げる。入力の読み出しに一度でも失敗したら、そのあとの失敗は、すべて、最初の例外で投げる（入力が壊れたあとの失敗を、本の問題と区別しない。`readBytes` を同時に呼んでも、読み出しの失敗が `CORRUPT` に化けない）。
+
+**zip.js の設定：** `useWebWorkers: false`（main で Worker を起こさない）、`checkSignature: true`（CRC-32 を確かめる。zip.js の既定は `false`）。この設定は、ZIP の読み手に 1 度だけ渡し、項目の読み出しは、これを引き継ぐ（zip.js の仕様。二重に渡さない。二重だと、片方が効いていなくても、試験で気づけない）。厳しさ（`strictness`）と名前の検査（`filenameValidation`）は、既定の `balanced`。名前の符号化は、既定のまま（zip.js が、フラグのない UTF-8 の名前も UTF-8 として読むことを、M2-07b の試験で確かめる）。
+
+**あえてやらなかったこと：**
+
+- 厳しさを `strict` にすること：先頭・末尾の余りも断るので、取り込める本が減る。曖昧な ZIP（終端の記録が複数あるなど）は、`balanced` が断る。
+- 申告の展開サイズだけを信じること：zip.js は、申告より多くは展開しないが、ライブラリの動きに頼らず、読んだ量でも止める（`LimitedWriter`）。ライブラリを上げたときに、この守りが崩れないようにするため。
+- 項目の名前を、正規化・大文字小文字の無視・百分率の復号で探すこと：呼ぶ側（OPF の読み取り。M2-07c）が、決めた形に直してから、完全一致で探す。大文字小文字だけが違う名前を、重複として断ることもしない（EPUB 3.2 OCF は誤りとするが、完全一致で探す限り、害がない）。
+- `mimetype` の局所ヘッダーに、追加の欄がないことの検査：EPUB 3.2 OCF は、ないことを求めるが、判定の結果が変わらず、断る本が増えるだけ。
+- ファイルを、まるごとメモリに読むこと：最大 200 MB（`IMPORT_MAX_FILE_BYTES`）になる。位置を指定して、必要な所だけ読む。
+- 要求どおりの大きさの領域を、読む前に用意すること：ZIP の終端の記録は、中央ディレクトリの大きさとして、巨大な嘘の値（4 GiB 近く）を書ける。zip.js は、その大きさで読もうとする。`ZipSource.readAt` は、ファイルの終わりまでに切り詰めてから、領域を用意する。
+- zip.js の既定の入口（`@zip.js/zip.js`）：Worker と WebAssembly を含み、main に不要。
+- `Blob` を通して読むこと（`fs.openAsBlob` など）：読み出しの失敗を、判定の理由と区別して扱えない。
 
 ### 9.6 XML の読み取りと、container.xml・OPF の読み取り（main/import）
 
