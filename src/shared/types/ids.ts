@@ -1,8 +1,14 @@
 // 識別子の型と、検証（詳細設計§4.1）。信頼できない入力（IPC の引数、保存ファイルの中身）を、型の付いた値に変える入口。
 // main は、パスを組み立てる前に、必ず parseBookId を通す。
-import { BOOK_ID_PATTERN, CFI_MAX_LENGTH, GENERATION_ID_PATTERN } from '../constants.ts';
+import {
+  BOOK_ID_PATTERN,
+  CFI_MAX_LENGTH,
+  GENERATION_ID_PATTERN,
+  UUID_V4_PATTERN,
+} from '../constants.ts';
 import { err, ok } from '../result.ts';
 import type { Result } from '../result.ts';
+import { invalid } from '../validation.ts';
 import type { ValidationError } from './errors.ts';
 
 /** EPUBファイル内容のSHA-256（小文字の16進64文字）。 */
@@ -28,9 +34,6 @@ const CFI_SUFFIX = ')';
 // 範囲を `[\u0000-\u001f]` と直接書くと、no-control-regex に止められる。性質で書けば、C1 も、同じ1つの式で含められる。
 // フラグは `u` だけ。`g` や `y` を付けると、`test()` が前回の位置を覚え、同じ入力でも結果が変わる。
 const CONTROL_CHARACTER = /\p{Cc}/u;
-
-// detail には、何が不正かの種類だけを書く。入力の値は入れない（ValidationError）。
-const invalid = (detail: string): ValidationError => ({ code: 'VALIDATION', detail });
 
 /**
  * BookId を検証する。引数は信頼できない入力なので `unknown` を受ける。
@@ -85,4 +88,27 @@ export function parseIsoDateTime(value: unknown): Result<IsoDateTime, Validation
     return err(invalid('IsoDateTime は、タイムゾーンつきの ISO 8601 の日時でなければならない'));
   }
   return ok(value as IsoDateTime);
+}
+
+/**
+ * しおり・注釈の識別子の共通の検証（UUID v4。`UUID_V4_PATTERN`）。型の名前を、失敗の `detail` に入れて、どちらの検証かが分かるようにする。
+ * 文字列でない値は、文字列に直さずに不正とする（`parseBookId` と同じ理由）。
+ */
+function parseUuidV4(value: unknown, typeName: string): Result<string, ValidationError> {
+  if (typeof value !== 'string') return err(invalid(`${typeName} は、文字列でなければならない`));
+  if (!UUID_V4_PATTERN.test(value))
+    return err(invalid(`${typeName} は、小文字の UUID v4 でなければならない`));
+  return ok(value);
+}
+
+/** BookmarkId を検証する（UUID v4。詳細設計§4.1。M2-05a）。IPC の削除の入力と、保存するしおりの `id` に使う。 */
+export function parseBookmarkId(value: unknown): Result<BookmarkId, ValidationError> {
+  const parsed = parseUuidV4(value, 'BookmarkId');
+  return parsed.ok ? ok(parsed.value as BookmarkId) : parsed;
+}
+
+/** AnnotationId を検証する（UUID v4。詳細設計§4.1。M2-05a）。IPC の削除の入力と、保存する注釈の `id` に使う。 */
+export function parseAnnotationId(value: unknown): Result<AnnotationId, ValidationError> {
+  const parsed = parseUuidV4(value, 'AnnotationId');
+  return parsed.ok ? ok(parsed.value as AnnotationId) : parsed;
 }

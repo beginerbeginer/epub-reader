@@ -15,6 +15,8 @@ import type { Book, PageProgressionDirection } from '../../shared/types/book.ts'
 import type { AppError, ValidationError } from '../../shared/types/errors.ts';
 import { parseBookId, parseGenerationId, parseIsoDateTime } from '../../shared/types/ids.ts';
 import type { GenerationId, IsoDateTime } from '../../shared/types/ids.ts';
+import { inField, invalid, isRecord } from '../../shared/validation.ts';
+import type { JsonRecord } from '../../shared/validation.ts';
 
 /** `ReaderData/active.json`。有効世代を指す（詳細設計§4.5）。 */
 export interface ActiveFile {
@@ -35,18 +37,6 @@ export interface LibraryFile {
   schemaVersion: number;
   books: Book[];
 }
-
-type JsonRecord = Record<string, unknown>;
-
-const isRecord = (value: unknown): value is JsonRecord =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-// detail には、何が不正かの種類だけを書く。入力の値は入れない（ValidationError）。
-const invalid = (detail: string): ValidationError => ({ code: 'VALIDATION', detail });
-
-/** 値の検査の失敗を、どのファイルのどの項目かが分かる detail に包み直す（値は入っていない）。 */
-const inField = (place: string, error: ValidationError): ValidationError =>
-  invalid(`${place}: ${error.detail}`);
 
 /**
  * 入れ物の検査と、版の検査。版が大きければ、中身を見ずに SCHEMA_UNKNOWN（形も知らない版なので、ほかの項目は見ない）。
