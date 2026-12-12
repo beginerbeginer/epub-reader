@@ -1615,3 +1615,9 @@ mainのファイル書き込みを包む関数に、試験用の失敗注入（`
 - **前面に出すこと（`second-instance` を受けたとき）：** MT が確かめる。実 Electron の試験は、ウインドウの最小化・前面の状態が、仮想画面（Linux の Xvfb）では、ウィンドウマネージャがなく、当てにならないので、確かめない（あえてやらなかったこと）。
 - **SP-07a の試験の更新：** 「単一インスタンスのロックは、データフォルダごとに取られる」の試験は、アプリが、起動のときに、ロックを取るようになるため、前提が変わる。同じフォルダの 2 つ目を起動すると、断られるので、この試験は、別のデータフォルダのロックが独立していることと、ロックを取っている側の `requestSingleInstanceLock()` が `true` を返すことの確認に変える（同じフォルダの 2 つ目が断られることは、`single-instance.spec.ts` が確かめる）。
 
+### 5.44 終了時の保存待ちの試験（M2-06b）
+
+- **対象：** アプリを閉じるとき（終了の要求と、ウインドウを閉じる操作）に、画面へ保存を頼み、応えと、書き込みの列の空きを待ってから終える（詳細設計§7.4「main の側」）。
+- **`tests/main/lifecycle-quit-flush.test.ts`（新規、MT）：** ① `createFlushCoordinator`：`requestId` が 1 から増える、`send` に届く、応え（同じ `requestId` の `lifecycle:flushDone`）で `'done'`、届かなければ `timeoutMs` で `'timeout'`、`send` が `false` なら `'no-window'`（待たない・時計を使わない）、古い `requestId` の応えは無視、応えが来たら時計を止める、`handlers` は成功を返す。② `createQuitGate`：`idle` で `preventDefault`・`flush` → `drain` → `proceed` の順、`flush` が時間切れでも・例外でも `drain` へ進む、`drain` が時間切れでも・例外でも `proceed`、例外は `onError` に渡る、`flushing` の間の 2 回目は `preventDefault` だけで `proceed` は 1 回、`done` のあとは `preventDefault` しない。時計は偽物（手で進める）。
+- **`tests/e2e/quit-flush.spec.ts`（新規、E2E。`@env`）：** 実 Electron で、画面が `onFlushRequest` に、時間のかかる保存（設定の書き込み）を登録し、アプリを終了させると、保存が終わるまで終了せず、終了後のデータフォルダに、その設定がある。画面が、応えない登録（永遠に終わらない）をしても、`FLUSH_TIMEOUT_MS` のあと（余裕を見た上限内）に終了する。ウインドウを閉じる操作でも、同じ。何も登録しなければ、すぐ終了する。
+
