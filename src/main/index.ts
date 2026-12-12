@@ -2,7 +2,11 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron
 import type { OpenDialogOptions } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { APP_UI_ENTRY_URL, EXIT_CODE_TEST_BUILD_MISUSE } from '../shared/constants.ts';
+import {
+  APP_UI_ENTRY_URL,
+  EXIT_CODE_SECOND_INSTANCE,
+  EXIT_CODE_TEST_BUILD_MISUSE,
+} from '../shared/constants.ts';
 import { createImportHandlers } from './ipc/import-handlers.ts';
 import type { PickedFiles } from './ipc/import-handlers.ts';
 import { createLibraryHandlers } from './ipc/library-handlers.ts';
@@ -13,6 +17,7 @@ import { createSenderCheck } from './ipc/sender.ts';
 import { createTokenRegistry } from './ipc/token-registry.ts';
 import { createSettingsHandlers } from './ipc/settings-handlers.ts';
 import { createUserDataHandlers } from './ipc/userdata-handlers.ts';
+import { acquireSingleInstance } from './lifecycle/single-instance.ts';
 import { installAppProtocol } from './protocol/handler.ts';
 import { registerAppScheme } from './protocol/scheme.ts';
 import { guardWebContents } from './security/guard-web-contents.ts';
@@ -146,6 +151,14 @@ if (__READER_TEST_HOOKS__) {
     process.stderr.write(`${preparation.message}\n`);
     app.exit(EXIT_CODE_TEST_BUILD_MISUSE);
   }
+}
+
+// 起動の順序（詳細設計§7.1）の 2：単一インスタンスのロック。1（userData の切り替え）のあと、準備完了の前に取る：ロックの
+// ファイルは、そのときの userData の中に作られる（SP-07a）。取れなければ（同じデータフォルダで、すでに動いている）、その場で
+// 終える。準備完了の前の app.exit は、あとの行を動かさず、データフォルダにも触れない（上の説明のとおり）。
+// 取れたら、2 回目の起動を受けて、メインウインドウを前面に出す（詳細設計§7.1「単一インスタンス」）。
+if (acquireSingleInstance({ app, window: () => mainWindow }) === 'refused') {
+  app.exit(EXIT_CODE_SECOND_INSTANCE);
 }
 
 // 起動の順序（詳細設計§7.1）の 3：準備完了の前に、カスタムスキーム app を、権限つきで登録する。

@@ -1606,3 +1606,12 @@ mainのファイル書き込みを包む関数に、試験用の失敗注入（`
 - [R5] IDPF EPUB 3 サンプル：https://github.com/IDPF/epub3-samples
 - [R6] axe-core（Playwright）：https://github.com/dequelabs/axe-core-npm/tree/develop/packages/playwright
 - [R7] fast-check：https://fast-check.dev/
+
+### 5.43 単一インスタンスの試験（M2-06a）
+
+- **対象：** 同じデータフォルダで、アプリを 2 回起動しても、ウインドウは 1 つだけになる（詳細設計§7.1 の 2、「単一インスタンス」）。2 回目の起動は、起動せずに終わり、先の側のウインドウが前面に出る。
+- **`tests/main/lifecycle-single-instance.test.ts`（新規、MT）：`acquireSingleInstance`** ― `app`・ウインドウの偽物で確かめる。ロックを取れたら `acquired`、取れなければ `refused` で、`second-instance` の受け手を登録しない。受けたら、最小化されていれば戻して、表示して、フォーカスを移す（最小化されていなければ、戻さない）。ウインドウがない（`null`）ときは何もしない。ロックは 1 回だけ要求する。
+- **`tests/e2e/single-instance.spec.ts`（新規、E2E。`@env`）：** 実 Electron で、同じ `READER_TEST_USER_DATA` の 2 つ目を起動すると、2 つ目はウインドウを開かずに終了する（終了コード 0）。1 つ目は、ウインドウが 1 つのまま動き続け、データフォルダは変わらない。別のデータフォルダなら、同時に起動できる（SP-07a で確認済みの、ロックはデータフォルダごと、が、アプリでも成り立つ）。
+- **前面に出すこと（`second-instance` を受けたとき）：** MT が確かめる。実 Electron の試験は、ウインドウの最小化・前面の状態が、仮想画面（Linux の Xvfb）では、ウィンドウマネージャがなく、当てにならないので、確かめない（あえてやらなかったこと）。
+- **SP-07a の試験の更新：** 「単一インスタンスのロックは、データフォルダごとに取られる」の試験は、アプリが、起動のときに、ロックを取るようになるため、前提が変わる。同じフォルダの 2 つ目を起動すると、断られるので、この試験は、別のデータフォルダのロックが独立していることと、ロックを取っている側の `requestSingleInstanceLock()` が `true` を返すことの確認に変える（同じフォルダの 2 つ目が断られることは、`single-instance.spec.ts` が確かめる）。
+

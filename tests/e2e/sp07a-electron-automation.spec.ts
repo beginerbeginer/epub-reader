@@ -216,18 +216,18 @@ test.describe('SP-07a 実Electronの自動起動 @spike', () => {
       expect(await readStorage(second)).toBe('second');
     });
 
-    test('単一インスタンスのロックは、データフォルダごとに取られる（同じフォルダの2つ目だけが取れない）', async ({
+    test('単一インスタンスのロックは、データフォルダごとに取られる（ロックを持つ側は true、別のフォルダのアプリも true）', async ({
       launchReaderApp,
     }) => {
+      // アプリが、起動のときにロックを取る（M2-06a）ので、同じフォルダの 2 つ目は、起動できない
+      // （tests/e2e/single-instance.spec.ts が確かめる）。ここでは、ロックが、フォルダごとに独立していることだけを見る
       const lock = (reader: ReaderApp): Promise<boolean> =>
         reader.app.evaluate(({ app }) => app.requestSingleInstanceLock());
       const first = await launchReaderApp();
       const otherFolder = await launchReaderApp();
-      const sameFolder = await launchReaderApp({ userDataDir: first.userDataDir });
 
       expect(await lock(first)).toBe(true);
       expect(await lock(otherFolder)).toBe(true);
-      expect(await lock(sameFolder)).toBe(false);
     });
 
     test('指定が無い・空・相対パスの試験用ビルドは、何も開かず、データフォルダに触れずに、終了コード 64 で終了する', async () => {
