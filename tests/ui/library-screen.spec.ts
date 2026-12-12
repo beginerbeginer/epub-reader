@@ -22,7 +22,8 @@ import { APP_UNDER_TEST } from './support/reader-app.ts';
 // （テスト計画書§5.34）。画像比較は library-screen.vrt.spec.ts。
 //
 // あえてやらなかったこと：
-// - カードを押して本を開くこと（M3-03d）、取り込み・ドロップ（M3-04）、削除（M3-05）、絞り込み（M4-08）。
+// - カードを押して本を開くこと（M3-03d）、取り込みの結果の画面・ドロップ（M3-04b2・M3-04b3）、削除（M3-05）、絞り込み（M4-08）。
+//   取り込みの入口（［取り込む］・`Cmd+O`・進行表示）は、library-import.spec.ts（M3-04b1。テスト計画書§5.37）。
 // - 実 Electron で表紙が出ること。`app://cover/…` の配信は、M1-05c・M2-08 の試験が確かめている。
 
 /** UI試験の画面の大きさ（playwright.config.ts の ui プロジェクト）。 */
@@ -392,7 +393,8 @@ test.describe('蔵書の画面（S-01）', () => {
     await releaseLibraryLoad(page);
 
     await expect(ui.empty).toBeVisible();
-    await expect(ui.empty).toHaveText(EMPTY_MESSAGE);
+    // 入れ物には、［取り込む］の文字も入る（M3-04b1）。案内の文は、専用の要素で確かめる
+    await expect(ui.emptyMessage).toHaveText(EMPTY_MESSAGE);
     await expect(ui.loading).toHaveCount(0);
     await expect(ui.error).toHaveCount(0);
     // 案内は、一覧の領域の中央にある
@@ -488,7 +490,7 @@ test.describe('蔵書の画面（S-01）', () => {
     await expect(ui.cards).toHaveCount(SAMPLE.length);
   });
 
-  test('キーボード：Tab で最初のカードに入り、矢印キーで選択とフォーカスが動く。下・上は 1 行ずつで、端で止まる @AC-33', async ({
+  test('キーボード：Tab（ツールバーの［取り込む］の次）で最初のカードに入り、矢印キーで選択とフォーカスが動く。下・上は 1 行ずつで、端で止まる @AC-33', async ({
     page,
   }) => {
     await page.setViewportSize(THREE_COLUMN_SCREEN);
@@ -507,8 +509,11 @@ test.describe('蔵書の画面（S-01）', () => {
     };
 
     await expect(ui.cards.nth(0)).not.toBeFocused();
+    // 1 回目の Tab は、ツールバーの［取り込む］（DOM の順で、先）。2 回目で、最初のカードに入る
     await page.keyboard.press('Tab');
-    await expect(ui.cards.nth(0), 'Tab').toBeFocused();
+    await expect(ui.importButton, 'Tab の 1 回目').toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(ui.cards.nth(0), 'Tab の 2 回目').toBeFocused();
 
     await press('ArrowRight', 1);
     await press('ArrowDown', 4);
@@ -532,6 +537,8 @@ test.describe('蔵書の画面（S-01）', () => {
     await bootLibraryApp(page, { books: SEVEN_BOOKS });
     const ui = libraryLocators(page);
     await expect(ui.cards).toHaveCount(SEVEN_BOOKS.length);
+    // 1 回目の Tab は、ツールバーの［取り込む］。2 回目で、最初のカードに入る
+    await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
     await expect(ui.cards.nth(0)).toBeFocused();
 
@@ -597,9 +604,11 @@ test.describe('蔵書の画面（S-01）', () => {
       await expect(ui.cards).toHaveCount(SAMPLE.length);
 
       await expect(ui.cards.nth(0), `${theme}：フォーカス前`).not.toBeFocused();
+      // 1 回目の Tab は、ツールバーの［取り込む］。2 回目で、最初のカードに入る
+      await page.keyboard.press('Tab');
       await page.keyboard.press('Tab');
 
-      await expect(ui.cards.nth(0), `${theme}：Tab の 1 回目`).toBeFocused();
+      await expect(ui.cards.nth(0), `${theme}：Tab の 2 回目`).toBeFocused();
       await expect(ui.cards.nth(0), theme).toHaveCSS('outline-style', 'solid');
       await expect(ui.cards.nth(0), theme).toHaveCSS('outline-width', FOCUS_RING_WIDTH);
       await expect(ui.cards.nth(0), theme).toHaveCSS(

@@ -203,6 +203,9 @@ async function installReaderApp(args: InstallArguments): Promise<string> {
   container.style.inset = '0';
   container.style.zIndex = '10';
   document.body.append(container);
+  // 本体のアプリの蔵書の画面にも、操作できる部品（［取り込む］）がある。DOM の順では、そちらが先なので、`Tab` が、試験用のアプリに
+  // 届かなくなる。重なっていて見えないその部分を、`inert`（フォーカスも、読み上げも受けない）にする（テスト計画書§5.37）
+  document.getElementById('root')?.setAttribute('inert', '');
 
   const mounted = app.mountApp(container, {
     ports,

@@ -2771,7 +2771,7 @@ declare function altCoverText(title: string): string;
 
 ### 11.8 蔵書の画面（M3-03c）
 
-S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）だけを、窓口（`LibraryService.load`。§11.2）へ返す。本を開く動き（M3-03d）、取り込み（M3-04）、削除（M3-05）は、あとのタスクが足す。
+S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）を、窓口（`LibraryService.load`。§11.2）へ返す。取り込みの入口（［取り込む］・`Cmd+O`・進行表示。M3-04b1）は、この節の「取り込みの入口」。本を開く動き（M3-03d）、取り込みの結果（D-01。M3-04b2）、ドロップ（M3-04b3）、削除（M3-05）は、あとのタスクが足す。
 
 | 場所 | 中身 |
 |---|---|
@@ -2782,6 +2782,11 @@ S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`lib
 | `renderer/ui/book-card.tsx`（新規） | `BookCard`：1 冊のカード |
 | `renderer/styles/library.css`（新規） | S-01 の配置と色。色は `var(--color-*)` だけ。`index.css` が読み込む |
 | `renderer/adapters/memory/`（足す） | `MemorySeedBook.cover`（表紙の画像の中身と種類）。`coverUrl` は、`cover` がある本には `blob:` の URL（本ごとに 1 つ。本を削除すると、解放する）、ない本には `null` |
+| `renderer/domain/library-keys.ts`（新規。M3-04b1） | `isImportKey`：蔵書の画面の、取り込みのキー（`Cmd+O`）の規則（純粋） |
+| `renderer/ui/library-keys.ts`（新規。M3-04b1） | `installLibraryKeys`：`Cmd+O` を `document` で受ける配線（`ui/reader-keys.ts` の `installReaderKeys` と同じ形。受け先とイベントの型も、そちらのもの） |
+| `renderer/ui/import-button.tsx`（新規。M3-04b1） | `ImportButton`：［取り込む］。ツールバーと、0 冊の案内で、同じ部品 |
+| `renderer/ui/messages.ts`（足す。M3-04b1） | `LIBRARY_MESSAGES.importButton`（「取り込む」）と、`importProgressMessage`（進行表示の文言） |
+| `renderer/ui/library-screen.tsx`・`renderer/styles/library.css`（足す。M3-04b1） | ツールバーの［取り込む］と進行表示、0 冊の案内の［取り込む］、`Cmd+O`。配置と色 |
 
 ```ts
 // src/renderer/domain/book-label.ts（足す）
@@ -2805,7 +2810,7 @@ declare function moveSelection(
 // src/renderer/ui/library-screen.tsx
 interface LibraryScreenProps {
   stores: Pick<Stores, 'library'>;
-  libraryService: Pick<LibraryService, 'load'>;
+  libraryService: Pick<LibraryService, 'load' | 'pick'>;
   /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
   coverUrl: (bookId: BookId) => string | null;
 }
@@ -2824,7 +2829,31 @@ interface BookCardProps {
   /** ボタン本体。矢印キーで、フォーカスを移すために、画面が持つ。 */
   buttonRef: Ref<HTMLButtonElement>;
 }
+
+// src/renderer/domain/library-keys.ts（M3-04b1）
+/** 蔵書の画面の、取り込みのキー（`Cmd+O`）か。`KeyInput` は §11.6。 */
+declare function isImportKey(input: KeyInput): boolean;
+
+// src/renderer/ui/library-keys.ts（M3-04b1）
+/** `Cmd+O` を受け始める。返す関数で、受けるのをやめる。`KeyEventTarget` は、`ui/reader-keys.ts`（§11.5）のもの。 */
+declare function installLibraryKeys(target: KeyEventTarget, onImport: () => void): () => void;
+
+// src/renderer/ui/messages.ts（M3-04b1）
+/** 進行表示の文言（UI設計書§3.1）。例：「3冊中2冊目」。`ImportProgress` は §11.3。 */
+declare function importProgressMessage(progress: ImportProgress): string;
+
+// src/renderer/ui/import-button.tsx（M3-04b1）
+interface ImportButtonProps {
+  /** `data-testid`。ツールバーと、0 冊の案内で、別の値にする（UI設計書§7）。 */
+  testId: string;
+  /** 取り込み中か（押せない状態か）。 */
+  busy: boolean;
+  /** 押された。押せない状態のときは、呼ばない。 */
+  onPress: () => void;
+}
 ```
+
+**`isImportKey` の規則**（UI設計書§6.1）：`metaKey` が真で、`shiftKey`・`ctrlKey`・`altKey` がすべて偽で、`key` が、大文字・小文字を区別せず `o` のとき、真。それ以外は偽。`key` で決める（`code` を使わない。配列が違っても、刻印の文字で覚える。§11.6 と同じ）。大文字・小文字を区別しないのは、Caps Lock のときに、`O` になりうるため。
 
 **`moveSelection` の規則**（UI設計書§3.1「選択」、§6.2）：
 
@@ -2845,6 +2874,12 @@ interface BookCardProps {
 - **表紙：** `book.coverPath !== null` のときだけ `coverUrl(book.id)` を呼び、`null` でなければ、画像（`<img src>`。`alt` は空：書名は、すぐ下に書いてある）。画像の読み込みが失敗したら（`error` イベント）、そのカードだけ代替表紙にする（失敗した URL を、カードの中だけで持つ。URL が変われば〔本を入れ直せば〕、もう一度、画像を試す。本を並べ直しても、カードの key〔本の ID〕が同じなら、残る）。
 - **カード（`BookCard`）：** 1 冊分の見た目だけを持つ（ストアも窓口も知らない。状態は、props で受ける）。カード全体が、`<button type="button">` で、中身は、すべて `<span>`（ボタンの中に置けるのは、文字の要素だけ）。表紙の箱・書名・著者・進捗の順。代替表紙と進捗の棒は、`aria-hidden`（書名と進捗の文字の繰り返しなので、読み上げに入れない）。進捗の文字は、`progressLabel`、棒の幅は、`progressPercent`（§11.7）。
 - **文言：** `messages.ts` から引く。試験は、文言でなく、`data-testid` と `data-error-code` で見る。
+- **取り込みの入口（M3-04b1）：** UI設計書§3.1「S-01 の取り込みの入口」の動き。窓口は `libraryService.pick()`（§11.2）。
+  - **`startPick`：** 押した時点の `importing` を、ストアから読み直し（`getState()`。キーの受け口が、古い値を握らないように）、取り込み中なら、何もしない。ダイアログを開く呼び出し（`pick()`）が終わっていないときも、何もしない（画面の中の印〔`useRef`〕）。そうでなければ、印を立てて `pick()` を呼び、終わったら（成功・失敗・取り消しのどれでも）印を下ろす。結果は読まない：取り込みの状態と失敗の通知は、`LibrarySink` が、ストアに入れる（§11.2）。`pick()` が例外を投げたときは、捨てずに出す（`void` で受け、`finally` で印だけ下ろす。ポートの不具合を、隠さない）。印を `useState` にしない：ダイアログを開いている間は、macOS のシートで、ウインドウが操作できない。見た目を変える必要がなく、描き直しも要らない。
+  - **［取り込む］（`ImportButton`）：** `<button type="button" className="library-import" data-testid={testId} aria-disabled={busy ? 'true' : undefined}>`。押せない状態（`busy`）のとき、`onClick` は `onPress` を呼ばない。`busy` は、`importing`。ツールバーのものは `testId="import-button"`、0 冊の案内のものは `"library-empty-import-button"`。
+  - **`Cmd+O`：** この画面が出ている間だけ、`installLibraryKeys(document, startPick)` で受ける（`useEffect` で付けて、外す）。`installLibraryKeys` は、`document` の `keydown` で、`event.isComposing`（変換の途中）なら、手を出さない。`defaultPrevented`（ほかが処理済み）は、見ない（読書のキー〔§11.5〕と違う。理由は、下の「あえてやらなかったこと」）。それ以外で、`isImportKey` が真なら、`preventDefault()`（取り込み中も呼ぶ。キーを、ブラウザに渡さない）して、`onImport`（`startPick`）を呼ぶ。配線を、`ui/library-keys.ts` に分けるのは、`installReaderKeys` と同じ理由：作り物の `document` で、`preventDefault()` を呼んだかと、外したあとに受けないことを、ブラウザなしで確かめられる。
+  - **進行表示：** `importProgress` が `null` でなければ、`<span className="library-import-progress" data-testid="import-progress" role="status">` に、`importProgressMessage(importProgress)` を出す。`null` なら、要素を出さない。
+  - **0 冊の案内：** 入れ物（`library-empty`。`<div>`）の中に、案内の文（`library-empty-message`。`<p>`）と、［取り込む］を、この順で置く。読み込み中（`library-loading`）には、［取り込む］を置かない（読み込みが終わるまで、0 冊かどうか分からない）。ツールバーの［取り込む］は、状態によらず、いつも出す（読み込み中・読み込み失敗でも）。
 
 **`App` の組み立て（§11.5）：** `uiStore.screen` が `library` なら、`LibraryScreen` に、`stores`、`libraryService`、`coverUrl: (bookId) => ports.storage.coverUrl(bookId)` を渡す（`unbound-method` を避けるため、関数で包む）。
 
@@ -2859,7 +2894,15 @@ interface BookCardProps {
 - 一覧の仮想化（見えるカードだけを描く）。蔵書は数千冊までを見込む（個人用）。表紙は、画像の遅延読み込み（`loading="lazy"`）にする：画面の外の画像を、先に取りに行かない。
 - 表紙の画像の読み込み中の表示（骨組みの枠など）。表紙の箱の大きさは、縦横比で決まっていて、画像が来ても、動かない。
 - 失敗の案内に、失敗の種類ごとの文言（`IO`・`PERMISSION_DENIED` など）を出すこと。見出しと［再試行］で足りる。版が新しいときだけは、UI設計書§8 が専用の案内を決めている。
-- ツールバーの中身。［取り込む］は M3-04b、［データ管理］は M3-16、絞り込み欄は M4-08 が置く。ここでは、枠だけ。
+- ツールバーの［データ管理］と絞り込み欄。［データ管理］は M3-16、絞り込み欄は M4-08 が置く。
+- `Cmd+O` を、Electron のメニューの項目にすること。メニュー全体の設計が、まだない。決まったら、項目から、同じ操作（`startPick` に当たるもの）を呼ぶ。いまは、画面が `keydown` を受ける。
+- `Cmd+O` で、ほかが処理済み（`defaultPrevented`）のキーを、見送ること。`Cmd+O` を処理するほかの部品はなく、見る理由がない。見ると、画面の試験のページ（試験用のアプリと、本体の起動処理〔`main.tsx`〕のアプリの、2 つの蔵書の画面が、`document` に付く）で、先に受けた側が `preventDefault()` し、後ろの側が手を引いて、試験用のアプリに、キーが届かなくなる。
+- 読書の画面でも `Cmd+O` を受けること。進行表示と結果（D-01）は、蔵書の画面にあり、読書中に始めると、進み具合が見えない。
+- ［取り込む］を、`disabled` 属性で押せなくすること。フォーカスが外れ、D-01 を閉じたあとの戻る先（UI設計書§6.4）が、なくなる。
+- ダイアログを開いている間の、見た目の変更（押せない状態）。macOS のシートで、ウインドウが操作できない。続けての押下は、印（`useRef`）で捨てる。
+- `pick()` の結果（`Result`）を、画面が読むこと。成功の結果は `lastImport`（D-01。M3-04b2）、失敗は通知（M3-15）に、`LibrarySink` が入れる。画面が読むと、同じ結果を、2 か所で扱う。
+- `KeyboardEvent.repeat`（押し続け）の間引き。最初の押下でダイアログが開き、フォーカスがシートに移る。続けて届く分は、印が捨てる。
+- 進行表示を、棒グラフや動きのある表示にすること。冊数は、多くて数十冊。文言で足りる。
 
 ## 12. Markdown書き出し
 

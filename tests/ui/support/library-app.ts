@@ -1,11 +1,14 @@
 import type { Locator, Page } from '@playwright/test';
+import type { FilePort } from '../../../src/renderer/application/ports/file-port.ts';
 import type { Ports } from '../../../src/renderer/application/ports/ports.ts';
 import type { LibraryStatus } from '../../../src/renderer/state/library-store.ts';
+import type { Screen } from '../../../src/renderer/state/ui-store.ts';
 import type { MountedApp } from '../../../src/renderer/ui/app.tsx';
 import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '../../../src/shared/constants.ts';
 import type { Book } from '../../../src/shared/types/book.ts';
 import type { AppError, AppErrorCode } from '../../../src/shared/types/errors.ts';
 import type { BookId, Cfi, IsoDateTime } from '../../../src/shared/types/ids.ts';
+import type { ImportOutcome } from '../../../src/shared/types/import.ts';
 import type { Settings, Theme } from '../../../src/shared/types/settings.ts';
 import { APP_UNDER_TEST } from './reader-app.ts';
 
@@ -20,6 +23,12 @@ import { APP_UNDER_TEST } from './reader-app.ts';
 //   失敗は、この足場が、ページの中で `loadLibrary` を包んで作る。
 // - 表紙の画像を、本物の EPUB から取り出すこと。表紙の見た目の試験に要るのは、「画像が出る」と「画像が壊れている」の
 //   2 つだけ。色だけの SVG と、画像として読めないバイト列を、メモリ用の保存先の種（`cover`）に直接入れる。
+//
+// 取り込みの入口の試験（M3-04b1。テスト計画書§5.37）のために、足したもの：
+// - ファイル選択（`pickEpubs`）の結果（取り消し・選ぶ本の番号）と保留、`importBooks` の 1 回ごとの保留と失敗を、ページの中で
+//   決める仕掛け。メモリ用のポート（製品のコード）に、試験のためだけの仕組みを足さず、この足場が、ページの中で包む。
+// - 取り込める本（`importable`）。蔵書の本の続きの番号で、`pickEpubs` が返す識別子（token）に結びつけ、メモリ用の保存先の
+//   種（`imports`）に入れる。
 
 /** Vite の root（src/renderer）から見た、アプリの部品の場所。 */
 const APP_URL = '/ui/app.tsx';
@@ -52,14 +61,22 @@ export interface LibraryBootOptions {
   theme?: Theme;
   /** `true` なら、起動時の `loadLibrary` を、`releaseLibraryLoad` が呼ばれるまで、保留にする（読み込み中の画面を見るため）。 */
   holdLibraryLoad?: boolean;
+  /**
+   * ファイル選択で選べる本（取り込める本）。`setPick` の番号は、これの添字（0 から）。取り込むと、蔵書に入る。
+   * 蔵書の本（`books`）の続きの番号が付く。表紙は付かない。
+   */
+  importable?: LibraryBookSpec[];
 }
+
+/** ファイル選択のダイアログ（`pickEpubs`）が返す結果。`cancel`：取り消し。`sources`：選んだ、取り込める本の番号（`importable` の添字）。 */
+export type PickResult = { kind: 'cancel' } | { kind: 'sources'; indices: number[] };
 
 /** `window` まで届いた、矢印キーと Home の keydown 1 回分（アプリの処理のあとの様子）。 */
 export interface KeydownRecord {
   key: string;
   /** 押していた修飾キー（`Control`・`Alt`・`Shift`・`Meta`）。なければ空。 */
   modifiers: string[];
-  /** アプリが、ブラウザの既定の動き（一覧のスクロールなど）を止めていたか。 */
+  /** アプリが、ブラウザの既定の動き（一覧のスクロール、`Cmd+O` の取り込みなど）を止めていたか。 */
   defaultPrevented: boolean;
 }
 
@@ -76,6 +93,22 @@ export interface LibraryAppHandle {
   coverUrlAsked: () => string[];
   /** 矢印キーと Home の keydown の記録（押した順）。 */
   keydowns: KeydownRecord[];
+  /** 以降の `pickEpubs`（ファイル選択のダイアログ）の結果を決める。初めは、取り消し。 */
+  setPick: (result: PickResult) => void;
+  /** `true` なら、以降の `pickEpubs` を、`releasePick` が呼ばれるまで保留にする（ダイアログを開いている間）。`false` で、保留の分も、すべて進める。 */
+  holdPick: (hold: boolean) => void;
+  /** 保留にした `pickEpubs` を、先頭から 1 つ進める。保留がまだなければ（呼ばれる前なら）、1 回分を取っておき、呼ばれたとき、止めずに通す。 */
+  releasePick: () => void;
+  /** `pickEpubs` が呼ばれた回数（保留の間も数える）。 */
+  pickCalls: () => number;
+  /** `true` なら、以降の `importBooks` を、1 回ごとに、`releaseImport` が呼ばれるまで保留にする。`false` で、保留の分も、すべて進める。 */
+  holdImports: (hold: boolean) => void;
+  /** 保留にした `importBooks` を、先頭から 1 つ進める。保留がまだなければ（呼ばれる前なら）、1 回分を取っておき、呼ばれたとき、止めずに通す。 */
+  releaseImport: () => void;
+  /** `importBooks` が呼ばれた回数（保留の間も数える）。 */
+  importCalls: () => number;
+  /** `call` 回目（1 から数える）の `importBooks` を、この失敗にする。`null` で、どれも失敗にしない。 */
+  failImportAt: (call: number | null, error: AppError) => void;
 }
 
 declare global {
@@ -86,6 +119,7 @@ declare global {
 
 interface InstallArguments {
   books: LibraryBookSpec[];
+  importable: LibraryBookSpec[];
   failure: AppError | null;
   holdLoad: boolean;
   settings: Settings;
@@ -124,21 +158,32 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
     return { bytes: new TextEncoder().encode(svg), mediaType: 'image/svg+xml' };
   };
 
+  const idOf = (index: number): BookId => index.toString(16).padStart(64, '0') as BookId;
+  const bookOf = (spec: LibraryBookSpec, index: number): Book => ({
+    id: idOf(index),
+    title: spec.title,
+    authors: spec.authors,
+    language: 'ja',
+    pageProgressionDirection: 'default',
+    coverPath: spec.cover === undefined ? null : `cover-${String(index)}`,
+    originalFileName: `${String(index)}.epub`,
+    fileSize: 1,
+    importedAt: (spec.importedAt ?? '2026-01-01T00:00:00.000Z') as IsoDateTime,
+    lastOpenedAt: (spec.lastOpenedAt ?? null) as IsoDateTime | null,
+  });
+
+  // 取り込める本。番号は、蔵書の本の続き（蔵書の本の番号と重ならない）。識別子（token）は、取り込める本の添字を 16 進 32 文字にそろえる
+  const tokenOf = (index: number): string => index.toString(16).padStart(32, '0');
+  const imports: Record<string, ImportOutcome> = {};
+  for (const [index, spec] of args.importable.entries()) {
+    const book = bookOf(spec, args.books.length + index);
+    imports[tokenOf(index)] = { status: 'imported', book, fileName: book.originalFileName };
+  }
+
   const memoryPorts = memory.createMemoryPorts({
     books: args.books.map((spec, index) => {
-      const id = index.toString(16).padStart(64, '0') as BookId;
-      const book: Book = {
-        id,
-        title: spec.title,
-        authors: spec.authors,
-        language: 'ja',
-        pageProgressionDirection: 'default',
-        coverPath: spec.cover === undefined ? null : `cover-${String(index)}`,
-        originalFileName: `${String(index)}.epub`,
-        fileSize: 1,
-        importedAt: (spec.importedAt ?? '2026-01-01T00:00:00.000Z') as IsoDateTime,
-        lastOpenedAt: (spec.lastOpenedAt ?? null) as IsoDateTime | null,
-      };
+      const id = idOf(index);
+      const book = bookOf(spec, index);
       const cover = spec.cover === undefined ? {} : { cover: coverOf(spec.cover, index) };
       return spec.progress === null
         ? { book, ...cover }
@@ -159,22 +204,97 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
             },
           };
     }),
+    imports,
   });
 
   let failure = args.failure;
   let loadLibraryCalls = 0;
   const coverUrlAsked: string[] = [];
   const keydowns: KeydownRecord[] = [];
+  // 保留の門。保留にしているあいだ、通ろうとする呼び出しは、`release` が呼ばれるまで待つ（`release` が、先頭から 1 つずつ進める）。
+  // 通ろうとする前に `release` が呼ばれても、1 回分を取っておく：試験が、保留に入ったのを見るより先に進めても、取りこぼさない
+  const createGate = (): {
+    hold: (next: boolean) => void;
+    pass: () => Promise<void>;
+    release: () => void;
+  } => {
+    let held = false;
+    let permits = 0;
+    const waiters: (() => void)[] = [];
+    return {
+      hold: (next) => {
+        held = next;
+        if (!next) {
+          permits = 0;
+          for (const waiter of waiters.splice(0)) waiter();
+        }
+      },
+      pass: async () => {
+        if (!held) return;
+        if (permits > 0) {
+          permits -= 1;
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+      },
+      release: () => {
+        const waiter = waiters.shift();
+        if (waiter === undefined) permits += 1;
+        else waiter();
+      },
+    };
+  };
+  // ファイル選択と、取り込みの、保留・結果・失敗
+  let pickResult: PickResult = { kind: 'cancel' };
+  const pickGate = createGate();
+  let pickCalls = 0;
+  const importGate = createGate();
+  let importCalls = 0;
+  let importFailure: { call: number; error: AppError } | null = null;
   let release: () => void = () => undefined;
   const hold = args.holdLoad
     ? new Promise<void>((resolve) => {
         release = resolve;
       })
     : null;
+  const file: FilePort = {
+    ...memoryPorts.file,
+    pickEpubs: async () => {
+      pickCalls += 1;
+      await pickGate.pass();
+      const result: Awaited<ReturnType<FilePort['pickEpubs']>> =
+        pickResult.kind === 'cancel'
+          ? { ok: false, error: { code: 'CANCELLED' } }
+          : {
+              ok: true,
+              value: pickResult.indices.map((index) => ({
+                kind: 'token' as const,
+                token: tokenOf(index),
+              })),
+            };
+      return result;
+    },
+  };
   const ports: Ports = {
     ...memoryPorts,
+    file,
     storage: {
       ...memoryPorts.storage,
+      importBooks: async (sources) => {
+        importCalls += 1;
+        const call = importCalls;
+        await importGate.pass();
+        if (importFailure?.call === call) {
+          const failed: Awaited<ReturnType<typeof memoryPorts.storage.importBooks>> = {
+            ok: false,
+            error: importFailure.error,
+          };
+          return failed;
+        }
+        return memoryPorts.storage.importBooks(sources);
+      },
       loadLibrary: () => {
         loadLibraryCalls += 1;
         const result =
@@ -217,6 +337,9 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
   container.style.inset = '0';
   container.style.zIndex = '10';
   document.body.append(container);
+  // 本体のアプリの蔵書の画面にも、操作できる部品（［取り込む］）がある。DOM の順では、そちらが先なので、`Tab` が、試験用のアプリに
+  // 届かなくなる。重なっていて見えないその部分を、`inert`（フォーカスも、読み上げも受けない）にする（テスト計画書§5.37）
+  document.getElementById('root')?.setAttribute('inert', '');
 
   const mounted = app.mountApp(container, {
     ports,
@@ -235,6 +358,26 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
     },
     coverUrlAsked: () => coverUrlAsked,
     keydowns,
+    setPick: (result) => {
+      pickResult = result;
+    },
+    holdPick: (hold) => {
+      pickGate.hold(hold);
+    },
+    releasePick: () => {
+      pickGate.release();
+    },
+    pickCalls: () => pickCalls,
+    holdImports: (hold) => {
+      importGate.hold(hold);
+    },
+    releaseImport: () => {
+      importGate.release();
+    },
+    importCalls: () => importCalls,
+    failImportAt: (call, error) => {
+      importFailure = call === null ? null : { call, error };
+    },
   };
 }
 
@@ -244,6 +387,7 @@ export async function bootLibraryApp(page: Page, options: LibraryBootOptions): P
   const settings: Settings = { ...DEFAULT_SETTINGS, theme: options.theme ?? 'light' };
   await page.evaluate(installLibraryApp, {
     books: options.books,
+    importable: options.importable ?? [],
     failure: options.libraryFailure ?? null,
     holdLoad: options.holdLibraryLoad ?? false,
     settings,
@@ -268,10 +412,19 @@ export interface LibraryLocators {
   /** 本の番号（`libraryBookId` の通し番号）で、カードを 1 枚選ぶ。 */
   cardOfBook: (index: number) => Locator;
   toolbar: Locator;
+  /** ツールバーの［取り込む］。 */
+  importButton: Locator;
+  /** 取り込み中の進行表示（「3冊中2冊目」）。取り込み中でなければ、ない。 */
+  importProgress: Locator;
   grid: Locator;
   cards: Locator;
   loading: Locator;
+  /** 0 冊の案内の入れ物（案内の文と、［取り込む］が入る）。 */
   empty: Locator;
+  /** 0 冊の案内の文。 */
+  emptyMessage: Locator;
+  /** 0 冊の案内の［取り込む］。 */
+  emptyImportButton: Locator;
   error: Locator;
   errorGuidance: Locator;
   retry: Locator;
@@ -282,12 +435,16 @@ export function libraryLocators(page: Page): LibraryLocators {
   return {
     screen: root.getByTestId('library-screen'),
     toolbar: root.getByTestId('library-toolbar'),
+    importButton: root.getByTestId('import-button'),
+    importProgress: root.getByTestId('import-progress'),
     grid: root.getByTestId('library-grid'),
     cardOfBook: (index) =>
       root.locator(`[data-testid="book-card"][data-book-id="${libraryBookId(index)}"]`),
     cards: root.getByTestId('book-card'),
     loading: root.getByTestId('library-loading'),
     empty: root.getByTestId('library-empty'),
+    emptyMessage: root.getByTestId('library-empty-message'),
+    emptyImportButton: root.getByTestId('library-empty-import-button'),
     error: root.getByTestId('library-error'),
     errorGuidance: root.getByTestId('library-error-guidance'),
     retry: root.getByTestId('library-retry'),
@@ -378,4 +535,73 @@ export function coverUrlAskedBookIds(page: Page): Promise<string[]> {
 /** 矢印キーと Home の keydown の記録（押した順）。 */
 export function recordedKeydowns(page: Page): Promise<KeydownRecord[]> {
   return page.evaluate(() => window.libraryApp.keydowns);
+}
+
+/** 以降の `pickEpubs`（ファイル選択のダイアログ）の結果を決める。 */
+export function setPick(page: Page, result: PickResult): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.setPick(next);
+  }, result);
+}
+
+/** `true` なら、以降の `pickEpubs` を保留にする（ダイアログを開いている間を作る）。 */
+export function holdPick(page: Page, hold: boolean): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.holdPick(next);
+  }, hold);
+}
+
+/** 保留にした `pickEpubs` を、1 つ進める（ダイアログを閉じる）。呼ばれる前でも、1 回分を取っておく。 */
+export function releasePick(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    window.libraryApp.releasePick();
+  });
+}
+
+/** ページを開いてから、ファイル選択のダイアログを開いた（`pickEpubs` が呼ばれた）回数。 */
+export function pickCalls(page: Page): Promise<number> {
+  return page.evaluate(() => window.libraryApp.pickCalls());
+}
+
+/** `true` なら、以降の `importBooks` を、1 回ごとに保留にする。 */
+export function holdImports(page: Page, hold: boolean): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.holdImports(next);
+  }, hold);
+}
+
+/** 保留にした `importBooks` を、1 つ進める。 */
+export function releaseImport(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    window.libraryApp.releaseImport();
+  });
+}
+
+/** ページを開いてから、`importBooks` が呼ばれた回数（1 冊ずつ呼ぶので、取り込んだ冊数と同じ）。 */
+export function importCalls(page: Page): Promise<number> {
+  return page.evaluate(() => window.libraryApp.importCalls());
+}
+
+/** `call` 回目（1 から数える）の `importBooks` を、この失敗にする。 */
+export function failImportAt(page: Page, call: number, error: AppError): Promise<void> {
+  return page.evaluate(
+    ([at, failure]) => {
+      window.libraryApp.failImportAt(at, failure);
+    },
+    [call, error] as const,
+  );
+}
+
+/** 通知帯に入っている通知の種類（入った順）。通知帯の描画は M3-15 なので、ストアの中身を見る。 */
+export function noticeCodes(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    window.libraryApp.mounted.stores.ui.getState().notices.map((notice) => notice.code),
+  );
+}
+
+/** 画面を切り替える（蔵書の画面でなくなると、蔵書の画面の部品が外れる）。 */
+export function showScreen(page: Page, screen: Screen): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.mounted.stores.ui.getState().showScreen(next);
+  }, screen);
 }

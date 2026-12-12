@@ -5,9 +5,12 @@ import { THEME_COLORS } from '../unit/support/theme-values.ts';
 import {
   bootLibraryApp,
   cardParts,
+  holdImports,
   type LibraryBookSpec,
   libraryBookId,
   libraryLocators,
+  releaseImport,
+  setPick,
 } from './support/library-app.ts';
 import { APP_UNDER_TEST } from './support/reader-app.ts';
 import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts';
@@ -16,6 +19,8 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 // テスト計画書§5.1・§5.34）。ウインドウ全体（1280×800、2 倍）を撮る。
 // - 0 冊：ツールバーの下の領域の中央に、案内が出る。`library-empty-<テーマ>.png`。
 // - 5 冊：表紙の画像 3 冊、代替表紙 2 冊、未読 2 冊、著者不明 1 冊、書名が 2 行を超える本 1 冊。`library-five-books-<テーマ>.png`。
+// - 取り込み中（M3-04b1）：5 冊の一覧に、進行表示「3冊中2冊目」と、押せない状態の［取り込む］が出る。ダークだけ。
+//   `library-importing-dark.png`。ツールバーの［取り込む］は、0 冊・5 冊の画像にも写る（0 冊の画像には、案内の［取り込む］も写る）。
 //
 // 基準画像（tests/ui/__screenshots__/）は、手元で作らない。CI の専用ジョブ（Update snapshots）が、macOS で作る
 // （テスト計画書§5.2）。手元の Linux では、基準画像が無いので、最後の画像の比較だけが落ちる。
@@ -23,8 +28,9 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 // 画像の前に、同じ試験の中で、次の3つを確かめる（UI設計書§9.3）。画像だけに頼ると、「違う状態を撮ったまま、
 // 基準画像にした」ことに、気づけない。
 // - 描画に使った書体が、同梱のフォントだけであること（本が開いていないので、本文の明朝は確かめない）。
-// - 位置：ツールバー（40px）、0 冊の案内の領域、カードの並び（7 列。余白 24px、列のすき間 16px）、表紙の箱（2:3）。
-// - 計算済みスタイル：画面・ツールバー・書名・著者・進捗・代替表紙・棒の色が、そのテーマの値。
+// - 位置：ツールバー（40px）、ツールバーの［取り込む］、0 冊の案内の領域と、案内の文・［取り込む］、取り込み中の進行表示、
+//   カードの並び（7 列。余白 24px、列のすき間 16px）、表紙の箱（2:3）。
+// - 計算済みスタイル：画面・ツールバー・［取り込む］・進行表示・書名・著者・進捗・代替表紙・棒の色が、そのテーマの値。
 // 画像ごとの状態（カードの順、書名・著者・進捗の文字、表紙の種類）も、画像の前に確かめる。
 //
 // あえてやらなかったこと：
@@ -37,8 +43,16 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 // - 絞り込み 0 件の状態。絞り込みは M4-08 が作るので、その状態の画像は、そのときに足す（UI設計書§9.1）。
 // - 試験の題名を、ループで作ること。題名が文字列の定数でないと、タグ（@AC-xx）を読めない（pnpm check:trace）。
 
-/** ツールバーの高さ（px）。UI設計書§3.1。 */
+/** ツールバーの高さ（px）と、下の枠の太さ。UI設計書§3.1。 */
 const TOOLBAR_HEIGHT_PX = 40;
+const TOOLBAR_BORDER_PX = 1;
+/** ツールバーの左右の余白と、部品のすき間（px。M3-04b1）。 */
+const TOOLBAR_PADDING_PX = 12;
+const TOOLBAR_GAP_PX = 12;
+/** 0 冊の案内の、文と［取り込む］のすき間（px。M3-04b1）。 */
+const EMPTY_GAP_PX = 12;
+/** 背景を透明にしたときの、計算済みの `background-color`。 */
+const TRANSPARENT = 'rgba(0, 0, 0, 0)';
 /** 一覧の余白（px）。 */
 const GRID_PADDING_PX = 24;
 /** カードの列のすき間（px）。 */
@@ -136,6 +150,14 @@ const FIVE_BOOKS_EXPECTED = [
   },
 ] as const;
 
+/** 取り込み中の画像で、ファイル選択が返す 3 冊（番号は、`FIVE_BOOKS` の続きの 5・6・7）。取り込みが終わるまで、一覧には出ない。 */
+const IMPORTABLE: LibraryBookSpec[] = [1, 2, 3].map((number) => ({
+  title: `取り込む本${String(number)}`,
+  authors: [],
+  progress: null,
+  importedAt: `2026-06-0${String(number)}T00:00:00.000Z`,
+}));
+
 interface Box {
   x: number;
   y: number;
@@ -161,13 +183,60 @@ async function openLibrary(
   testInfo: TestInfo,
   theme: Theme,
   books: LibraryBookSpec[],
+  importable: LibraryBookSpec[] = [],
 ): Promise<void> {
   await forceTestFonts(page, testInfo);
-  await bootLibraryApp(page, { books, theme });
+  await bootLibraryApp(page, { books, theme, importable });
 }
 
-/** 0 冊でも 5 冊でも同じ枠：ツールバーが上端に高さ 40px で、画面・ツールバーの色がそのテーマの値。字は、同梱のフォントだけ。 */
-async function expectFrame(page: Page, theme: Theme): Promise<void> {
+type ImportState = 'idle' | 'busy';
+
+/**
+ * ツールバーの［取り込む］：左端から 12px、縦は中央。枠は `--color-border`、背景は透明。文字の色は、押せるとき `--color-text`、
+ * 取り込み中（押せない状態。`aria-disabled="true"`）は `--color-text-sub`。
+ */
+async function expectToolbarImportButton(
+  page: Page,
+  theme: Theme,
+  state: ImportState,
+): Promise<void> {
+  const ui = libraryLocators(page);
+  const colors = THEME_COLORS[theme];
+  const toolbar = await boxOf(ui.toolbar);
+  const button = await boxOf(ui.importButton);
+
+  expect(button.x, '［取り込む］は、ツールバーの左端から').toBeCloseTo(TOOLBAR_PADDING_PX, 0);
+  expect(button.y + button.height / 2, '［取り込む］は、ツールバーの縦の中央').toBeCloseTo(
+    toolbar.y + (TOOLBAR_HEIGHT_PX - TOOLBAR_BORDER_PX) / 2,
+    0,
+  );
+  await expect(ui.importButton, '［取り込む］の文字の色').toHaveCSS(
+    'color',
+    toCssRgb(state === 'idle' ? colors.text : colors['text-sub']),
+  );
+  await expect(ui.importButton, '［取り込む］の枠の色').toHaveCSS(
+    'border-top-color',
+    toCssRgb(colors.border),
+  );
+  await expect(ui.importButton, '［取り込む］の背景').toHaveCSS('background-color', TRANSPARENT);
+  if (state === 'busy') {
+    await expect(ui.importButton, '取り込み中は、押せない').toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  } else {
+    await expect(ui.importButton, '取り込み中でなければ、押せる').not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  }
+}
+
+/**
+ * 0 冊でも 5 冊でも同じ枠：ツールバーが上端に高さ 40px で、画面・ツールバーの色がそのテーマの値。ツールバーの［取り込む］の
+ * 位置と色。字は、同梱のフォントだけ。
+ */
+async function expectFrame(page: Page, theme: Theme, state: ImportState = 'idle'): Promise<void> {
   const ui = libraryLocators(page);
   const screen = screenOf(page);
   const colors = THEME_COLORS[theme];
@@ -187,15 +256,21 @@ async function expectFrame(page: Page, theme: Theme): Promise<void> {
     'border-bottom-color',
     toCssRgb(colors.border),
   );
+  await expectToolbarImportButton(page, theme, state);
   await expectOnlyTestHostFonts(page, APP_UNDER_TEST);
 }
 
-/** 0 冊の状態：案内だけが出て、ツールバーの下の領域いっぱいに広がり、文字色がそのテーマの値。 */
+/**
+ * 0 冊の状態：案内（文と［取り込む］）だけが出て、ツールバーの下の領域いっぱいに広がり、文は、領域の中央に、［取り込む］は、その下に
+ * すき間 12px で並ぶ。文字色・枠・背景がそのテーマの値。
+ */
 async function expectEmptyState(page: Page, theme: Theme): Promise<void> {
   const ui = libraryLocators(page);
   const screen = screenOf(page);
+  const colors = THEME_COLORS[theme];
 
-  await expect(ui.empty, '0 冊の案内が出る').toHaveText(EMPTY_TEXT);
+  await expect(ui.emptyMessage, '0 冊の案内の文が出る').toHaveText(EMPTY_TEXT);
+  await expect(ui.emptyImportButton, '0 冊の案内の［取り込む］が出る').toHaveText('取り込む');
   await expect(ui.cards, 'カードは 1 枚もない').toHaveCount(0);
   await expect(ui.loading, '読み込み中の表示は出ない').toHaveCount(0);
   await expect(ui.error, '失敗の案内は出ない').toHaveCount(0);
@@ -208,7 +283,37 @@ async function expectEmptyState(page: Page, theme: Theme): Promise<void> {
     screen.height - TOOLBAR_HEIGHT_PX,
     0,
   );
-  await expect(ui.empty, '案内の文字色').toHaveCSS('color', toCssRgb(THEME_COLORS[theme].text));
+  await expect(ui.empty, '案内の入れ物の文字色').toHaveCSS('color', toCssRgb(colors.text));
+  await expect(ui.emptyMessage, '案内の文の色').toHaveCSS('color', toCssRgb(colors.text));
+  await expect(ui.emptyImportButton, '案内の［取り込む］の文字の色').toHaveCSS(
+    'color',
+    toCssRgb(colors.text),
+  );
+  await expect(ui.emptyImportButton, '案内の［取り込む］の枠の色').toHaveCSS(
+    'border-top-color',
+    toCssRgb(colors.border),
+  );
+  await expect(ui.emptyImportButton, '案内の［取り込む］の背景').toHaveCSS(
+    'background-color',
+    TRANSPARENT,
+  );
+
+  // 案内の文の下に、すき間をあけて［取り込む］。2 つとも、画面の左右の中央。2 つの塊が、ツールバーの下の領域の上下の中央
+  const message = await boxOf(ui.emptyMessage);
+  const button = await boxOf(ui.emptyImportButton);
+  expect(button.y - (message.y + message.height), '案内の文と［取り込む］のすき間').toBeCloseTo(
+    EMPTY_GAP_PX,
+    0,
+  );
+  expect(message.x + message.width / 2, '案内の文は、左右の中央').toBeCloseTo(screen.width / 2, 0);
+  expect(button.x + button.width / 2, '案内の［取り込む］は、左右の中央').toBeCloseTo(
+    screen.width / 2,
+    0,
+  );
+  expect((message.y + button.y + button.height) / 2, '2 つの塊は、領域の上下の中央').toBeCloseTo(
+    TOOLBAR_HEIGHT_PX + (screen.height - TOOLBAR_HEIGHT_PX) / 2,
+    0,
+  );
   await expectFrame(page, theme);
 }
 
@@ -330,6 +435,28 @@ async function expectFiveBooksState(page: Page, theme: Theme): Promise<void> {
   await expectFrame(page, theme);
 }
 
+/** 取り込み中の進行表示：文言は `text`。［取り込む］の右 12px、ツールバーの縦の中央に、補足の色で出る。 */
+async function expectImportingProgress(page: Page, theme: Theme, text: string): Promise<void> {
+  const ui = libraryLocators(page);
+  await expect(ui.importProgress, '進行表示の文言').toHaveText(text);
+  await expect(ui.importProgress, '進行表示は、読み上げの状態').toHaveAttribute('role', 'status');
+  await expect(ui.importProgress, '進行表示の文字の色').toHaveCSS(
+    'color',
+    toCssRgb(THEME_COLORS[theme]['text-sub']),
+  );
+  const toolbar = await boxOf(ui.toolbar);
+  const button = await boxOf(ui.importButton);
+  const progress = await boxOf(ui.importProgress);
+  expect(progress.x, '進行表示は、［取り込む］の右').toBeCloseTo(
+    button.x + button.width + TOOLBAR_GAP_PX,
+    0,
+  );
+  expect(progress.y + progress.height / 2, '進行表示は、ツールバーの縦の中央').toBeCloseTo(
+    toolbar.y + (TOOLBAR_HEIGHT_PX - TOOLBAR_BORDER_PX) / 2,
+    0,
+  );
+}
+
 test.describe('S-01 蔵書の画面の画像比較（0 冊）', () => {
   test('0 冊：案内が領域の中央に出る蔵書の画面が、ライトで、同梱のフォントで描かれ、基準画像と一致する @AC-33', async ({
     page,
@@ -385,5 +512,30 @@ test.describe('S-01 蔵書の画面の画像比較（5 冊）', () => {
     await expectFiveBooksState(page, 'sepia');
 
     await expect(page).toHaveScreenshot('library-five-books-sepia.png');
+  });
+});
+
+test.describe('S-01 蔵書の画面の画像比較（取り込み中）', () => {
+  test('取り込み中：5 冊の一覧に、進行表示と、押せない状態の［取り込む］が出る蔵書の画面が、ダークで、同梱のフォントで描かれ、基準画像と一致する @AC-33', async ({
+    page,
+  }, testInfo) => {
+    await openLibrary(page, testInfo, 'dark', FIVE_BOOKS, IMPORTABLE);
+    const ui = libraryLocators(page);
+    await expectFiveBooksContents(page);
+
+    // 3 冊の取り込みを、キーで始め（フォーカスの枠が、画像に写らない）、1 冊ごとの取り込みを保留にして、2 冊目で止める
+    await setPick(page, { kind: 'sources', indices: [0, 1, 2] });
+    await holdImports(page, true);
+    await page.keyboard.press('Meta+o');
+    await expect(ui.importProgress).toHaveText('3冊中1冊目');
+    await releaseImport(page);
+    await expectImportingProgress(page, 'dark', '3冊中2冊目');
+
+    // 取り込み中も、一覧は、そのまま（取り込んだ本は、終わってから、読み直して並ぶ）
+    await expectFiveBooksPositions(page);
+    await expectFiveBooksColors(page, 'dark');
+    await expectFrame(page, 'dark', 'busy');
+
+    await expect(page).toHaveScreenshot('library-importing-dark.png');
   });
 });
