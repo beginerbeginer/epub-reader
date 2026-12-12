@@ -6,16 +6,23 @@ import type { DataFolderHolder } from './data-folder-holder.ts';
 import { workPath } from './data-layout.ts';
 import { createLibraryStore } from './library-store.ts';
 import type { LibraryStore } from './library-store.ts';
+import { createUserDataStore } from './userdata-store.ts';
+import type { UserDataStore } from './userdata-store.ts';
+import { createWriteQueue } from './write-queue.ts';
+import type { WriteQueue } from './write-queue.ts';
 
 // データフォルダを開いたあとの、書き手の束（詳細設計§6.5「取り込みと蔵書の経路の処理」。M2-08e1）。
-// IPC の処理（蔵書の読み出し、取り込み。M2-09・M2-10 の削除・設定・読書データも）は、データフォルダが使えるかを、毎回ここで尋ね、
-// 使えれば、有効世代のフォルダ・作業領域・蔵書の索引を受け取る。Electron に依存しない（試験は、Electron なしで動かす）。
+// IPC の処理（蔵書の読み出し、取り込み、読書データ〔M2-10b〕。M2-09・M2-10 の削除・設定も）は、データフォルダが使えるかを、毎回ここで
+// 尋ね、使えれば、有効世代のフォルダ・作業領域・蔵書の索引・読書データの書き手・書き込みのキューを受け取る。Electron に依存しない
+// （試験は、Electron なしで動かす）。
 //
 // あえてやらなかったこと：
 // - 蔵書の索引（`LibraryStore`）を、データフォルダの部品（`DataFolderHolder`。M2-04）の中で作ること。開けたかどうかだけを
 //   知りたい呼び出し（プロトコルの `book`・`cover`）まで、索引の部品に依存する。索引は、書き手を使う処理が、束を通して取る。
-// - 呼ぶたびに、索引を作り直すこと。持ち主が 2 つになると、取り込みの書き込みが、直列にならない（索引ごとにキューがあるので、
-//   同じ本を同時に取り込むと、両方が登録される。§8.3）。同じ `opened` の間は、同じ索引を返す。
+// - 呼ぶたびに、索引（と、読書データの書き手、キュー）を作り直すこと。持ち主が 2 つになると、取り込みの書き込みが、直列に
+//   ならない（索引ごとにキューがあるので、同じ本を同時に取り込むと、両方が登録される。§8.3）。同じ `opened` の間は、同じものを返す。
+// - 強制終了の地点（`userdata:before-rename`）を、試験用ビルドの `READER_TEST_CRASH_AT` につなぐこと。実 Electron の強制終了の
+//   試験を作る M2-10d が、起動の補助と一緒につなぐ（取り込みの 3 地点も、M2-08e2 で同じようにつなぐ）。
 // - 束を、開く処理の完了のときに、1 度だけ作って、変数に置くこと。世代が替わる（復元。M5）と、前の世代の索引が残る。
 //   `opened` が替わったことを、呼ぶたびに見て、替わっていれば作り直す。
 // - 開く前（`pending`）に、仮の束（空の索引など）を返すこと。画面が、読めていないのに、空の蔵書を見ることになる。
@@ -33,6 +40,10 @@ export interface DataSession {
   readonly workDir: string;
   /** 蔵書の索引（§8.3.1）。 */
   readonly store: LibraryStore;
+  /** 本ごとの読書データ（§8.4。M2-10b）。 */
+  readonly userData: UserDataStore;
+  /** 書き込みのキュー。索引と読書データで 1 つを共有する（終了時の待ち〔§7.4。M2-06〕が `drain()` で使う）。 */
+  readonly queue: WriteQueue;
 }
 
 /** 呼ぶたびに、データフォルダの今の状態を見て、使える束か、使えない理由を返す。 */
@@ -44,13 +55,18 @@ interface CachedSession {
 }
 
 function sessionOf(opened: OpenedDataFolder): DataSession {
+  // 書き込みのキューは、索引と読書データで 1 つ（キーは別：`library`・`userdata:<bookId>`）。終了時の待ちが、両方を待てる
+  const queue = createWriteQueue();
   return {
     generationRoot: opened.generationRoot,
     workDir: workPath(opened.root),
     store: createLibraryStore({
       generationRoot: opened.generationRoot,
       books: opened.library.books,
+      queue,
     }),
+    userData: createUserDataStore({ generationRoot: opened.generationRoot, queue }),
+    queue,
   };
 }
 

@@ -10,7 +10,7 @@
 // - 読み取りの失敗を、`fs`（AtomicFs）の差し替えで起こせるようにすること。差し替えるのは、書き込みの失敗の試験のため。
 //   読み取りは、実際のファイルの状態（壊れた JSON、ファイルの代わりのフォルダ）で、同じことが確かめられる。
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFAULT_SETTINGS, GENERATION_ID_PATTERN, SCHEMA_VERSION } from '../../shared/constants.ts';
 import { err, ok } from '../../shared/result.ts';
@@ -31,7 +31,7 @@ import {
   SETTINGS_FILE_NAME,
   USERDATA_DIR_NAME,
 } from './data-layout.ts';
-import { writeJsonFile } from './json-file.ts';
+import { readJsonFile, writeJsonFile } from './json-file.ts';
 import { recoverDataFolder } from './recovery.ts';
 import type { RecoveryReport } from './recovery.ts';
 
@@ -86,24 +86,6 @@ const problem = (detail: Problem): AppError => ({ code: 'IO', detail });
 /** 検査の失敗（形が違う・ない）を、`IO` の種類にする。`SCHEMA_UNKNOWN` と、読み書きの失敗は、そのまま返す。 */
 const asProblem = (error: AppError, detail: Problem): AppError =>
   error.code === 'VALIDATION' || error.code === 'NOT_FOUND' ? problem(detail) : error;
-
-/**
- * JSON のファイルを読む。ないときは `NOT_FOUND`、JSON として読めないときは `VALIDATION`、
- * それ以外の失敗（フォルダだった、権限がないなど）は、§8.2 と同じ対応の AppError。
- */
-async function readJsonFile(path: string): Promise<Result<unknown, AppError>> {
-  let text: string;
-  try {
-    text = await readFile(path, 'utf8');
-  } catch (error) {
-    return err(errnoCodeOf(error) === 'ENOENT' ? { code: 'NOT_FOUND' } : appErrorOf(error));
-  }
-  try {
-    return ok(JSON.parse(text) as unknown);
-  } catch {
-    return err({ code: 'VALIDATION', detail: 'JSON が読めない' });
-  }
-}
 
 /** 空の世代か：`books/`・`userdata/` に何もなく、`library.json` がない（か、読めて、0 件）。読めない・新しい版は、空と見なさない。 */
 async function isEmptyGeneration(generationRoot: string): Promise<Result<boolean, AppError>> {

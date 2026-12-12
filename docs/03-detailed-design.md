@@ -57,8 +57,8 @@ epub-reader/
 │  │  ├─ index.ts               起動処理（§7.1）
 │  │  ├─ security/              CSP、通信遮断、権限、遷移・新規窓、外部リンクのURL検査、開発サーバーのオリジン（§7.2）
 │  │  ├─ protocol/              カスタムプロトコル：スキームの登録、パスの解決、ハンドラ（§7.3）
-│  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）、蔵書・取り込みの経路の処理（library-handlers.ts・import-handlers.ts。§6.5「取り込みと蔵書の経路の処理」）
-│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）。起動時に開いた結果を持つ部品（data-folder-holder.ts。§7.1）、開いたあとの書き手の束（data-session.ts。§6.5）
+│  │  ├─ ipc/                   IPCの受け口：送信元の検査（sender.ts）・token の登録簿（token-registry.ts）・経路の登録（register.ts）（§6.5）、蔵書・取り込みの経路の処理（library-handlers.ts・import-handlers.ts。§6.5「取り込みと蔵書の経路の処理」）、読書データの経路の処理（userdata-handlers.ts。§6.5「読書データの経路の処理」）
+│  │  ├─ storage/               データフォルダ、原子的書き込み、世代（§8）。起動時に開いた結果を持つ部品（data-folder-holder.ts。§7.1）、開いたあとの書き手の束（data-session.ts。§6.5）、本ごとの読書データの書き手（userdata-store.ts。§8.4）
 │  │  ├─ import/                取り込み：ZIPの読み出し（zip-source.ts・epub-zip.ts・limited-writer.ts。§9.5）、判定表（§9）、作業領域へのコピー（copy-hash.ts。§9.4.1）、登録（register.ts。§9.4.2）、取り込みの流れ（import-books.ts。§9.4.3）、書誌の整え方・表紙の取り出し（book-info.ts・href.ts・cover.ts。§9.8）
 │  │  ├─ backup/                ZIPの書き出し・復元（§8.6）
 │  │  ├─ lifecycle/             単一インスタンス、終了時の保存待ち（§7.4）
@@ -285,7 +285,7 @@ interface BookUserData {
 
 位置不明かどうかは保存しない。本を開いたときにエンジンで解決できたかで、その都度決める（§11.2）。
 
-形の検証（`parseReadingPosition`・`parseBookmark`・`parseHighlight`。`src/shared/types/user-data.ts`。M2-05a）：どれも `unknown` を受け、`Result<…, ValidationError>` を返す。IPC の入力（§6.4）と、userdata ファイルの検査（M2-10）が、同じものを使う。
+形の検証（`parseReadingPosition`・`parseBookmark`・`parseHighlight`。`src/shared/types/user-data.ts`。M2-05a）：どれも `unknown` を受け、`Result<…, ValidationError>` を返す。IPC の入力（§6.4）と、userdata ファイルの検査（`parseUserDataFile`。M2-10b。§8.4）が、同じものを使う。
 - オブジェクトでなければ（`null`・配列・文字列など）断る。知らない項目は捨てる（返すのは、型の項目だけを写した、新しいオブジェクト。`__proto__` などの余計な名前は、写らない）。
 - `cfi` は `parseCfi`、`id` は `parseBookmarkId`・`parseAnnotationId`、日時は `parseIsoDateTime`。`progress` は、有限の数で、0 以上 1 以下。`chapterTitle` は、文字列か `null`。`label`・`text`・`note` は、文字列（空文字可。長さの上限は決めない）。`color` は `HighlightColor` の 5 つのどれか。
 - 失敗の `detail` は、どの項目が、どう不正かの種類だけ（`position.progress は、…`）。入力の値は入れない。
@@ -839,13 +839,15 @@ interface ReaderApi {
 
 #### 取り込みと蔵書の経路の処理（M2-08e1）
 
-場所：`src/main/storage/data-session.ts`（データフォルダを開いたあとの、書き手の束）、`src/main/ipc/library-handlers.ts`（`library:load`）、`src/main/ipc/import-handlers.ts`（`import:pick`・`import:fromPaths`・`import:run`）。どれも Electron を import しない（ダイアログは、関数として受ける。試験が、Electron なしで動かすため）。配線は `src/main/index.ts`（下の「配線」）。
+場所：`src/main/storage/data-session.ts`（データフォルダを開いたあとの、書き手の束）、`src/main/ipc/library-handlers.ts`（`library:load`）、`src/main/ipc/import-handlers.ts`（`import:pick`・`import:fromPaths`・`import:run`）、`src/main/ipc/userdata-handlers.ts`（`userdata:*` の 6 経路。M2-10b。下の「読書データの経路の処理」）。どれも Electron を import しない（ダイアログは、関数として受ける。試験が、Electron なしで動かすため）。配線は `src/main/index.ts`（下の「配線」）。
 
 ```ts
 interface DataSession {
   readonly generationRoot: string;  // 有効世代のフォルダ（`sets/<世代ID>`。§8.1）
   readonly workDir: string;         // 取り込み・復元の作業領域（`ReaderData/work`）
   readonly store: LibraryStore;     // 蔵書の索引（§8.3.1）
+  readonly userData: UserDataStore; // 本ごとの読書データ（§8.4。M2-10b）
+  readonly queue: WriteQueue;       // 書き込みのキュー。索引と読書データで 1 つを共有する（終了時の待ち〔§7.4。M2-06〕が `drain()` で使う）
 }
 type DataSessionSource = () => Result<DataSession, AppError>;
 declare function createDataSessionSource(holder: Pick<DataFolderHolder, 'state'>): DataSessionSource;
@@ -861,14 +863,15 @@ declare function createImportHandlers(deps: {
 ```
 
 - **`DataSessionSource`：** 呼ばれるたびに、`holder.state()`（§7.1「データフォルダを開く」）を見る。`open` → `ok(DataSession)`。`unavailable` → `err(error)`（開けなかったときの失敗のまま。§7.1 の契約。呼ぶたびに、写しを返す）。`pending` → `err({ code: 'IO', detail: 'DATA_FOLDER_NOT_OPEN' })`（本番では起きない：画面は、データフォルダを開いたあとに作る〔§7.1 の 4〕ので、画面からの呼び出しは、`pending` の間には届かない）。
-- **索引の持ち主は 1 つ：** `LibraryStore` は、`open` を最初に見たときに 1 つだけ作る（`createLibraryStore({ generationRoot, books: opened.library.books })`）。同じ `opened` の間は、同じ `DataSession`（同じ `store`）を返す。持ち主が 2 つになると、取り込みの書き込みが、直列にならない（§8.3）。別の `opened` になったら（復元で世代が替わる。M5）、新しく作る。
+- **索引の持ち主は 1 つ：** `LibraryStore` は、`open` を最初に見たときに 1 つだけ作る（`createLibraryStore({ generationRoot, books: opened.library.books, queue })`）。同じ `opened` の間は、同じ `DataSession`（同じ `store`）を返す。持ち主が 2 つになると、取り込みの書き込みが、直列にならない（§8.3）。別の `opened` になったら（復元で世代が替わる。M5）、新しく作る。**読書データの書き手（`UserDataStore`）も、同じ時機に 1 つだけ作り（`createUserDataStore({ generationRoot, queue })`）、書き込みのキュー（`createWriteQueue()`）は、索引と読書データで 1 つを共有する**（キーは、`library` と `userdata:<bookId>` で別。終了時の待ち〔§7.4。M2-06〕が、`session.queue.drain()` で、両方の書き込みを待てる）。
 - **`library:load`：** `session()` の失敗は、そのまま返す。成功なら `ok([...store.list()])`（確定した索引の、並びのままの写し。待たない。§8.3.1）。
+- **読書データの経路の処理（M2-10b）：** `createUserDataHandlers({ session })` が、6 経路（`userdata:load`・`userdata:savePosition`・`userdata:upsertBookmark`・`userdata:deleteBookmark`・`userdata:upsertHighlight`・`userdata:deleteHighlight`）の処理を返す（`Pick<IpcHandlers, …>`）。どれも、はじめに `session()` を呼び、失敗なら、その失敗を返す（書き手を呼ばない）。使えるとき、`bookId` が蔵書の索引（`session.store.list()`。呼ぶたびに見る）にない本なら、`{ code: 'NOT_FOUND', detail: 'BOOK_NOT_IN_LIBRARY' }`（書き手を呼ばない。§5.2 の契約）。ある本なら、`session.userData` の同じ名前の操作に、検証ずみの入力を、そのまま渡し、結果を返す（`userdata:load` は `BookUserData`、ほかは値のない成功）。
 - **取り込みの 3 経路：** はじめに `session()` を呼び、失敗なら、その失敗を返す（ダイアログを開かない・token を発行しない・token を消費しない）。
   - `import:pick`：`pickEpubFiles()` を呼ぶ。取り消された（`canceled`）か、0 件なら、`CANCELLED`。選ばれたファイルごとに、用途 `import` の token を発行して、選ばれた順の `ImportSource[]`（`{ kind: 'token', token }`）を返す。パスは、token の記録にだけ入り、返す値には入らない。
   - `import:fromPaths`：`paths` の順に、用途 `import` の token を発行して返す。`paths` は、入力の検証（§6.4）を通った、1 件以上の絶対パス。画面からは呼べない（preload の中だけ。§6.3）。
   - `import:run`：`sources` の順に、用途 `import` の token を消費して、パスの配列にする。1 つでも消費できなければ（発行の記録にない・期限切れ・用途違い・使用済み）、その失敗（`VALIDATION`）を返し、`importBooks` は呼ばない（その token より後ろの token は、消費しない）。全部消費できたら、`importBooks(paths, { workDir, generationRoot, store })`（§9.4.3）の結果（`ImportOutcome[]`）を、`ok` で返す。`importBooks` が投げた例外は、捕まえず、受け口（`registerIpc`）が `IO` にする（§6.5）。
 - **ファイル選択のダイアログ（`pickEpubFiles`）：** `src/main/index.ts` が、`dialog.showOpenDialog(メインウインドウ, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'EPUB', extensions: ['epub'] }] })` を呼ぶ関数を渡す（ウインドウがないときは、ウインドウなしで呼ぶ）。呼ぶ時点で `dialog` の持ち物を引く（置き換えが届く。§15）。題名・ボタンの文言は、指定しない（OS の既定。ダイアログの文言は、UI設計書に決まりがない）。
-- **配線（`src/main/index.ts`）：** `whenReady` の中で、データフォルダの部品（§7.1）を作ったあと、`createDataSessionSource(dataFolder)` と、token の登録簿（`createTokenRegistry({ now: () => performance.now(), randomBytes })`）を作り、上の 4 経路の処理を、本番の処理として `registerIpc` に渡す。登録は、データフォルダを開く前のまま（処理は、呼ばれたときに、状態を見る）。
+- **配線（`src/main/index.ts`）：** `whenReady` の中で、データフォルダの部品（§7.1）を作ったあと、`createDataSessionSource(dataFolder)` と、token の登録簿（`createTokenRegistry({ now: () => performance.now(), randomBytes })`）を作り、上の 4 経路と、読書データの 6 経路（`createUserDataHandlers({ session })`。M2-10b）の処理を、本番の処理として `registerIpc` に渡す。登録は、データフォルダを開く前のまま（処理は、呼ばれたときに、状態を見る）。強制終了の地点（`userdata:before-rename`）の、試験用ビルドでの配線は、M2-10d（実 Electron の強制終了の試験と同時）。
 - **あえてやらなかったこと：**
   - 取り込みの 3 経路が、データフォルダの状態を見ずに動くこと：使えないデータフォルダに、ダイアログを開いて、利用者に選ばせても、取り込めない。先に失敗を返すほうが、無駄な操作をさせない。
   - `import:run` で、先に消費した token を、取り消して戻すこと：登録簿に、戻す操作はない。token が使えないのは、画面の作りの誤りか、期限切れ（60 秒）で、選び直せば足りる。
@@ -877,6 +880,8 @@ declare function createImportHandlers(deps: {
   - 取り込みの進み具合の通知と、取り消し：要件にない（FR-LIB-01 は、取り込めること）。
   - `LibraryStore` を、`DataFolderHolder` の中に作ること：データフォルダを開く部品（M2-04）が、索引の書き込みまで持つと、開けたかどうかだけを知りたい呼び出し（`book`・`cover` のプロトコル）まで、索引の部品に依存する。束（`DataSession`）は、書き手を使う処理（取り込み・削除・設定・読書データ。M2-08e1〜M2-10）が、必要なものを取る入口。
   - `import:fromPaths`・`import:run` で、ファイルが、本当にあるか・EPUB かを、先に確かめること：判定（§9.2。`importBooks`）が、取り込むときに、1 冊ずつ行い、結果は、その本の拒否になる。
+  - 読書データの 6 経路で、蔵書にある本かの確認を、書き手（`UserDataStore`）の中でやること：書き手は、蔵書（索引）を知らない（索引は `LibraryStore` の持ち物）。経路の処理が、索引で確かめて、書き手に渡す。
+  - 読書データの 6 経路で、「索引で確かめる」から「書き込みが終わる」までの間に、本が削除される（M2-09）のを防ぐこと：残った `userdata/<bookId>.json` は、索引にない本のファイルとして、次の起動で回収される（§8.5 の 3）。削除の側（M2-09）が、書き込みの列を待つかどうかは、そこで決める。
 
 ## 7. mainプロセス
 
@@ -1131,7 +1136,7 @@ preload の側（M2-05c1）：画面が登録した保存の処理（`lifecycle.
 - **保存ファイルの形：** §4.5 のとおり。JSON は、インデント 2 で書き、末尾に改行を付ける（利用者が Finder で見ても読める）。型は `ActiveFile`・`MetaFile`・`LibraryFile`（`{ schemaVersion, books: Book[] }`）。検査は、`parseActiveFile`・`parseMetaFile`・`parseLibraryFile`・`parseBook`。どれも、信頼できない入力として、`unknown` を受け、型・範囲・形を調べ、既知の項目だけを持つ新しいオブジェクトを返す（知らない項目は、捨てる）。失敗は `ValidationError` で、`detail` に、どの項目かの種類だけを書く（値は入れない）。
 - **`parseBook` の規則：** `id` は `parseBookId`。`title`・`originalFileName` は文字列（空でもよい）。`authors` は文字列の配列。`language` は文字列か `null`。`pageProgressionDirection` は `ltr`・`rtl`・`default`。`coverPath` は `null`、または `books/<id>/cover.<拡張子>`（`<id>` は、その本の `id`。拡張子は `COVER_EXTENSIONS`）。`fileSize` は 0 以上の安全な整数。`importedAt` は `IsoDateTime`、`lastOpenedAt` は `IsoDateTime` か `null`。`parseLibraryFile` は、同じ `id` が 2 件あれば断る。
 - **版の検査（`schemaVersion`）：** 整数で、1 以上。`SCHEMA_VERSION`（§13）より大きければ、`SCHEMA_UNKNOWN`（アプリが知らない版。形も知らないので、ほかの項目は見ない）。それ以外で、`SCHEMA_VERSION` より小さい版は、移行（§8.7）の対象。初版は版 1 だけで、移行は 0 件なので、いまは起きない。
-- **あえてやらなかったこと：** `Book` の項目を、見つからない・形が違うときに補って読むこと（壊れた索引を、黙って直さない。読めなければ、何も変えずに、失敗を返す〔§8.5〕）。日付の暦の検査。`settings.json`・`userdata/<bookId>.json` の検査（それぞれを読み書きする M2-10 が足す）。
+- **あえてやらなかったこと：** `Book` の項目を、見つからない・形が違うときに補って読むこと（壊れた索引を、黙って直さない。読めなければ、何も変えずに、失敗を返す〔§8.5〕）。日付の暦の検査。`settings.json` の検査（読み書きする M2-10a が足す）。`userdata/<bookId>.json` の検査（`parseUserDataFile`）は、M2-10b が足した（§8.4）。
 
 ### 8.2 原子的な書き込み
 
@@ -1227,6 +1232,36 @@ declare function createLibraryStore(options: {
 ### 8.4 userdata の部分更新
 
 `savePosition`・`upsert*`・`delete*` は、①現在の `BookUserData` を読む、②該当の部分だけを変える、③§8.2 で書く、を `userdata:<bookId>` のキューで行う。同じIDの `upsert` は置き換え（冪等）。
+
+**実装の決まり（M2-10b。場所：`src/main/storage/userdata-store.ts`）：**
+
+```ts
+interface UserDataStore {
+  /** 読書データを読む。ファイルがなければ、空の読書データ。壊れていれば、失敗 */
+  load(bookId: BookId): Promise<Result<BookUserData, AppError>>;
+  savePosition(bookId: BookId, position: ReadingPosition): Promise<Result<void, AppError>>;
+  upsertBookmark(bookId: BookId, bookmark: Bookmark): Promise<Result<void, AppError>>;
+  deleteBookmark(bookId: BookId, id: BookmarkId): Promise<Result<void, AppError>>;
+  upsertHighlight(bookId: BookId, highlight: Highlight): Promise<Result<void, AppError>>;
+  deleteHighlight(bookId: BookId, id: AnnotationId): Promise<Result<void, AppError>>;
+}
+declare function createUserDataStore(options: {
+  generationRoot: string;      // 有効世代のフォルダ（`userdata/<bookId>.json` を置く）
+  queue?: WriteQueue;          // 既定は新しいキュー。アプリは、1 つを共有する（§6.5、§7.4）
+  fs?: AtomicFs;               // 試験が、失敗を起こすために差し替える（§8.2）
+  crashPoint?: CrashPoint;     // 既定は `noCrashPoint`（§7.1「強制終了の地点」）
+}): UserDataStore;
+declare const userdataQueueKey: (bookId: BookId) => string;   // `userdata:<bookId>`
+declare function parseUserDataFile(value: unknown, bookId: BookId): Result<BookUserData, AppError>;   // `data-files.ts`
+```
+
+- **キュー：** 読む処理（`load`）も、書く処理も、キー `userdata:<bookId>`（`userdataQueueKey`）の `queue.run` の中で行う。同じ本の処理は、呼んだ順に 1 つずつ（`load` は、それまでに呼んだ書き込みの結果を見る）。違う本は、互いを待たない。
+- **読む：** `userdata/<bookId>.json` を読む（`readJsonFile`。`json-file.ts`。ないときは `NOT_FOUND`、JSON として読めないときは `VALIDATION`、それ以外は §8.2 と同じ対応の AppError）。ファイルがなければ（`NOT_FOUND`）、空の読書データ（`schemaVersion` は `SCHEMA_VERSION`、`bookId` はその本、位置は `null`、しおり・ハイライトは空）。読めたら `parseUserDataFile` で検査する。
+- **`parseUserDataFile` の規則：** `schemaVersion` は §8.1 のとおり（新しい版は `SCHEMA_UNKNOWN`）。`bookId` は、`parseBookId` を通り、引数の `bookId`（ファイルの名前の本）と同じ（違えば `VALIDATION`。別の本のファイルを、名前だけ変えて置いても、読まない）。`position` は、`null` か `parseReadingPosition`。`bookmarks`・`highlights` は、配列で、要素は `parseBookmark`・`parseHighlight`。同じ `id` が 2 件あれば `VALIDATION`。知らない項目は捨てる。
+- **書く：** 読んだ現在の値に、変更を当て、`parseUserDataFile` で検査してから（書く値も、読むときと同じ検査を通る）、`writeJsonFile`（§8.1・§8.2）で置き換える。読めなかったファイル（壊れた、新しい版）は、書き換えずに、その失敗を返す。書けなかったとき（`DISK_FULL`・`PERMISSION_DENIED`・`IO`）は、ファイルは元のまま（原子的な書き込み）で、その失敗を返す。**確定点は、置き換え（`rename`）の成功。** `rename` の直前に、強制終了の地点 `userdata:before-rename`（一時ファイルを書いたあと、置き換えの前。テスト計画書§7.1）を呼ぶ（`fs` の `rename` を包む）。
+- **変え方：** `savePosition` は、`position` だけを置き換える（しおり・ハイライトは、そのまま）。`upsertBookmark`・`upsertHighlight` は、同じ `id` があれば、その場所で置き換え、なければ、末尾に足す。`deleteBookmark`・`deleteHighlight` は、その `id` を除く。`id` がなければ、何も書かずに成功を返す（ファイルがなければ、作らない。再送しても、結果が変わらない。§5.2）。
+- **返す値：** `load` が返すのは、そのつど読んで作った、新しい値。呼ぶ側が書き換えても、保存した内容には響かない。
+- **あえてやらなかったこと：** 読んだ値を、メモリに持つこと（位置の保存は、数秒に 1 回で足りる〔M3-12a の間引き〕。小さな JSON の読み書きで済むので、キャッシュの食い違いを抱えるほうが、高くつく。遅いと分かってから、足す）。壊れたファイルを、空として読み直し、新しい中身で上書きすること（利用者のしおり・ハイライトを、黙って消す。§8.1 の方針）。`savePosition` で、古い位置（`updatedAt` が、いまの位置より前）を断ること（画面の側が、順に送る〔M3-12a〕。時計が戻ると、保存できなくなる）。同じ内容の `upsert` を、書かずに済ませること（内容が同じかを調べる手間に見合わない。冪等は、結果が同じであることで、満たす）。蔵書にある本かの確認（経路の処理が、索引で行う。§6.5）。本ごとのファイルを、位置・しおり・ハイライトで、3 つに分けること（取り込みが作る 1 つのファイルの形〔§4.5〕を、変えない）。`userdata/` のフォルダを作ること（世代を作るときに作ってある〔§8.1〕。なければ、データフォルダの異常で、`IO`〔`ENOENT`〕で返す。§8.2）。
 
 ### 8.5 起動時の検証と回収
 
