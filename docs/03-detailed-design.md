@@ -819,7 +819,7 @@ interface ReaderApi {
   - 用途（`TokenPurpose`）：`'import'`（`import:pick`・`import:fromPaths` が発行し、`import:run` が使う）、`'restore'`（`backup:pickZip` → `backup:restore`）、`'backup-save'`（`backup:pickSave` → `backup:export`）、`'markdown-save'`（`file:pickSave` → `file:writeText`）。保存先を 2 つに分けたのは、Markdown の保存先でバックアップの ZIP を書かせない（その逆も）ため。
 - **配線（`src/main/index.ts`。M2-05c2）：** 起動の順序（§7.1）の 4 で、`installAppProtocol` のあと、ウインドウを作る前に、`registerIpc({ ipcMain, isTrustedSender, handlers, onUnexpectedError })` を呼ぶ。
   - `isTrustedSender`：`createSenderCheck({ trustedContentsId, devServerOrigin: securityOptions.devServerOrigin })`。`trustedContentsId` は、メインウインドウ（`createWindow` が作り、`index.ts` が参照を持つ）の `webContents.id` を返す。ウインドウがまだない間と、破棄されたあとは `null`（すべて断る）。参照は、ウインドウの `closed` で手放す。
-  - `handlers`：本番では、経路ごとの処理を、M2-07〜M2-10 が足す。M2-08e1 が、`library:load`・`import:pick`・`import:fromPaths`・`import:run` を足した（下の「取り込みと蔵書の経路の処理」）。処理を足していない経路は、登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が `IO` の失敗にそろえる。§6.3）。試験用ビルドだけは、§7.1 の「IPC の処理の差し替え」を通す。
+  - `handlers`：本番では、経路ごとの処理を、M2-07〜M2-10 が足す。M2-08e1 が、`library:load`・`import:pick`・`import:fromPaths`・`import:run` を、M2-10b が、`userdata:*` の 6 経路を、M2-10c が、`library:markOpened` を足した（下の「取り込みと蔵書の経路の処理」）。処理を足していない経路は、登録しない（呼ぶと、Electron が「ハンドラがない」で失敗させ、preload が `IO` の失敗にそろえる。§6.3）。試験用ビルドだけは、§7.1 の「IPC の処理の差し替え」を通す。
   - `onUnexpectedError`：`createErrorReporter(write)` で作る。標準エラーに、`IPC の処理が、例外で終わった（<経路名>）：<メッセージ>` を 1 行で書く（`Error` はメッセージだけ。スタックは書かない。それ以外の値は、文字列にする。main のログ。画面には渡らない）。ロガーは、まだない。試験用ビルドは、これに加えて、試験が読む記録（`errors`。§7.1）にも残す。
   - 本物の `ipcMain`・`IpcMainInvokeEvent` が、`IpcMainLike`・`InvokeEventLike` に代入できることは、`src/main/index.ts` の型検査が確かめる。
 - **失敗の種類：** 送信元・引数の数・入力の形・token：`VALIDATION`。処理の例外：`IO`。`AppErrorCode` に、新しい種類は足さない。
@@ -839,7 +839,7 @@ interface ReaderApi {
 
 #### 取り込みと蔵書の経路の処理（M2-08e1）
 
-場所：`src/main/storage/data-session.ts`（データフォルダを開いたあとの、書き手の束）、`src/main/ipc/library-handlers.ts`（`library:load`）、`src/main/ipc/import-handlers.ts`（`import:pick`・`import:fromPaths`・`import:run`）、`src/main/ipc/userdata-handlers.ts`（`userdata:*` の 6 経路。M2-10b。下の「読書データの経路の処理」）。どれも Electron を import しない（ダイアログは、関数として受ける。試験が、Electron なしで動かすため）。配線は `src/main/index.ts`（下の「配線」）。
+場所：`src/main/storage/data-session.ts`（データフォルダを開いたあとの、書き手の束）、`src/main/ipc/library-handlers.ts`（`library:load`・`library:markOpened`。M2-10c）、`src/main/ipc/import-handlers.ts`（`import:pick`・`import:fromPaths`・`import:run`）、`src/main/ipc/userdata-handlers.ts`（`userdata:*` の 6 経路。M2-10b。下の「読書データの経路の処理」）、`src/main/ipc/not-in-library.ts`（蔵書にない本の失敗 `notInLibrary()`。`library:markOpened` と `userdata:*` が、同じ失敗を返す）。どれも Electron を import しない（ダイアログは、関数として受ける。試験が、Electron なしで動かすため）。配線は `src/main/index.ts`（下の「配線」）。
 
 ```ts
 interface DataSession {
@@ -853,7 +853,7 @@ type DataSessionSource = () => Result<DataSession, AppError>;
 declare function createDataSessionSource(holder: Pick<DataFolderHolder, 'state'>): DataSessionSource;
 
 interface PickedFiles { readonly canceled: boolean; readonly filePaths: readonly string[] }
-declare function createLibraryHandlers(deps: { session: DataSessionSource }): Pick<IpcHandlers, 'library:load'>;
+declare function createLibraryHandlers(deps: { session: DataSessionSource }): Pick<IpcHandlers, 'library:load' | 'library:markOpened'>;
 declare function createImportHandlers(deps: {
   tokens: Pick<TokenRegistry, 'issue' | 'consume'>;
   session: DataSessionSource;
@@ -865,13 +865,14 @@ declare function createImportHandlers(deps: {
 - **`DataSessionSource`：** 呼ばれるたびに、`holder.state()`（§7.1「データフォルダを開く」）を見る。`open` → `ok(DataSession)`。`unavailable` → `err(error)`（開けなかったときの失敗のまま。§7.1 の契約。呼ぶたびに、写しを返す）。`pending` → `err({ code: 'IO', detail: 'DATA_FOLDER_NOT_OPEN' })`（本番では起きない：画面は、データフォルダを開いたあとに作る〔§7.1 の 4〕ので、画面からの呼び出しは、`pending` の間には届かない）。
 - **索引の持ち主は 1 つ：** `LibraryStore` は、`open` を最初に見たときに 1 つだけ作る（`createLibraryStore({ generationRoot, books: opened.library.books, queue })`）。同じ `opened` の間は、同じ `DataSession`（同じ `store`）を返す。持ち主が 2 つになると、取り込みの書き込みが、直列にならない（§8.3）。別の `opened` になったら（復元で世代が替わる。M5）、新しく作る。**読書データの書き手（`UserDataStore`）も、同じ時機に 1 つだけ作り（`createUserDataStore({ generationRoot, queue })`）、書き込みのキュー（`createWriteQueue()`）は、索引と読書データで 1 つを共有する**（キーは、`library` と `userdata:<bookId>` で別。終了時の待ち〔§7.4。M2-06〕が、`session.queue.drain()` で、両方の書き込みを待てる）。
 - **`library:load`：** `session()` の失敗は、そのまま返す。成功なら `ok([...store.list()])`（確定した索引の、並びのままの写し。待たない。§8.3.1）。
+- **`library:markOpened`（M2-10c）：** `session()` の失敗は、そのまま返す（索引に触れない）。使えるとき、`store.transact` の中で、確定した索引（`transaction.books`）に `bookId` の本があるかを見る。なければ `notInLibrary()`（`{ code: 'NOT_FOUND', detail: 'BOOK_NOT_IN_LIBRARY' }`。呼ぶたびに新しい値。書き込まない。§5.2 の契約。`userdata:*` と同じ失敗）。あれば、その本の `lastOpenedAt` だけを `at` に変えた索引（並びも、ほかの本も、ほかの項目も、変えない）を、`transaction.replace` で書き、成功なら `ok(undefined)`。書き込みに失敗したら、`replace` の失敗（`DISK_FULL`・`PERMISSION_DENIED`・`IO`。§8.2）を、そのまま返す（索引〔メモリ〕も `library.json` も、変わらない。§8.3.1）。`at` は、入力の検証（`parseIsoDateTime`。§6.4）を通った値を、そのまま入れる。元の `lastOpenedAt` より古くても置き換える。
 - **読書データの経路の処理（M2-10b）：** `createUserDataHandlers({ session })` が、6 経路（`userdata:load`・`userdata:savePosition`・`userdata:upsertBookmark`・`userdata:deleteBookmark`・`userdata:upsertHighlight`・`userdata:deleteHighlight`）の処理を返す（`Pick<IpcHandlers, …>`）。どれも、はじめに `session()` を呼び、失敗なら、その失敗を返す（書き手を呼ばない）。使えるとき、`bookId` が蔵書の索引（`session.store.list()`。呼ぶたびに見る）にない本なら、`{ code: 'NOT_FOUND', detail: 'BOOK_NOT_IN_LIBRARY' }`（書き手を呼ばない。§5.2 の契約）。ある本なら、`session.userData` の同じ名前の操作に、検証ずみの入力を、そのまま渡し、結果を返す（`userdata:load` は `BookUserData`、ほかは値のない成功）。
 - **取り込みの 3 経路：** はじめに `session()` を呼び、失敗なら、その失敗を返す（ダイアログを開かない・token を発行しない・token を消費しない）。
   - `import:pick`：`pickEpubFiles()` を呼ぶ。取り消された（`canceled`）か、0 件なら、`CANCELLED`。選ばれたファイルごとに、用途 `import` の token を発行して、選ばれた順の `ImportSource[]`（`{ kind: 'token', token }`）を返す。パスは、token の記録にだけ入り、返す値には入らない。
   - `import:fromPaths`：`paths` の順に、用途 `import` の token を発行して返す。`paths` は、入力の検証（§6.4）を通った、1 件以上の絶対パス。画面からは呼べない（preload の中だけ。§6.3）。
   - `import:run`：`sources` の順に、用途 `import` の token を消費して、パスの配列にする。1 つでも消費できなければ（発行の記録にない・期限切れ・用途違い・使用済み）、その失敗（`VALIDATION`）を返し、`importBooks` は呼ばない（その token より後ろの token は、消費しない）。全部消費できたら、`importBooks(paths, { workDir, generationRoot, store })`（§9.4.3）の結果（`ImportOutcome[]`）を、`ok` で返す。`importBooks` が投げた例外は、捕まえず、受け口（`registerIpc`）が `IO` にする（§6.5）。
 - **ファイル選択のダイアログ（`pickEpubFiles`）：** `src/main/index.ts` が、`dialog.showOpenDialog(メインウインドウ, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'EPUB', extensions: ['epub'] }] })` を呼ぶ関数を渡す（ウインドウがないときは、ウインドウなしで呼ぶ）。呼ぶ時点で `dialog` の持ち物を引く（置き換えが届く。§15）。題名・ボタンの文言は、指定しない（OS の既定。ダイアログの文言は、UI設計書に決まりがない）。
-- **配線（`src/main/index.ts`）：** `whenReady` の中で、データフォルダの部品（§7.1）を作ったあと、`createDataSessionSource(dataFolder)` と、token の登録簿（`createTokenRegistry({ now: () => performance.now(), randomBytes })`）を作り、上の 4 経路と、読書データの 6 経路（`createUserDataHandlers({ session })`。M2-10b）の処理を、本番の処理として `registerIpc` に渡す。登録は、データフォルダを開く前のまま（処理は、呼ばれたときに、状態を見る）。強制終了の地点（`userdata:before-rename`）の、試験用ビルドでの配線は、M2-10d（実 Electron の強制終了の試験と同時）。
+- **配線（`src/main/index.ts`）：** `whenReady` の中で、データフォルダの部品（§7.1）を作ったあと、`createDataSessionSource(dataFolder)` と、token の登録簿（`createTokenRegistry({ now: () => performance.now(), randomBytes })`）を作り、上の 5 経路（`library:load`・`library:markOpened`・取り込みの 3 経路）と、読書データの 6 経路（`createUserDataHandlers({ session })`。M2-10b）の処理を、本番の処理として `registerIpc` に渡す。登録は、データフォルダを開く前のまま（処理は、呼ばれたときに、状態を見る）。強制終了の地点（`userdata:before-rename`）の、試験用ビルドでの配線は、M2-10d（実 Electron の強制終了の試験と同時）。
 - **あえてやらなかったこと：**
   - 取り込みの 3 経路が、データフォルダの状態を見ずに動くこと：使えないデータフォルダに、ダイアログを開いて、利用者に選ばせても、取り込めない。先に失敗を返すほうが、無駄な操作をさせない。
   - `import:run` で、先に消費した token を、取り消して戻すこと：登録簿に、戻す操作はない。token が使えないのは、画面の作りの誤りか、期限切れ（60 秒）で、選び直せば足りる。
@@ -882,6 +883,10 @@ declare function createImportHandlers(deps: {
   - `import:fromPaths`・`import:run` で、ファイルが、本当にあるか・EPUB かを、先に確かめること：判定（§9.2。`importBooks`）が、取り込むときに、1 冊ずつ行い、結果は、その本の拒否になる。
   - 読書データの 6 経路で、蔵書にある本かの確認を、書き手（`UserDataStore`）の中でやること：書き手は、蔵書（索引）を知らない（索引は `LibraryStore` の持ち物）。経路の処理が、索引で確かめて、書き手に渡す。
   - 読書データの 6 経路で、「索引で確かめる」から「書き込みが終わる」までの間に、本が削除される（M2-09）のを防ぐこと：残った `userdata/<bookId>.json` は、索引にない本のファイルとして、次の起動で回収される（§8.5 の 3）。削除の側（M2-09）が、書き込みの列を待つかどうかは、そこで決める。
+  - `library:markOpened` で、本の有無を、`transact` の外（`store.list()`）で確かめ、そのあとで置き換えること：確かめてから書くまでの間に、取り込み・削除が、索引を替える。古い索引から作った置き換えが、足された本を消す（更新の取りこぼし）。確かめるのも、作るのも、`transact`（`library` のキュー。§8.3）の中でやる。
+  - `library:markOpened` で、同じ日時のとき、書き込みを省くこと：画面が呼ぶのは、本を開くたびの 1 回。省く分岐を足すほどの費用でなく、「書いたはず」と「書いていない」の食い違いの置き場を、増やさない。
+  - `library:markOpened` で、いまの `lastOpenedAt` より古い `at` を、断ること：OS の時計が戻ったとき、最後に開いた本が、先頭に来なくなる。契約（§5.2）は、「その本の `lastOpenedAt` だけを変える」。並べるのは、画面の側（M3-03）。
+  - `library:markOpened` で、読書データ（`userdata/<bookId>.json`）に書くこと：最終閲覧日時は、索引（`Book`。§8.3.1）の項目で、読書データではない。
 
 ## 7. mainプロセス
 
