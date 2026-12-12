@@ -11,8 +11,10 @@ import type { ShellPort } from '../../application/ports/shell-port.ts';
 import type { MemorySeed } from './memory-seed.ts';
 import { createMemoryStorage } from './memory-storage.ts';
 
-// ダイアログの結果を決める仕組みは、使うタスクで足す（M3-04）。それまでは、利用者が取り消した、ことにする。
-// 成功を返す既定にすると、選んだファイルがないのに、あるように見えてしまう。
+// ダイアログの結果は、ここでは決めない。いつも、利用者が取り消した、ことにする。成功を返す既定にすると、選んだファイルが
+// ないのに、あるように見えてしまう。結果を決めたい試験は、`Ports.file.pickEpubs` を差し替える
+// （UI 試験の足場 `tests/ui/support/library-app.ts` の `setPick` が、その例。M3-04b1）。ここに、結果を決める仕組みを足さない
+// （本番に近い経路で使う `pnpm dev:web` にも入り、使われない設定が残る）。
 const cancelled = (): Promise<Result<never, AppError>> =>
   Promise.resolve(err({ code: 'CANCELLED' }));
 

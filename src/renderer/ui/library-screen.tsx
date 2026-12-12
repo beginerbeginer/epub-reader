@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { useStore } from 'zustand';
 import type { BookId } from '../../shared/types/ids.ts';
@@ -7,13 +7,21 @@ import { sortBooks } from '../domain/ordering.ts';
 import type { LibraryService } from '../application/services/library-service.ts';
 import type { Stores } from '../state/stores.ts';
 import { BookCard } from './book-card.tsx';
-import { LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from './messages.ts';
+import { ImportButton } from './import-button.tsx';
+import { installLibraryKeys } from './library-keys.ts';
+import { importProgressMessage, LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from './messages.ts';
 
-// S-01 蔵書の画面（UI設計書§3.1、詳細設計§11.8。M3-03c）：ツールバー、読み込み中・読み込み失敗・0 冊の表示、
-// カードの並び（矢印キーで選ぶ）。蔵書の状態（`libraryStore`）を読んで描き、［再試行］だけを、窓口へ返す。
+// S-01 蔵書の画面（UI設計書§3.1、詳細設計§11.8。M3-03c・M3-04b1）：ツールバー（［取り込む］と進行表示）、読み込み中・
+// 読み込み失敗・0 冊の表示、カードの並び（矢印キーで選ぶ）。蔵書の状態（`libraryStore`）を読んで描き、［再試行］と、
+// 取り込みの入口（［取り込む］・`Cmd+O`）だけを、窓口へ返す。
 //
 // あえてやらなかったこと：
-// - ツールバーの中身。［取り込む］は M3-04b、［データ管理］は M3-16、絞り込み欄は M4-08 が置く。いまは、枠だけ。
+// - ツールバーの［データ管理］と絞り込み欄。［データ管理］は M3-16、絞り込み欄は M4-08 が置く。
+// - 取り込みの結果の画面（D-01。M3-04b2）とドロップの枠（M3-04b3）。ここは、入口と、取り込み中の表示まで。
+// - `pick()` の結果（`Result`）を、画面が読むこと。成功は `lastImport`（D-01）、失敗は通知（M3-15）に、`LibrarySink` が入れる。
+//   画面が読むと、同じ結果を、2 か所で扱う。
+// - 取り込みを始める印（ダイアログを開いている間）を、`useState` にすること。ダイアログを開いている間は、macOS のシートで、
+//   ウインドウが操作できない。見た目を変える必要がなく、描き直しも要らない（`useRef`）。
 // - カードを押して本を開くこと（M3-03d）、削除（M3-05）。Enter は、ボタンの動き（クリック）になるだけ。
 // - 選択を `libraryStore` に置くこと。選択は、この画面が出ている間だけの、見た目の状態（`useState`）。
 // - 矢印キーを、`document` で受けること。ツールバーの入力欄など、一覧の外の矢印キーを、横取りしてしまう。
@@ -25,7 +33,7 @@ import { LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from './messages.ts';
 
 export interface LibraryScreenProps {
   stores: Pick<Stores, 'library'>;
-  libraryService: Pick<LibraryService, 'load'>;
+  libraryService: Pick<LibraryService, 'load' | 'pick'>;
   /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
   coverUrl: (bookId: BookId) => string | null;
 }
@@ -44,8 +52,27 @@ export function LibraryScreen({
   const progress = useStore(stores.library, (state) => state.progress);
   const status = useStore(stores.library, (state) => state.status);
   const error = useStore(stores.library, (state) => state.error);
+  const importing = useStore(stores.library, (state) => state.importing);
+  const importProgress = useStore(stores.library, (state) => state.importProgress);
   const [selectedId, setSelectedId] = useState<BookId | null>(null);
   const cardElements = useRef(new Map<BookId, HTMLButtonElement>());
+  // ファイル選択のダイアログを開く呼び出し（`pick()`）が、終わっていないあいだ、真
+  const picking = useRef(false);
+
+  // 取り込みを始める（［取り込む］と `Cmd+O` から）。押した時点の `importing` を、ストアから読み直す：キーの受け口は、
+  // 描き直しの前の値を握っていることがある。取り込み中も、ダイアログを開いている間も、何もしない（ダイアログは 1 つしか開かない。
+  // 2 つめを、`BUSY` の通知にしない）。結果は読まない：取り込みの状態と失敗の通知は、`LibrarySink` が、ストアに入れる
+  const startPick = useCallback((): void => {
+    if (stores.library.getState().importing || picking.current) return;
+    picking.current = true;
+    // 例外は、捨てない（`finally` は、印を下ろすだけ）。ポートの不具合を、隠さない
+    void libraryService.pick().finally(() => {
+      picking.current = false;
+    });
+  }, [stores, libraryService]);
+
+  // `Cmd+O`：この画面が出ている間だけ受ける
+  useEffect(() => installLibraryKeys(document, startPick), [startPick]);
 
   const sorted = useMemo(() => sortBooks(books), [books]);
   // 選んでいる本がなければ（最初、または、一覧から消えたとき）、先頭
@@ -81,7 +108,14 @@ export function LibraryScreen({
 
   return (
     <div className="library-screen" data-testid="library-screen">
-      <header className="library-toolbar" data-testid="library-toolbar" />
+      <header className="library-toolbar" data-testid="library-toolbar">
+        <ImportButton testId="import-button" busy={importing} onPress={startPick} />
+        {importProgress === null ? null : (
+          <span className="library-import-progress" data-testid="import-progress" role="status">
+            {importProgressMessage(importProgress)}
+          </span>
+        )}
+      </header>
       <main className="library-main">
         {error === null ? null : (
           <div
@@ -114,9 +148,16 @@ export function LibraryScreen({
           </p>
         ) : null}
         {showEmpty ? (
-          <p className="library-empty" data-testid="library-empty">
-            {LIBRARY_MESSAGES.empty}
-          </p>
+          <div className="library-empty" data-testid="library-empty">
+            <p className="library-empty-message" data-testid="library-empty-message">
+              {LIBRARY_MESSAGES.empty}
+            </p>
+            <ImportButton
+              testId="library-empty-import-button"
+              busy={importing}
+              onPress={startPick}
+            />
+          </div>
         ) : null}
         {hasBooks ? (
           <ul className="library-grid" data-testid="library-grid" onKeyDown={handleKeyDown}>
