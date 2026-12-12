@@ -6,6 +6,7 @@ import {
   APP_UI_ENTRY_URL,
   EXIT_CODE_SECOND_INSTANCE,
   EXIT_CODE_TEST_BUILD_MISUSE,
+  FLUSH_TIMEOUT_MS,
 } from '../shared/constants.ts';
 import { createImportHandlers } from './ipc/import-handlers.ts';
 import type { PickedFiles } from './ipc/import-handlers.ts';
@@ -17,6 +18,8 @@ import { createSenderCheck } from './ipc/sender.ts';
 import { createTokenRegistry } from './ipc/token-registry.ts';
 import { createSettingsHandlers } from './ipc/settings-handlers.ts';
 import { createUserDataHandlers } from './ipc/userdata-handlers.ts';
+import { createFlushCoordinator, createQuitGate } from './lifecycle/quit-flush.ts';
+import type { FlushCoordinator, QuitGate } from './lifecycle/quit-flush.ts';
 import { acquireSingleInstance } from './lifecycle/single-instance.ts';
 import { installAppProtocol } from './protocol/handler.ts';
 import { registerAppScheme } from './protocol/scheme.ts';
@@ -52,7 +55,7 @@ const securityOptions: SecurityOptions = {
 let mainWindow: BrowserWindow | null = null;
 
 // 緩めてはいけない webPreferences（CLAUDE.md 6）。画面は、app://ui/index.html（開発時だけ、開発サーバー）から読む。
-function createWindow(): void {
+function createWindow(gate: QuitGate): void {
   const window = new BrowserWindow({
     width: 1000,
     height: 700,
@@ -65,6 +68,13 @@ function createWindow(): void {
     },
   });
   mainWindow = window;
+  // ウインドウを閉じる操作（赤いボタン）も、終了の要求と同じ関門を通す：閉じると、画面が先に壊れ、`before-quit` より前に、
+  // 保存を頼めなくなる（詳細設計§7.4「main の側」）。待ったあと、`window.close()` で、もう 1 度閉じる（2 度目は、関門を通る）。
+  window.on('close', (event) => {
+    gate.guard(event, () => {
+      window.close();
+    });
+  });
   // 閉じたら、参照を手放す。壊れたウインドウの `webContents` を、読まないため（Electron の決まり）。
   window.on('closed', () => {
     mainWindow = null;
@@ -97,7 +107,10 @@ function pickEpubFiles(): Promise<PickedFiles> {
 // token の登録簿は、起動のときに 1 つだけ作る。復元・保存の経路（M5）も、同じ登録簿を使う。
 //
 // あえてやらなかったこと：何もせずに成功を返す、仮の処理を置くこと。呼ぶ側（画面）に、「成功したが、何もしていない」と見える。
-function createProductionHandlers(dataFolder: DataFolderHolder): Partial<IpcHandlers> {
+function createProductionHandlers(
+  dataFolder: DataFolderHolder,
+  flush: FlushCoordinator,
+): { handlers: Partial<IpcHandlers>; drainWrites: () => Promise<void> } {
   const dataSession = createDataSessionSource(dataFolder);
   const tokens = createTokenRegistry({
     // 単調に増える時計（システムの時計を変えられても、期限が伸び縮みしない）
@@ -105,10 +118,18 @@ function createProductionHandlers(dataFolder: DataFolderHolder): Partial<IpcHand
     randomBytes: (size) => randomBytes(size),
   });
   return {
-    ...createLibraryHandlers({ session: dataSession }),
-    ...createImportHandlers({ tokens, session: dataSession, pickEpubFiles }),
-    ...createUserDataHandlers({ session: dataSession }),
-    ...createSettingsHandlers({ session: dataSession }),
+    handlers: {
+      ...createLibraryHandlers({ session: dataSession }),
+      ...createImportHandlers({ tokens, session: dataSession, pickEpubFiles }),
+      ...createUserDataHandlers({ session: dataSession }),
+      ...createSettingsHandlers({ session: dataSession }),
+      ...flush.handlers,
+    },
+    // 終了のときに、書き込みの列が空になるのを待つ（詳細設計§7.4）。データフォルダを開けていなければ、待つものがない
+    drainWrites: () => {
+      const session = dataSession();
+      return session.ok ? session.value.queue.drain() : Promise.resolve();
+    },
   };
 }
 
@@ -194,10 +215,35 @@ void app.whenReady().then(async () => {
     dataRoot: dataFolder.generationRoot,
     appRoot: join(import.meta.dirname, '../renderer'),
   });
-  setUpIpc(createProductionHandlers(dataFolder));
+  const flush = createFlushCoordinator({
+    // 画面へ保存を頼む。ウインドウがない・壊れているときは、頼まない（待たない）
+    send: (payload) => {
+      const window = mainWindow;
+      if (window === null || window.isDestroyed()) return false;
+      window.webContents.send('lifecycle:flushRequest', payload);
+      return true;
+    },
+    timeoutMs: FLUSH_TIMEOUT_MS,
+  });
+  const production = createProductionHandlers(dataFolder, flush);
+  setUpIpc(production.handlers);
+  // 終了の関門（詳細設計§7.4）：終了の要求（Cmd-Q・メニュー・`app.quit()`）と、ウインドウを閉じる操作の、どちらも通す
+  const gate = createQuitGate({
+    flush: () => flush.request(),
+    drain: () => production.drainWrites(),
+    timeoutMs: FLUSH_TIMEOUT_MS,
+    onError: (error) => {
+      process.stderr.write(`終了時の保存待ちで、予期しない例外が起きた：${errorMessage(error)}\n`);
+    },
+  });
+  app.on('before-quit', (event) => {
+    gate.guard(event, () => {
+      app.quit();
+    });
+  });
   const opened = await dataFolder.open();
   if (opened.kind === 'unavailable') process.stderr.write(describeUnavailable(opened.error));
-  createWindow();
+  createWindow(gate);
   app.on('window-all-closed', () => {
     app.quit();
   });

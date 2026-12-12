@@ -1155,6 +1155,42 @@ sequenceDiagram
 
 時間切れは `FLUSH_TIMEOUT_MS`（§13）。時間切れのときも、確定済みのデータは失われない（保存は原子的）。
 
+#### main の側（M2-06b）
+
+場所：`src/main/lifecycle/quit-flush.ts`。Electron に依存しない（`webContents.send`・`app`・ウインドウは、呼ぶ側が渡す）。2 つの部品。
+
+```ts
+/** 画面に、保存を頼む（`lifecycle:flushRequest`）。応え（同じ `requestId` の `lifecycle:flushDone`）を待つ */
+interface FlushCoordinator {
+  request(): Promise<'done' | 'timeout' | 'no-window'>;
+  /** `lifecycle:flushDone` の処理（IPC に登録する）。成功を返す（知らない `requestId` は無視する） */
+  readonly handlers: Pick<IpcHandlers, 'lifecycle:flushDone'>;
+}
+declare function createFlushCoordinator(deps: {
+  send(payload: { requestId: number }): boolean; // 画面へ送る。ウインドウがない・壊れているときは false
+  timeoutMs: number;                              // FLUSH_TIMEOUT_MS
+  timer?: { set(callback: () => void, ms: number): unknown; clear(handle: unknown): void };
+}): FlushCoordinator;
+
+/** 終了の関門。終了の要求（`before-quit`）と、ウインドウを閉じる操作（`close`）の、どちらも、ここを通す */
+interface QuitGate {
+  guard(event: { preventDefault(): void }, proceed: () => void): void;
+}
+declare function createQuitGate(deps: {
+  flush: () => Promise<unknown>;     // `FlushCoordinator.request`
+  drain: () => Promise<void>;        // 書き込みのキュー（§6.5 の `queue.drain()`）。束が使えないときは、すぐ終わる
+  timeoutMs: number;                 // FLUSH_TIMEOUT_MS
+  onError?: (error: unknown) => void;
+  timer?: …;                         // `createFlushCoordinator` と同じ
+}): QuitGate;
+```
+
+- **`request()`：** 1 から増える `requestId` を作って `send` する。`send` が `false` なら `'no-window'`（待たない）。同じ `requestId` の `lifecycle:flushDone` が届けば `'done'`、`timeoutMs` で届かなければ `'timeout'`。古い依頼への応えは、無視する。
+- **`guard(event, proceed)`：** 状態は 3 つ（`idle`・`flushing`・`done`）。`idle` のとき：`event.preventDefault()` で終了（または、ウインドウを閉じること）を止め、`flushing` にして、①`flush()` を `timeoutMs` まで待つ、②`drain()` を `timeoutMs` まで待つ（①の失敗・時間切れ・例外でも、②へ進む）、③`done` にして `proceed()` を呼ぶ。`flushing` のとき：`preventDefault()` だけ（2 回目の要求は、先の待ちに任せる）。`done` のとき：何もしない（要求は、そのまま通る）。例外・失敗は、`onError` に渡して、終了を続ける（終了を、保存の失敗で止めない）。
+- **配線（`src/main/index.ts`）：** `app.on('before-quit', (event) => gate.guard(event, () => app.quit()))` と、メインウインドウの `close`（`(event) => gate.guard(event, () => window.close())`）。ウインドウを閉じる操作（赤いボタン）は、`window-all-closed` → `app.quit()` の前に、画面が先に壊れるので、`before-quit` だけでは、保存を頼めない。`lifecycle:flushDone` の処理は、`createProductionHandlers` に足す。
+- **画面の側（M2-06c）：** 画面の組み立て（`mountApp`）が、`readerApi.lifecycle.onFlushRequest` に、位置の保存の確定（`ReaderService.flush`）を登録する。
+- **あえてやらなかったこと：** 保存の待ちを、終了の確認ダイアログにすること（利用者に、待たせる理由がない）。待ちの上限を、全体で 1 つにすること（①と②は、別の相手を待つので、それぞれに上限を置く。最悪でも `FLUSH_TIMEOUT_MS` の 2 倍）。`flushDone` が来ないときの、画面の強制終了の前の追加の待ち。待ち中の `close` を、あとから足して数えること（`flushing` の間は、先の待ちが終われば、ウインドウは閉じる）。保存に失敗したときの、終了の取りやめ（基本設計§6.4 の未保存の選択肢は、M5。いまは、失敗を `onError` に渡して、終える）。
+
 preload の側（M2-05c1）：画面が登録した保存の処理（`lifecycle.onFlushRequest`）が、すべて終わったとき（何も登録がないときも）に、`lifecycle:flushDone`（`{ requestId }`）で応える。どれかが失敗したときは、応えない（§6.3）。main の側の待ち（`before-quit` を止める、時間切れ）は M2-06。
 
 ## 8. 保存（main/storage）

@@ -413,7 +413,10 @@ test.describe('main への IPC の配線（実Electron） @env', () => {
       ok: false,
       error: { code: 'VALIDATION', detail: expect.stringMatching(/^sender:/) as unknown },
     });
-    expect(await reader.ipc.calls()).toStrictEqual([]);
+    // 閉じる操作は、終了時の保存待ち（詳細設計§7.4。M2-06b）を通り、画面（preload）が `lifecycle:flushDone` で応える。
+    // それは、メインウインドウ自身の呼び出しなので、除く。ほかの画面からの呼び出しが、1 つも処理に届かないことを見る
+    const calls = await reader.ipc.calls();
+    expect(calls.filter((call) => call.channel !== 'lifecycle:flushDone')).toStrictEqual([]);
     // 閉じた窓の `webContents` を読んで落ちた（例外になった）のではなく、「信頼する窓がない」として、断った
     expect(await reader.ipc.errors()).toStrictEqual([]);
   });
