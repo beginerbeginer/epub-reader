@@ -5,8 +5,9 @@ import {
   type ElectronApplication,
   type Page,
 } from '@playwright/test';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -383,10 +384,64 @@ async function settleStartupCalls(reader: ReaderApp): Promise<void> {
   );
 }
 
+/** 2 つ目の起動が、断られて終わるのを待つ最長の時間。 */
+const SECOND_INSTANCE_EXIT_TIMEOUT_MS = 30_000;
+
+/** 断られた 2 つ目の起動の結果。 */
+export interface RefusedLaunch {
+  /** プロセスの終了コード（シグナルで終わったときは `null`）。 */
+  readonly exitCode: number | null;
+}
+
+/** electron パッケージが、実行ファイルのパスとして返す文字列（型の宣言は、Electron の API になっている）。 */
+function electronExecutable(): string {
+  const executable: unknown = createRequire(import.meta.url)('electron');
+  if (typeof executable !== 'string') throw new Error('electron の実行ファイルのパスが取れません');
+  return executable;
+}
+
+/**
+ * 同じデータフォルダで、2 つ目を起動し、断られて（ウインドウを開かずに）終わるのを待つ（詳細設計§7.1「単一インスタンス」）。
+ * `launchReaderApp` は、ウインドウが開く前提なので、使えない。ここは、起動の環境（試験用ビルド・データフォルダ・環境変数）
+ * だけは、補助と同じにそろえる。30 秒で終わらなければ、止めて、失敗にする。
+ */
+async function launchRefused(userDataDir: string): Promise<RefusedLaunch> {
+  if (!existsSync(TEST_BUILD_ENTRY)) {
+    throw new Error(
+      `試験用ビルドがありません（${TEST_BUILD_ENTRY}）。先に pnpm build:e2e を動かしてください`,
+    );
+  }
+  const child = spawn(electronExecutable(), [...PLATFORM_ARGS, TEST_BUILD_ENTRY], {
+    env: { ...baseEnvironment(), [TEST_USER_DATA_ENV]: userDataDir },
+    stdio: 'ignore',
+  });
+  return new Promise<RefusedLaunch>((settle, fail) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      fail(new Error('2 つ目の起動が、断られずに、動き続けた（ロックが取られていない）'));
+    }, SECOND_INSTANCE_EXIT_TIMEOUT_MS);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      fail(error);
+    });
+    child.once('exit', (exitCode) => {
+      clearTimeout(timer);
+      settle({ exitCode });
+    });
+  });
+}
+
 export const test = base.extend<{
   /** 試験用ビルドを起動する。試験の終わりに、起動したアプリを閉じ、作った一時フォルダを消す（試験が失敗しても）。 */
   launchReaderApp: (options?: LaunchOptions) => Promise<ReaderApp>;
+  /** 動いているアプリと同じデータフォルダで、2 つ目を起動し、断られて終わるのを待つ（単一インスタンス。M2-06a）。 */
+  launchRefusedSecondInstance: (userDataDir: string) => Promise<RefusedLaunch>;
 }>({
+  // eslint-disable-next-line no-empty-pattern -- Playwright は、フィクスチャの第1引数が、分割代入であることを求める
+  launchRefusedSecondInstance: async ({}, use) => {
+    await use(launchRefused);
+  },
+
   // eslint-disable-next-line no-empty-pattern -- Playwright は、フィクスチャの第1引数が、分割代入であることを求める
   launchReaderApp: async ({}, use) => {
     const launched: Launched[] = [];

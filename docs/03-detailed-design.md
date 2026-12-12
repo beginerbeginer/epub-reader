@@ -895,12 +895,39 @@ declare function createImportHandlers(deps: {
 ### 7.1 起動の順序
 
 1. 試験用ビルドに限り、`app.setPath('userData', ...)` で、環境変数 `READER_TEST_USER_DATA` が指すフォルダへ切り替える（下の「試験用ビルド」）。本番ビルドでは、この処理は取り除かれている。
-2. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す。
+2. `app.requestSingleInstanceLock()`。取れなければ終了する。2回目の起動は既存のウインドウを前面に出す（下の「単一インスタンス」。M2-06a）。
 3. `app` の準備完了の前に、カスタムスキーム `app` を権限付きで登録する（§7.3）。
 4. 準備完了後：セキュリティ設定（§7.2）→ プロトコルのハンドラ（§7.3）→ IPCの登録（§6.5）→ データフォルダの検証と回収（§8.5）→ ウインドウ作成。`webContents` ごとの設定（`guardWebContents`。§7.2）は、`app.on('web-contents-created')` で登録する。ウインドウより前（準備完了の前）に登録して、作られた直後の最初の読み込みから守る。
 5. ウインドウは1つだけ。`webPreferences`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`、`preload` は §6.3 の1ファイル。表示するのは `app://ui/index.html`（`APP_UI_ENTRY_URL`。§7.3）。開発時（`pnpm dev`）だけ、開発サーバーを表示する。
 
 1 を 2 より前にする理由：単一インスタンスのロックのファイル（`SingletonLock`・`SingletonSocket`・`SingletonCookie`）は、そのときの `userData` の中に作られる（SP-07a で確認。`docs/spikes/SP-07a.md`）。切り替えがあとだと、試験が、製品のデータフォルダにロックを作る。製品のアプリが動いているあいだは試験が始まらず、試験が製品のデータフォルダにファイルを書く。切り替えを先にすれば、ロックが試験用のフォルダごとに取られ、製品と試験、試験どうしを、同時に動かせる。
+
+#### 単一インスタンス（M2-06a）
+
+場所：`src/main/lifecycle/single-instance.ts`。Electron に依存しない（`app` と、前面に出すウインドウは、呼ぶ側が渡す）。
+
+```ts
+interface SingleInstanceApp {
+  requestSingleInstanceLock(): boolean;
+  on(event: 'second-instance', listener: () => void): unknown;
+}
+interface FocusableWindow {
+  isMinimized(): boolean;
+  restore(): void;
+  show(): void;
+  focus(): void;
+}
+declare function acquireSingleInstance(deps: {
+  app: SingleInstanceApp;
+  /** メインウインドウ。まだない間と、閉じたあとは `null` */
+  window: () => FocusableWindow | null;
+}): 'acquired' | 'refused';
+```
+
+- **`acquired`（ロックを取れた）：** `second-instance`（あとから起動された側が、ロックを取れずに終わるとき、先に動いている側に届く）を受けたら、メインウインドウを前面に出す：最小化されていれば戻し（`restore`）、表示して（`show`）、フォーカスを移す（`focus`）。ウインドウがまだない（起動の途中）・閉じたあとは、何もしない（新しいウインドウは作らない：ウインドウは 1 つだけ。§7.1 の 5）。
+- **`refused`（ロックを取れない）：** 呼ぶ側（`src/main/index.ts`）が、`app.exit(EXIT_CODE_SECOND_INSTANCE)`（0。§13）で、その場で終える。利用者が、もう 1 度起動しただけで、失敗ではない。準備完了の前の `app.exit` は、あとの処理を動かさずに終わる（SP-07a）ので、データフォルダにも、ウインドウにも、触れない。
+- **呼ぶ位置：** 試験用ビルドの `userData` の切り替え（1）のあと、カスタムスキームの登録（3）の前（2）。
+- **あえてやらなかったこと：** `app.quit()` で終えること（準備完了の前は、終了の手続き〔`before-quit`。§7.4〕が動かず、意味がない）。2 回目の起動の引数（開く本のパスなど）を、先の側に渡すこと（`second-instance` の引数。本を開く入口は、画面の取り込みだけ。FR-LIB-01）。ウインドウがないときに、新しいウインドウを作ること（起動の途中と、閉じる途中に、ウインドウを増やす）。ロックを取れなかった理由の通知（ダイアログ。何も出さずに、既存のウインドウが前に出ることが、通知）。
 
 #### データフォルダを開く（M2-04）
 
@@ -3113,6 +3140,7 @@ declare function DropZone(): ReactElement;
 | `POSITION_DEBOUNCE_MS` | 1,000 | 位置の保存をまとめる待ち時間 |
 | `POSITION_MAX_INTERVAL_MS` | 5,000 | 連続移動中の最大保存間隔（Q9） |
 | `FLUSH_TIMEOUT_MS` | 3,000 | 終了時の保存待ちの上限 |
+| `EXIT_CODE_SECOND_INSTANCE` | 0 | 2 回目の起動を断って終えるときの終了コード（§7.1。失敗ではない） |
 | `SEARCH_DEBOUNCE_MS` | 250 | 検索語の入力が止まってから検索を始めるまで |
 | `SEARCH_CONTEXT_CHARS` | 30 | 検索結果の前後の文脈の文字数 |
 | `TOKEN_TTL_MS` | 60,000 | ファイル選択の識別子の有効期間 |

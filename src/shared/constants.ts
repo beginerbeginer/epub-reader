@@ -11,6 +11,9 @@ export const TEST_USER_DATA_ENV = 'READER_TEST_USER_DATA';
  */
 export const EXIT_CODE_TEST_BUILD_MISUSE = 64;
 
+/** 2 回目の起動を断って終えるときの終了コード（詳細設計§7.1「単一インスタンス」。失敗ではないので 0）。 */
+export const EXIT_CODE_SECOND_INSTANCE = 0;
+
 /** 試験用ビルドで、強制終了の地点を指す環境変数の名前（詳細設計§7.1、テスト計画書§7.1）。 */
 export const TEST_CRASH_AT_ENV = 'READER_TEST_CRASH_AT';
 
