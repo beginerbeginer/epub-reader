@@ -11,6 +11,7 @@ import type { IpcHandlers } from './ipc/register.ts';
 import { createErrorReporter, errorMessage } from './ipc/report.ts';
 import { createSenderCheck } from './ipc/sender.ts';
 import { createTokenRegistry } from './ipc/token-registry.ts';
+import { createSettingsHandlers } from './ipc/settings-handlers.ts';
 import { createUserDataHandlers } from './ipc/userdata-handlers.ts';
 import { installAppProtocol } from './protocol/handler.ts';
 import { registerAppScheme } from './protocol/scheme.ts';
@@ -84,7 +85,7 @@ function pickEpubFiles(): Promise<PickedFiles> {
 
 // 本番の、経路ごとの処理。M2-07〜M2-10 が、経路ごとに足す。いま足してあるのは、蔵書を返す `library:load` と、取り込みの
 // 3 経路（`import:pick`・`import:fromPaths`・`import:run`。M2-08e1。詳細設計§6.5「取り込みと蔵書の経路の処理」）と、読書データの
-// 6 経路（`userdata:*`。M2-10b。同「読書データの経路の処理」）。足していない経路は、登録しない（呼ぶと、Electron が「ハンドラが
+// 6 経路（`userdata:*`。M2-10b。同「読書データの経路の処理」）と、設定の 2 経路（`settings:*`。M2-10a。同「設定の経路の処理」）。足していない経路は、登録しない（呼ぶと、Electron が「ハンドラが
 // ない」で失敗させ、preload が IO の失敗にそろえる。詳細設計§6.3）。
 //
 // 処理は、データフォルダを開く部品（M2-04）ができたあとに作る：データフォルダの束は、その部品の状態を、呼ばれたときに見る。
@@ -102,6 +103,7 @@ function createProductionHandlers(dataFolder: DataFolderHolder): Partial<IpcHand
     ...createLibraryHandlers({ session: dataSession }),
     ...createImportHandlers({ tokens, session: dataSession, pickEpubFiles }),
     ...createUserDataHandlers({ session: dataSession }),
+    ...createSettingsHandlers({ session: dataSession }),
   };
 }
 

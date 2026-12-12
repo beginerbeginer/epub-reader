@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { OpenedDataFolder } from '../../src/main/storage/data-folder.ts';
 import type { DataFolderState } from '../../src/main/storage/data-folder-holder.ts';
 import { libraryFilePath, userdataFilePath } from '../../src/main/storage/data-layout.ts';
 import { createDataSessionSource } from '../../src/main/storage/data-session.ts';
 import type { DataSession, DataSessionSource } from '../../src/main/storage/data-session.ts';
+import { SETTINGS_QUEUE_KEY } from '../../src/main/storage/settings-store.ts';
 import { userdataQueueKey } from '../../src/main/storage/userdata-store.ts';
-import { SCHEMA_VERSION } from '../../src/shared/constants.ts';
+import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '../../src/shared/constants.ts';
 import { err } from '../../src/shared/result.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
 import type { BookId, Cfi, IsoDateTime } from '../../src/shared/types/ids.ts';
@@ -293,5 +295,49 @@ describe('createDataSessionSource（読書データの書き手と、書き込�
     gate.resolve();
     expect((await blocked).ok).toBe(true);
     expect(existsSync(userdataFilePath(fixture.generationRoot, bookA))).toBe(true);
+  });
+});
+
+describe('createDataSessionSource（設定の書き手。M2-10a）', () => {
+  it('同じ opened の間は、同じ settings を返す。別の opened になったら、新しいものを作る', async () => {
+    const first = await newFixture();
+    const second = await newFixture();
+    const { holder, set } = holderOf({ kind: 'open', opened: openedWith(first, 'a') });
+    const source = createDataSessionSource(holder);
+    const before = usable(source);
+
+    expect(usable(source).settings).toBe(before.settings);
+
+    set({ kind: 'open', opened: openedWith(second, 'b') });
+
+    expect(usable(source).settings).not.toBe(before.settings);
+  });
+
+  it('設定の書き込みは、有効世代の settings.json に届き、束の queue のキー settings に積まれる', async () => {
+    const fixture = await newFixture();
+    const session = usable(
+      createDataSessionSource(holderOf({ kind: 'open', opened: openedWith(fixture, 'a') }).holder),
+    );
+    const changed = { ...DEFAULT_SETTINGS, theme: 'dark' as const };
+    const gate = deferred();
+    void session.queue.run(SETTINGS_QUEUE_KEY, () => gate.promise);
+
+    const blocked = session.settings.save(changed);
+    let finished = false;
+    void blocked.then(() => {
+      finished = true;
+    });
+    // 書き込みは、何度かに分けて進む。十分に待っても終わらないことで、キューに積まれていることを確かめる
+    for (let turn = 0; turn < 50; turn += 1) await settle();
+    expect(finished).toBe(false);
+    expect(
+      JSON.parse(readFileSync(join(fixture.generationRoot, 'settings.json'), 'utf8')),
+    ).toStrictEqual(DEFAULT_SETTINGS);
+
+    gate.resolve();
+    expect((await blocked).ok).toBe(true);
+    expect(
+      JSON.parse(readFileSync(join(fixture.generationRoot, 'settings.json'), 'utf8')),
+    ).toStrictEqual(changed);
   });
 });

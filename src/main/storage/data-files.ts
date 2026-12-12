@@ -20,6 +20,8 @@ import {
   parseHighlight,
   parseReadingPosition,
 } from '../../shared/types/user-data.ts';
+import { parseSettings } from '../../shared/types/settings.ts';
+import type { Settings } from '../../shared/types/settings.ts';
 import type { BookUserData, ReadingPosition } from '../../shared/types/user-data.ts';
 import { fieldOf, inField, invalid, isRecord } from '../../shared/validation.ts';
 import type { JsonRecord } from '../../shared/validation.ts';
@@ -259,4 +261,17 @@ export function parseUserDataFile(value: unknown, bookId: BookId): Result<BookUs
     bookmarks: bookmarks.value,
     highlights: highlights.value,
   });
+}
+
+/**
+ * `settings.json` を検査する（詳細設計§4.4・§8.4.1。M2-10a）。版の判定が先（新しい版は、ほかの項目を見ずに `SCHEMA_UNKNOWN`）。
+ * 同じ版のときは、IPC の入力（§6.4）と同じ `parseSettings` で見る。壊れた項目は、既定値で補わずに、その項目を示して断る。
+ * 知らない項目は、捨てる。
+ */
+export function parseSettingsFile(value: unknown): Result<Settings, AppError> {
+  const header = readHeader(value, 'settings.json');
+  if (!header.ok) return header;
+  const settings = parseSettings(header.value.record);
+  if (!settings.ok) return err(inField('settings.json', settings.error));
+  return ok(settings.value);
 }

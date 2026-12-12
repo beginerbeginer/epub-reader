@@ -17,6 +17,7 @@ import type { OpenedDataFolder } from '../../../src/main/storage/data-folder.ts'
 import { workPath } from '../../../src/main/storage/data-layout.ts';
 import type { DataSession } from '../../../src/main/storage/data-session.ts';
 import type { LibraryStore } from '../../../src/main/storage/library-store.ts';
+import { createSettingsStore } from '../../../src/main/storage/settings-store.ts';
 import { createUserDataStore } from '../../../src/main/storage/userdata-store.ts';
 import { createWriteQueue } from '../../../src/main/storage/write-queue.ts';
 import type { Book } from '../../../src/shared/types/book.ts';
@@ -83,6 +84,7 @@ export function sessionFor(fixture: Fixture, store: LibraryStore): DataSession {
     workDir: fixture.workDir,
     store,
     userData: createUserDataStore({ generationRoot: fixture.generationRoot, queue }),
+    settings: createSettingsStore({ generationRoot: fixture.generationRoot, queue }),
     queue,
   };
 }

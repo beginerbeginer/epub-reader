@@ -1276,6 +1276,13 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 蔵書の索引にない `bookId`：`NOT_FOUND`（`detail` は `BOOK_NOT_IN_LIBRARY`）。書き手を呼ばない（6 経路とも）。索引は、呼ぶたびに見る（あとから索引に載った本は、使える）。束も、呼ぶたびに尋ねる。
   - 蔵書にある本：書き手の同じ名前の操作に、入力（`bookId` と値）を、そのまま渡し、結果を返す。`userdata:load` は読書データ、ほかは値のない成功。書き手の失敗（`DISK_FULL` など）は、そのまま返る。
   - つないだ流れ（本物の索引と書き手）：蔵書に本を足す → 位置・しおり・ハイライトを保存 → `userdata:load` に、保存した値が載る。有効世代の `userdata/<id>.json` に届く。
+- **`tests/main/storage-settings-store.test.ts`（新規、MT）：`createSettingsStore`・`parseSettingsFile`（詳細設計§8.4.1。M2-10a）**
+  - 読む：データフォルダを作った直後は既定の設定。ファイルがなければ、既定の写し（ファイルは作らない。返した値を書き換えても、次の読み取りも既定も変わらない）。壊れた JSON・形の違う値・範囲の外・刻みでない値は `VALIDATION`（`detail` に `settings.json` と項目名。既定値で補わない）、新しい版は `SCHEMA_UNKNOWN`。知らない項目は捨てる。置き場所がフォルダなら `IO`。
+  - 書く：置き換えて、`parseSettingsFile` で読み直せる（インデント 2・末尾に改行。冪等。世代のほかのファイルは変わらない）。検査に通らない値（新しい版は `SCHEMA_UNKNOWN`）は、ファイル操作を始めずに失敗。壊れた設定ファイルは、読まずに置き換える。
+  - 直列：待たずに 20 回の `save`（呼んだ順）、`load` は先に呼んだ `save` を見る、キー `settings` の処理を待つ（ほかのキーは待たない）、失敗のあとも動く。
+  - 失敗：一時ファイルを作る・置き換えるそれぞれで `ENOSPC`・`EACCES`・`EPERM`・`EIO` を起こし、`DISK_FULL`・`PERMISSION_DENIED`・`IO`、中身は元のまま、一時ファイルは残らない。差し替えた `fs` を通ること。
+- **`tests/main/ipc-settings-handlers.test.ts`（新規、MT）：2 経路**（`settings:load`・`settings:save`）：束の失敗をそのまま返す。書き手への引数と結果の受け渡し（`save` の成功は値のない成功）。本物の書き手でのつないだ流れ。
+- **`tests/main/storage-data-session.test.ts`（更新、MT）：** 束の `settings` が、同じ `opened` の間は同じもの、書き込みが束の `queue` のキー `settings` に積まれ、有効世代の `settings.json` に届く。
 - **`tests/main/storage-data-session.test.ts`（既存に足す、MT）：束の `userData`・`queue`**
   - 同じ `opened` の間は、同じ `userData`・同じ `queue`。別の `opened` になったら、新しいもの（新しい世代の `userdata/` に書く）。
   - 読書データの書き込みは、有効世代の `userdata/<id>.json` に届く。
