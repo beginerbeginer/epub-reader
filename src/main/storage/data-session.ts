@@ -6,6 +6,8 @@ import type { DataFolderHolder } from './data-folder-holder.ts';
 import { workPath } from './data-layout.ts';
 import { createLibraryStore } from './library-store.ts';
 import type { LibraryStore } from './library-store.ts';
+import { createSettingsStore } from './settings-store.ts';
+import type { SettingsStore } from './settings-store.ts';
 import { createUserDataStore } from './userdata-store.ts';
 import type { UserDataStore } from './userdata-store.ts';
 import { createWriteQueue } from './write-queue.ts';
@@ -42,6 +44,8 @@ export interface DataSession {
   readonly store: LibraryStore;
   /** 本ごとの読書データ（§8.4。M2-10b）。 */
   readonly userData: UserDataStore;
+  /** 設定（§8.4.1。M2-10a）。 */
+  readonly settings: SettingsStore;
   /** 書き込みのキュー。索引と読書データで 1 つを共有する（終了時の待ち〔§7.4。M2-06〕が `drain()` で使う）。 */
   readonly queue: WriteQueue;
 }
@@ -55,7 +59,7 @@ interface CachedSession {
 }
 
 function sessionOf(opened: OpenedDataFolder): DataSession {
-  // 書き込みのキューは、索引と読書データで 1 つ（キーは別：`library`・`userdata:<bookId>`）。終了時の待ちが、両方を待てる
+  // 書き込みのキューは、索引・読書データ・設定で 1 つ（キーは別：`library`・`userdata:<bookId>`・`settings`）。終了時の待ちが、両方を待てる
   const queue = createWriteQueue();
   return {
     generationRoot: opened.generationRoot,
@@ -66,6 +70,7 @@ function sessionOf(opened: OpenedDataFolder): DataSession {
       queue,
     }),
     userData: createUserDataStore({ generationRoot: opened.generationRoot, queue }),
+    settings: createSettingsStore({ generationRoot: opened.generationRoot, queue }),
     queue,
   };
 }

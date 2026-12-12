@@ -847,6 +847,7 @@ interface DataSession {
   readonly workDir: string;         // 取り込み・復元の作業領域（`ReaderData/work`）
   readonly store: LibraryStore;     // 蔵書の索引（§8.3.1）
   readonly userData: UserDataStore; // 本ごとの読書データ（§8.4。M2-10b）
+  readonly settings: SettingsStore; // 設定（§8.4.1。M2-10a）
   readonly queue: WriteQueue;       // 書き込みのキュー。索引と読書データで 1 つを共有する（終了時の待ち〔§7.4。M2-06〕が `drain()` で使う）
 }
 type DataSessionSource = () => Result<DataSession, AppError>;
@@ -872,6 +873,7 @@ declare function createImportHandlers(deps: {
   - `import:fromPaths`：`paths` の順に、用途 `import` の token を発行して返す。`paths` は、入力の検証（§6.4）を通った、1 件以上の絶対パス。画面からは呼べない（preload の中だけ。§6.3）。
   - `import:run`：`sources` の順に、用途 `import` の token を消費して、パスの配列にする。1 つでも消費できなければ（発行の記録にない・期限切れ・用途違い・使用済み）、その失敗（`VALIDATION`）を返し、`importBooks` は呼ばない（その token より後ろの token は、消費しない）。全部消費できたら、`importBooks(paths, { workDir, generationRoot, store })`（§9.4.3）の結果（`ImportOutcome[]`）を、`ok` で返す。`importBooks` が投げた例外は、捕まえず、受け口（`registerIpc`）が `IO` にする（§6.5）。
 - **ファイル選択のダイアログ（`pickEpubFiles`）：** `src/main/index.ts` が、`dialog.showOpenDialog(メインウインドウ, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'EPUB', extensions: ['epub'] }] })` を呼ぶ関数を渡す（ウインドウがないときは、ウインドウなしで呼ぶ）。呼ぶ時点で `dialog` の持ち物を引く（置き換えが届く。§15）。題名・ボタンの文言は、指定しない（OS の既定。ダイアログの文言は、UI設計書に決まりがない）。
+- **設定の経路の処理（M2-10a）：** `createSettingsHandlers({ session })`（`src/main/ipc/settings-handlers.ts`）が、2 経路（`settings:load`・`settings:save`）の処理を返す（`Pick<IpcHandlers, …>`）。どちらも、`session()` の失敗は、そのまま返す。`settings:load` は `settings.load()` の結果、`settings:save` は `settings.save(settings)` の結果（成功は `undefined`）を返す。入力の検査（形と範囲）は、`registerIpc` が済ませている（§6.4）。書き手も、書く前に同じ検査をする。
 - **配線（`src/main/index.ts`）：** `whenReady` の中で、データフォルダの部品（§7.1）を作ったあと、`createDataSessionSource(dataFolder)` と、token の登録簿（`createTokenRegistry({ now: () => performance.now(), randomBytes })`）を作り、上の 5 経路（`library:load`・`library:markOpened`・取り込みの 3 経路）と、読書データの 6 経路（`createUserDataHandlers({ session })`。M2-10b）の処理を、本番の処理として `registerIpc` に渡す。登録は、データフォルダを開く前のまま（処理は、呼ばれたときに、状態を見る）。強制終了の地点（`userdata:before-rename`）の、試験用ビルドでの配線は、M2-10d（実 Electron の強制終了の試験と同時）。
 - **あえてやらなかったこと：**
   - 取り込みの 3 経路が、データフォルダの状態を見ずに動くこと：使えないデータフォルダに、ダイアログを開いて、利用者に選ばせても、取り込めない。先に失敗を返すほうが、無駄な操作をさせない。
@@ -1268,6 +1270,33 @@ declare function parseUserDataFile(value: unknown, bookId: BookId): Result<BookU
 - **変え方：** `savePosition` は、`position` だけを置き換える（しおり・ハイライトは、そのまま）。`upsertBookmark`・`upsertHighlight` は、同じ `id` があれば、その場所で置き換え、なければ、末尾に足す。`deleteBookmark`・`deleteHighlight` は、その `id` を除く。`id` がなければ、何も書かずに成功を返す（ファイルがなければ、作らない。再送しても、結果が変わらない。§5.2）。
 - **返す値：** `load` が返すのは、そのつど読んで作った、新しい値。呼ぶ側が書き換えても、保存した内容には響かない。
 - **あえてやらなかったこと：** 読んだ値を、メモリに持つこと（位置の保存は、数秒に 1 回で足りる〔M3-12a の間引き〕。小さな JSON の読み書きで済むので、キャッシュの食い違いを抱えるほうが、高くつく。遅いと分かってから、足す）。壊れたファイルを、空として読み直し、新しい中身で上書きすること（利用者のしおり・ハイライトを、黙って消す。§8.1 の方針）。`savePosition` で、古い位置（`updatedAt` が、いまの位置より前）を断ること（画面の側が、順に送る〔M3-12a〕。時計が戻ると、保存できなくなる）。同じ内容の `upsert` を、書かずに済ませること（内容が同じかを調べる手間に見合わない。冪等は、結果が同じであることで、満たす）。蔵書にある本かの確認（経路の処理が、索引で行う。§6.5）。本ごとのファイルを、位置・しおり・ハイライトで、3 つに分けること（取り込みが作る 1 つのファイルの形〔§4.5〕を、変えない）。`userdata/` のフォルダを作ること（世代を作るときに作ってある〔§8.1〕。なければ、データフォルダの異常で、`IO`〔`ENOENT`〕で返す。§8.2）。
+
+### 8.4.1 設定の読み書き（M2-10a）
+
+`settings:load`・`settings:save` の書き手。有効世代の `settings.json`（`Settings`。§4.4・§4.5）を、全体で 1 つのファイルとして、読む・置き換える。本ごとの読書データ（§8.4）と同じ作りで、キュー `settings`（§8.3）で直列にする。場所：`src/main/storage/settings-store.ts`。
+
+```ts
+interface SettingsStore {
+  /** 設定を読む。ファイルがなければ、既定の設定（`DEFAULT_SETTINGS` の写し。ファイルは作らない）。壊れていれば、失敗 */
+  load(): Promise<Result<Settings, AppError>>;
+  /** 検査して、置き換える。成功は、置き換え（`rename`）が済んだこと */
+  save(settings: Settings): Promise<Result<void, AppError>>;
+}
+declare function createSettingsStore(options: {
+  generationRoot: string;      // 有効世代のフォルダ（`settings.json` を置く）
+  queue?: WriteQueue;          // 既定は新しいキュー。アプリは、1 つを共有する（§6.5、§7.4）
+  fs?: AtomicFs;               // 試験が、失敗を起こすために差し替える（§8.2）
+}): SettingsStore;
+declare const SETTINGS_QUEUE_KEY: 'settings';
+declare function parseSettingsFile(value: unknown): Result<Settings, AppError>;   // `data-files.ts`
+```
+
+- **キュー：** `load` も `save` も、キー `settings`（`SETTINGS_QUEUE_KEY`）の `queue.run` の中で行う。呼んだ順に 1 つずつ（`load` は、それまでに呼んだ `save` の結果を見る）。
+- **読む：** `settings.json` を読む（`readJsonFile`）。ファイルがなければ（`NOT_FOUND`）、既定の設定の写し（呼ぶ側が書き換えても、既定は変わらない）。読めたら `parseSettingsFile` で検査する。
+- **`parseSettingsFile` の規則：** 版は§8.1 のとおり（新しい版は `SCHEMA_UNKNOWN`、壊れた版は `VALIDATION`）。同じ版のときは、`parseSettings`（§4.4。IPC の入力〔§6.4〕と同じ関数）で検査し、失敗は、`settings.json` の項目としての `VALIDATION`（`detail` に、どの項目か）。知らない項目は捨てる。
+- **書く：** 受け取った設定を、`parseSettingsFile` で検査してから（読むときと同じ検査）、`writeJsonFile`（§8.1・§8.2）で置き換える。検査に通らなければ、ファイルに触れずに、その失敗を返す（読むときと同じ規則：新しい版は `SCHEMA_UNKNOWN`、ほかは `VALIDATION`）。書けなかったとき（`DISK_FULL`・`PERMISSION_DENIED`・`IO`）は、ファイルは元のまま（原子的な書き込み）で、その失敗を返す。**確定点は、置き換え（`rename`）の成功。**
+- **読めない設定ファイルの扱い：** 壊れた・新しい版の `settings.json` は、`load` が失敗を返す。`save` は、読まずに置き換える（設定は、全体を送る：部分更新ではない）ので、壊れたファイルも、画面が送った正しい設定で置き換わる。
+- **あえてやらなかったこと：** 読んだ値を、メモリに持つこと（設定は、変更のときに 1 回書くだけで、読みも起動時と画面を開くときだけ。食い違いを抱えるほうが、高くつく）。壊れた設定を、既定値で補って読むこと（利用者の設定を、黙って捨てる。§8.1 の方針。画面は、失敗の通知を出す）。項目ごとの部分更新（`Settings` は、7 項目で、画面が全体を持つ。§11.4）。強制終了の地点を足すこと（SP-08 の地点は、取り込み・削除・userdata。設定は、置き換えの前後のどちらでも、直前の確定状態か、新しい状態のどちらかで済む）。`save` が、保存した設定を返すこと（経路の出力は `undefined`。§6.2）。移行（版が上がったときの変換。§8.7）。
 
 ### 8.5 起動時の検証と回収
 

@@ -5,6 +5,7 @@ import { userdataDirPath, userdataFilePath } from '../../src/main/storage/data-l
 import type { DataSession } from '../../src/main/storage/data-session.ts';
 import { createLibraryStore } from '../../src/main/storage/library-store.ts';
 import type { LibraryStore } from '../../src/main/storage/library-store.ts';
+import { createSettingsStore } from '../../src/main/storage/settings-store.ts';
 import { createUserDataStore } from '../../src/main/storage/userdata-store.ts';
 import type { UserDataStore } from '../../src/main/storage/userdata-store.ts';
 import { createWriteQueue } from '../../src/main/storage/write-queue.ts';
@@ -170,6 +171,7 @@ function sessionOf(userData: UserDataStore): DataSession {
     workDir: fixture.workDir,
     store: library,
     userData,
+    settings: createSettingsStore({ generationRoot: fixture.generationRoot }),
     queue: createWriteQueue(),
   };
 }
