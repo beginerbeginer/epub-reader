@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { FilePort } from '../../../src/renderer/application/ports/file-port.ts';
 import type { Ports } from '../../../src/renderer/application/ports/ports.ts';
+import type { ReaderEngine } from '../../../src/renderer/application/ports/reader-engine.ts';
 import type { LibraryStatus } from '../../../src/renderer/state/library-store.ts';
 import type { Screen } from '../../../src/renderer/state/ui-store.ts';
 import type { MountedApp } from '../../../src/renderer/ui/app.tsx';
@@ -34,11 +35,23 @@ import { APP_UNDER_TEST } from './reader-app.ts';
 // - 取り込める本のほかの結果（すでにある本、取り込めない本と理由。`importOutcomes`）。`importable` の続きの番号（添字）で、
 //   同じ `imports` に入れる。`setPick` の番号は、`importable`、`importOutcomes` の順に、続けて数える。
 // - D-01 の部品（`importResult*`）と、行の中の部品（`resultRowParts`）。
+//
+// 本を開く試験（M3-03d。テスト計画書§5.39）のために、足したもの：
+// - 偽エンジン（`FakeEngine`。空の `<div>` を要素にする）を、メモリ用のポートに渡すこと（`createEngine`）。カードを押すと、
+//   読書の窓口が、エンジンを作って、本を開く。本文は描かない（本の中身は空）。`open` の失敗（`openFailure`）は、偽エンジンの
+//   `onOpen` で作る。
+// - 時計（`Ports.clock`）の日時（`now`・`setNow`）。最終閲覧日時を、決めた日時で確かめる。
+// - 保存先の `markOpened` の失敗（`failMarkOpened`）と、渡された本の ID・日時の記録（`markOpenedAsked`）。`bookUrl` を
+//   問い合わせた本の ID の記録（`bookUrlAsked`。開いた本を確かめる）。偽エンジンの `open` が呼ばれた回数（`engineOpenCalls`）。
+// あえてやらなかったこと：
+// - 本物のエンジン（foliate-js）と合成EPUBで開くこと。本文の表示は、読書の画面の試験（reader-*.spec.ts）が確かめる。ここで
+//   確かめるのは、蔵書のカードと、読書の画面の切り替え・並びの更新で、本文は要らない。
 
 /** Vite の root（src/renderer）から見た、アプリの部品の場所。 */
 const APP_URL = '/ui/app.tsx';
 const THEME_URL = '/ui/theme.ts';
 const MEMORY_URL = '/adapters/memory/memory-ports.ts';
+const FAKE_ENGINE_URL = '/adapters/fake-engine/fake-engine.ts';
 
 /** 表紙の種類。`image`：色だけの SVG（画像として読める）。`broken`：画像として読めない中身（表紙のパスはあるが、表示に失敗する）。 */
 export type LibraryCoverKind = 'image' | 'broken';
@@ -81,6 +94,10 @@ export interface LibraryBootOptions {
    * （`importable.length` から）。取り込んでも、蔵書は変わらない。
    */
   importOutcomes?: LibraryImportOutcomeSpec[];
+  /** 時計（`Ports.clock`）が返す日時（M3-03d）。省略すると、現在の日時。ページの中で、あとから変える `setNow` も。 */
+  now?: string;
+  /** 偽エンジンの `open` を、この失敗にする（M3-03d）。省略すると、開ける。ページの中で、あとから変える `setOpenFailure` も。 */
+  openFailure?: AppError;
 }
 
 /** ファイル選択のダイアログ（`pickEpubs`）が返す結果。`cancel`：取り消し。`sources`：選んだ、取り込める本の番号（`importable` の添字）。 */
@@ -129,6 +146,18 @@ export interface LibraryAppHandle {
    * 取り込みを始める。ドロップ（M3-04b3）で始まる取り込みと同じ入口。結果は待たない（状態は、ストアと進行表示で見る）。
    */
   importThroughService: (indices: number[]) => void;
+  /** 以降の `Ports.clock` が返す日時を替える（M3-03d）。 */
+  setNow: (at: string) => void;
+  /** 以降の偽エンジンの `open` を、この失敗にする（M3-03d）。`null` で、開けるようにする。 */
+  setOpenFailure: (failure: AppError | null) => void;
+  /** 偽エンジンの `open` が呼ばれた回数（M3-03d）。 */
+  engineOpenCalls: () => number;
+  /** 以降の保存先の `markOpened` を、この失敗にする（M3-03d）。`null` で、記録できるようにする。 */
+  failMarkOpened: (error: AppError | null) => void;
+  /** 保存先の `markOpened` に渡された、本の ID と日時（呼ばれた順。M3-03d）。 */
+  markOpenedAsked: () => { bookId: string; at: string }[];
+  /** 保存先に `bookUrl` を問い合わせた、本の ID（問い合わせた順。本を開くたびに 1 回。M3-03d）。 */
+  bookUrlAsked: () => string[];
 }
 
 declare global {
@@ -145,9 +174,12 @@ interface InstallArguments {
   holdLoad: boolean;
   settings: Settings;
   schemaVersion: number;
+  now: string | null;
+  openFailure: AppError | null;
   appUrl: string;
   themeUrl: string;
   memoryUrl: string;
+  fakeEngineUrl: string;
   containerTestId: string;
 }
 
@@ -161,6 +193,9 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
   const memory = (await import(
     args.memoryUrl
   )) as typeof import('../../../src/renderer/adapters/memory/memory-ports.ts');
+  const fakeEngine = (await import(
+    args.fakeEngineUrl
+  )) as typeof import('../../../src/renderer/adapters/fake-engine/fake-engine.ts');
 
   // 色だけの SVG。本ごとに色を変える（番号の剰余）。文字は入れない（フォントに左右されない）
   const coverColors = ['#3465A4', '#C4A000', '#4E9A06', '#75507B', '#CC0000'];
@@ -207,7 +242,25 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
         : { status: 'rejected', reason: spec.reason, fileName: spec.fileName };
   }
 
+  // 偽エンジン。要素は、空の `<div>`（本文は描かない）。`open` は、1 回ごとに数え、`openFailure` のとき、その失敗にする
+  type EngineOpenResult = Awaited<ReturnType<ReaderEngine['open']>>;
+  let openFailure = args.openFailure;
+  let engineOpenCalls = 0;
+  const createEngine = (): ReaderEngine =>
+    new fakeEngine.FakeEngine({
+      element: document.createElement('div'),
+      onOpen: () => {
+        engineOpenCalls += 1;
+        const result: EngineOpenResult =
+          openFailure === null
+            ? { ok: true, value: { toc: [], positionRestore: 'start' } }
+            : { ok: false, error: openFailure };
+        return Promise.resolve(result);
+      },
+    });
+
   const memoryPorts = memory.createMemoryPorts({
+    createEngine,
     books: args.books.map((spec, index) => {
       const id = idOf(index);
       const book = bookOf(spec, index);
@@ -236,6 +289,10 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
 
   let failure = args.failure;
   let loadLibraryCalls = 0;
+  let currentNow = args.now;
+  let markOpenedFailure: AppError | null = null;
+  const markOpenedAsked: { bookId: string; at: string }[] = [];
+  const bookUrlAsked: string[] = [];
   const coverUrlAsked: string[] = [];
   const keydowns: KeydownRecord[] = [];
   // 保留の門。保留にしているあいだ、通ろうとする呼び出しは、`release` が呼ばれるまで待つ（`release` が、先頭から 1 つずつ進める）。
@@ -306,9 +363,23 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
   };
   const ports: Ports = {
     ...memoryPorts,
+    clock: () => (currentNow === null ? memoryPorts.clock() : (currentNow as IsoDateTime)),
     file,
     storage: {
       ...memoryPorts.storage,
+      markOpened: (bookId, at) => {
+        markOpenedAsked.push({ bookId, at });
+        if (markOpenedFailure === null) return memoryPorts.storage.markOpened(bookId, at);
+        const failed: Awaited<ReturnType<typeof memoryPorts.storage.markOpened>> = {
+          ok: false,
+          error: markOpenedFailure,
+        };
+        return Promise.resolve(failed);
+      },
+      bookUrl: (bookId) => {
+        bookUrlAsked.push(bookId);
+        return memoryPorts.storage.bookUrl(bookId);
+      },
       importBooks: async (sources) => {
         importCalls += 1;
         const call = importCalls;
@@ -411,6 +482,18 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
         indices.map((index) => ({ kind: 'token' as const, token: tokenOf(index) })),
       );
     },
+    setNow: (at) => {
+      currentNow = at;
+    },
+    setOpenFailure: (next) => {
+      openFailure = next;
+    },
+    engineOpenCalls: () => engineOpenCalls,
+    failMarkOpened: (error) => {
+      markOpenedFailure = error;
+    },
+    markOpenedAsked: () => markOpenedAsked,
+    bookUrlAsked: () => bookUrlAsked,
   };
 }
 
@@ -426,9 +509,12 @@ export async function bootLibraryApp(page: Page, options: LibraryBootOptions): P
     holdLoad: options.holdLibraryLoad ?? false,
     settings,
     schemaVersion: SCHEMA_VERSION,
+    now: options.now ?? null,
+    openFailure: options.openFailure ?? null,
     appUrl: APP_URL,
     themeUrl: THEME_URL,
     memoryUrl: MEMORY_URL,
+    fakeEngineUrl: FAKE_ENGINE_URL,
     containerTestId: APP_UNDER_TEST,
   });
   // `createRoot().render()` は、すぐには描かない。最初の描画（蔵書の画面）を待ってから、試験を始める
@@ -762,4 +848,40 @@ export function showScreen(page: Page, screen: Screen): Promise<void> {
   return page.evaluate((next) => {
     window.libraryApp.mounted.stores.ui.getState().showScreen(next);
   }, screen);
+}
+
+/** 以降の時計（`Ports.clock`）が返す日時を替える（本を続けて開くとき、日時を進める）。 */
+export function setNow(page: Page, at: string): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.setNow(next);
+  }, at);
+}
+
+/** 以降の偽エンジンの `open` を、この失敗にする（`null` で、開けるようにする）。 */
+export function setOpenFailure(page: Page, failure: AppError | null): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.setOpenFailure(next);
+  }, failure);
+}
+
+/** 偽エンジンの `open` が呼ばれた回数。 */
+export function engineOpenCalls(page: Page): Promise<number> {
+  return page.evaluate(() => window.libraryApp.engineOpenCalls());
+}
+
+/** 以降の保存先の `markOpened` を、この失敗にする（`null` で、記録できるようにする）。 */
+export function failMarkOpened(page: Page, error: AppError | null): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.failMarkOpened(next);
+  }, error);
+}
+
+/** 保存先の `markOpened` に渡された、本の ID と日時（呼ばれた順）。 */
+export function markOpenedAsked(page: Page): Promise<{ bookId: string; at: string }[]> {
+  return page.evaluate(() => window.libraryApp.markOpenedAsked());
+}
+
+/** 保存先に `bookUrl` を問い合わせた本の ID（問い合わせた順。本を開くたびに 1 回）。 */
+export function bookUrlAskedBookIds(page: Page): Promise<string[]> {
+  return page.evaluate(() => window.libraryApp.bookUrlAsked());
 }

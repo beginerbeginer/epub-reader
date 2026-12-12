@@ -8,14 +8,15 @@ import { err, ok } from '../../src/shared/result.ts';
 import type { Result } from '../../src/shared/result.ts';
 import type { Book } from '../../src/shared/types/book.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
-import type { BookId } from '../../src/shared/types/ids.ts';
+import type { BookId, IsoDateTime } from '../../src/shared/types/ids.ts';
 import type { ImportOutcome, ImportSource } from '../../src/shared/types/import.ts';
 import type { BookUserData } from '../../src/shared/types/user-data.ts';
 import { bookIdOf, makeBook, makePosition } from './support/memory-fixtures.ts';
 
-// 蔵書の窓口（LibraryService。詳細設計§11.2「LibraryService の作り」。読み込みは M3-03b、取り込みは M3-04a）。
-// 保存先は、使う 3 つの関数（loadLibrary・loadUserData・importBooks）だけの作り物、ファイルの選択は、2 つの関数
-// （pickEpubs・fromDroppedFiles）だけの作り物。結果と、返す時機を、試験が決める。
+// 蔵書の窓口（LibraryService。詳細設計§11.2「LibraryService の作り」。読み込みは M3-03b、取り込みは M3-04a、本を開いた
+// ことの記録は M3-03d）。
+// 保存先は、使う 4 つの関数（loadLibrary・loadUserData・importBooks・markOpened）だけの作り物、ファイルの選択は、2 つの
+// 関数（pickEpubs・fromDroppedFiles）だけの作り物。結果と、返す時機を、試験が決める。時計も、作り物（呼ばれた回数を数える）。
 // 画面の状態の書き込み先（LibrarySink）は、呼ばれたことを順に記録するだけの作り物にする。保存先・ファイルの選択・書き込み先の
 // 呼び出しは、1 つの記録（events）にも順に残す（「次の本を始める前に、進み具合を知らせた」のような、順序を確かめるため）。
 
@@ -78,10 +79,14 @@ interface FakeStorageSetup {
   userData?: Map<BookId, Eventually<UserDataResult>>;
   /** `importBooks` が 1 つの識別子について返す結果（または、投げる例外）。なければ、試験を落とす。 */
   importBook?: (source: ImportSource) => Eventually<ImportResult>;
+  /** `markOpened` が返す結果。なければ、呼ばれたときに、試験を落とす。 */
+  markOpened?: (bookId: BookId, at: IsoDateTime) => Eventually<Result<void, AppError>>;
 }
 
 interface FakeStorage {
-  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData' | 'importBooks'>;
+  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData' | 'importBooks' | 'markOpened'>;
+  /** `markOpened` に渡された、本の ID と日時（呼ばれた順）。 */
+  markOpenedCalls: { bookId: BookId; at: IsoDateTime }[];
   /** `loadUserData` が呼ばれた、本の ID（呼ばれた順）。 */
   userDataCalls: BookId[];
   /** `loadLibrary` が呼ばれた回数。 */
@@ -94,10 +99,12 @@ function fakeStorage(setup: FakeStorageSetup, events: string[]): FakeStorage {
   const queue = [...setup.libraries];
   const userDataCalls: BookId[] = [];
   const importCalls: ImportSource[][] = [];
+  const markOpenedCalls: { bookId: BookId; at: IsoDateTime }[] = [];
   let libraryCalls = 0;
   return {
     userDataCalls,
     importCalls,
+    markOpenedCalls,
     libraryCalls: () => libraryCalls,
     storage: {
       loadLibrary: () => {
@@ -119,6 +126,14 @@ function fakeStorage(setup: FakeStorageSetup, events: string[]): FakeStorage {
           throw new Error('importBooks が、用意していない呼び方をされた');
         }
         return Promise.resolve(setup.importBook(first));
+      },
+      markOpened: (bookId, at) => {
+        markOpenedCalls.push({ bookId, at });
+        events.push('storage:markOpened');
+        if (setup.markOpened === undefined) {
+          throw new Error('markOpened が、用意していないのに呼ばれた');
+        }
+        return Promise.resolve(setup.markOpened(bookId, at));
       },
     },
   };
@@ -171,7 +186,9 @@ type SinkCall =
   | { name: 'importStarted'; total: number }
   | { name: 'importProgress'; current: number }
   | { name: 'importFinished'; outcomes: ImportOutcome[] }
-  | { name: 'importFailed'; error: AppError };
+  | { name: 'importFailed'; error: AppError }
+  | { name: 'opened'; bookId: BookId; at: IsoDateTime }
+  | { name: 'markOpenedFailed'; error: AppError };
 
 function recordingSink(events: string[]): {
   sink: LibrarySink;
@@ -208,20 +225,42 @@ function recordingSink(events: string[]): {
       importFailed: (error) => {
         record({ name: 'importFailed', error }, `importFailed(${error.code})`);
       },
+      opened: (bookId, at) => {
+        record({ name: 'opened', bookId, at });
+      },
+      markOpenedFailed: (error) => {
+        record({ name: 'markOpenedFailed', error }, `markOpenedFailed(${error.code})`);
+      },
     },
   };
 }
 
-/** 保存先とファイルの選択と書き込み先を作り、窓口を組み立てる。 */
-function setUp(setup: FakeStorageSetup & FakeFileSetup) {
+interface FakeClockSetup {
+  /** `clock()` が返す日時。呼ばれた順に、先頭から使う。使い切ったら、最後の値を返し続ける。なければ、`NOW_1`。 */
+  times?: IsoDateTime[];
+}
+
+const NOW_1 = '2026-12-12T03:00:00.000Z' as IsoDateTime;
+const NOW_2 = '2026-12-12T04:30:00.000Z' as IsoDateTime;
+
+/** 保存先とファイルの選択と書き込み先と時計を作り、窓口を組み立てる。 */
+function setUp(setup: FakeStorageSetup & FakeFileSetup & FakeClockSetup) {
   const events: string[] = [];
   const recorded = recordingSink(events);
   const fake = fakeStorage(setup, events);
   const files = fakeFile(setup, events);
+  const times = setup.times ?? [NOW_1];
+  let clockCalls = 0;
   const service = createLibraryService({
     storage: fake.storage,
     file: files.file,
     sink: recorded.sink,
+    clock: () => {
+      const at = times[Math.min(clockCalls, times.length - 1)];
+      clockCalls += 1;
+      if (at === undefined) throw new Error('時計の日時が、用意されていない');
+      return at;
+    },
   });
   return {
     service,
@@ -230,6 +269,7 @@ function setUp(setup: FakeStorageSetup & FakeFileSetup) {
     ...fake,
     pickCalls: files.pickCalls,
     droppedCalls: files.droppedCalls,
+    clockCalls: () => clockCalls,
   };
 }
 
@@ -1055,5 +1095,124 @@ describe('LibraryService.dropped', () => {
 
     expect(result).toStrictEqual(err(CANCELLED));
     expect(events).toStrictEqual(['file:fromDroppedFiles']);
+  });
+});
+
+describe('LibraryService.markOpened：本を開けたことを、索引に記録する（M3-03d）', () => {
+  it('保存先に、本の ID と、そのときの時計の日時を渡し、成功なら opened を知らせて、成功を返す（保存先、書き込み先の順）', async () => {
+    const { service, events, calls, markOpenedCalls } = setUp({
+      libraries: [],
+      times: [NOW_1],
+      markOpened: () => ok(undefined),
+    });
+
+    const result = await service.markOpened(BOOK_B.id);
+
+    expect(result).toStrictEqual(ok(undefined));
+    expect(markOpenedCalls).toStrictEqual([{ bookId: BOOK_B.id, at: NOW_1 }]);
+    expect(calls).toStrictEqual([{ name: 'opened', bookId: BOOK_B.id, at: NOW_1 }]);
+    expect(events).toStrictEqual(['storage:markOpened', 'sink:opened']);
+  });
+
+  it('保存先が失敗を返したら、markOpenedFailed を 1 回知らせ（opened は知らせない）、同じ失敗を返す', async () => {
+    const { service, events, calls } = setUp({
+      libraries: [],
+      markOpened: () => err(IO_FAILURE),
+    });
+
+    const result = await service.markOpened(BOOK_A.id);
+
+    expect(result).toStrictEqual(err(IO_FAILURE));
+    expect(calls).toStrictEqual([{ name: 'markOpenedFailed', error: IO_FAILURE }]);
+    expect(events).toStrictEqual(['storage:markOpened', 'sink:markOpenedFailed(IO)']);
+  });
+
+  it('呼ぶたびに、時計を読む。同じ本を続けて呼んでも、まとめずに、そのつど保存先に渡す', async () => {
+    const { service, calls, markOpenedCalls, clockCalls } = setUp({
+      libraries: [],
+      times: [NOW_1, NOW_2],
+      markOpened: () => ok(undefined),
+    });
+
+    await service.markOpened(BOOK_A.id);
+    expect(clockCalls()).toBe(1);
+    await service.markOpened(BOOK_A.id);
+
+    expect(clockCalls()).toBe(2);
+    expect(markOpenedCalls).toStrictEqual([
+      { bookId: BOOK_A.id, at: NOW_1 },
+      { bookId: BOOK_A.id, at: NOW_2 },
+    ]);
+    expect(calls).toStrictEqual([
+      { name: 'opened', bookId: BOOK_A.id, at: NOW_1 },
+      { name: 'opened', bookId: BOOK_A.id, at: NOW_2 },
+    ]);
+  });
+
+  it('保存先の markOpened のほかは、呼ばない（蔵書・読書データの読み直し、取り込み、ファイルの選択、読み込み・取り込みの書き込み）', async () => {
+    const { service, names, libraryCalls, userDataCalls, importCalls, pickCalls, droppedCalls } =
+      setUp({ libraries: [], markOpened: () => ok(undefined) });
+
+    await service.markOpened(BOOK_A.id);
+
+    expect(names()).toStrictEqual(['opened']);
+    expect(libraryCalls()).toBe(0);
+    expect(userDataCalls).toStrictEqual([]);
+    expect(importCalls).toStrictEqual([]);
+    expect(pickCalls()).toBe(0);
+    expect(droppedCalls).toStrictEqual([]);
+  });
+
+  it('取り込みの途中でも、断らずに記録する。取り込みの書き込みの順は乱さず、もう 1 つの取り込みは、これまでどおり BUSY', async () => {
+    const gate = deferred<ImportResult>();
+    const { service, events } = setUp({
+      libraries: [ok([BOOK_A])],
+      importBook: importsOf([[SOURCE_1, gate.promise]]),
+      markOpened: () => ok(undefined),
+    });
+    const importing = service.import([SOURCE_1]);
+    await settled();
+
+    const marked = await service.markOpened(BOOK_B.id);
+    const refused = await service.import([SOURCE_2]);
+
+    expect(marked).toStrictEqual(ok(undefined));
+    expect(refused).toStrictEqual(err(BUSY_FAILURE));
+    gate.resolve(ok([ADDED_A]));
+    expect(await importing).toStrictEqual(ok([ADDED_A]));
+    expect(events).toStrictEqual([
+      'sink:importStarted(1)',
+      'storage:importBooks(token-1)',
+      'storage:markOpened',
+      'sink:opened',
+      'sink:importFailed(BUSY)',
+      'sink:loading',
+      'storage:loadLibrary',
+      'sink:loaded',
+      'sink:importFinished',
+    ]);
+  });
+
+  it('記録の返事を待たずに、別の本の記録を呼べる（順番待ちにしない）。書き込み先には、返事が来た順に知らせる', async () => {
+    const first = deferred<Result<void, AppError>>();
+    const { service, calls, markOpenedCalls } = setUp({
+      libraries: [],
+      times: [NOW_1, NOW_2],
+      markOpened: (bookId) => (bookId === BOOK_A.id ? first.promise : ok(undefined)),
+    });
+
+    const slow = service.markOpened(BOOK_A.id);
+    const fast = service.markOpened(BOOK_B.id);
+    await fast;
+
+    expect(markOpenedCalls.map((call) => call.bookId)).toStrictEqual([BOOK_A.id, BOOK_B.id]);
+    expect(calls, 'A の返事は、まだ').toStrictEqual([
+      { name: 'opened', bookId: BOOK_B.id, at: NOW_2 },
+    ]);
+
+    first.resolve(ok(undefined));
+    await slow;
+    expect(calls.map((call) => call.name)).toStrictEqual(['opened', 'opened']);
+    expect(calls[1]).toStrictEqual({ name: 'opened', bookId: BOOK_A.id, at: NOW_1 });
   });
 });

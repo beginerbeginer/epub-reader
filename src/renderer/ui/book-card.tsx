@@ -11,7 +11,10 @@ import {
 // 蔵書の 1 冊のカード（詳細設計§11.8、UI設計書§3.1「S-01 の作り」。M3-03c）。表紙（なければ代替表紙）・書名・著者・進捗。
 //
 // あえてやらなかったこと：
-// - カードを押したときの動き（本を開く）。M3-03d が足す。いまは、押すと、フォーカスが入り、選ばれるだけ。
+// - 押したときの動き（本を開く。M3-03d）を、`onFocus`（選択）と一緒にすること。フォーカスが入っただけ（`Tab`・矢印キー）では、
+//   開かない。開くのは、押したとき（`onClick`。クリック・`Enter`・`Space`。ボタンの標準の動き）だけ。
+// - `onClick` に、キーボードの処理（`onKeyDown` で `Enter`・`Space` を見る）を足すこと。`<button>` は、`Enter`・`Space` でも
+//   `click` を出す。足すと、1 回の押下で、2 回開く。
 // - `<div>` を使うこと。カードは `<button>` で、ボタンの中に置けるのは、文字の要素（`<span>`）だけ。見た目の
 //   ブロックは、CSS（`display: block`）で作る。
 // - 書名の全文を、ホバーの案内（`title` 属性）に出すこと。ボタンの名前（読み上げ）に、書名が、もう入っている。
@@ -31,6 +34,8 @@ export interface BookCardProps {
   tabStop: boolean;
   /** フォーカスが入った（Tab・クリック・矢印キー）。 */
   onSelect: () => void;
+  /** 押された（クリック・`Enter`・`Space`）。その本を開く（M3-03d）。 */
+  onOpen: () => void;
   /** ボタン本体。矢印キーで、フォーカスを移すために、画面が持つ。 */
   buttonRef: Ref<HTMLButtonElement>;
 }
@@ -41,6 +46,7 @@ export function BookCard({
   coverUrl,
   tabStop,
   onSelect,
+  onOpen,
   buttonRef,
 }: BookCardProps): ReactElement {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -55,6 +61,7 @@ export function BookCard({
       data-book-id={book.id}
       tabIndex={tabStop ? 0 : -1}
       onFocus={onSelect}
+      onClick={onOpen}
     >
       <span className="book-card-cover-box" data-testid="book-card-cover-box">
         {showCover ? (
