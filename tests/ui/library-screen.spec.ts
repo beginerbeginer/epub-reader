@@ -570,7 +570,7 @@ test.describe('蔵書の画面（S-01）', () => {
     ]);
   });
 
-  test('キーボード：選んでいるカードだけが Tab の停止位置（tabindex 0）で、ほかは -1。クリックしたカードが選ばれる @AC-33', async ({
+  test('キーボード：選んでいるカードだけが Tab の停止位置（tabindex 0）で、ほかは -1。フォーカスしたカードが選ばれる @AC-33', async ({
     page,
   }) => {
     await page.setViewportSize(THREE_COLUMN_SCREEN);
@@ -583,12 +583,13 @@ test.describe('蔵書の画面（S-01）', () => {
       await expect(ui.cards.nth(position), String(position)).toHaveAttribute('tabindex', '-1');
     }
 
-    await ui.cards.nth(4).click();
+    // カードを押すと、本が開く（M3-03d。tests/ui/library-open.spec.ts）ので、選ぶのは、フォーカスで行う
+    await ui.cards.nth(4).focus();
     await expect(ui.cards.nth(4)).toBeFocused();
     await expect(ui.cards.nth(4)).toHaveAttribute('tabindex', '0');
     await expect(ui.cards.nth(0)).toHaveAttribute('tabindex', '-1');
 
-    // クリックで選んだカードから、矢印キーが動く
+    // フォーカスで選んだカードから、矢印キーが動く
     await page.keyboard.press('ArrowUp');
     await expect(ui.cards.nth(1)).toBeFocused();
     await expect(ui.cards.nth(1)).toHaveAttribute('tabindex', '0');

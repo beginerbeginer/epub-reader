@@ -3,12 +3,12 @@ import { createLibrarySink } from '../../src/renderer/state/library-sink.ts';
 import { createLibraryStore } from '../../src/renderer/state/library-store.ts';
 import { createStores } from '../../src/renderer/state/stores.ts';
 import type { AppError } from '../../src/shared/types/errors.ts';
-import type { BookId } from '../../src/shared/types/ids.ts';
+import type { BookId, IsoDateTime } from '../../src/shared/types/ids.ts';
 import type { ImportOutcome } from '../../src/shared/types/import.ts';
 import { bookIdOf, makeBook } from './support/memory-fixtures.ts';
 
-// libraryStore の、読み込みの状態と操作・取り込みの状態と操作（詳細設計§11.3）と、LibraryService が書く先
-// （LibrarySink）をつなぐ部品（詳細設計§11.2。読み込みは M3-03b、取り込みは M3-04a）。
+// libraryStore の、読み込みの状態と操作・取り込みの状態と操作・最終閲覧日時の操作（詳細設計§11.3）と、LibraryService が
+// 書く先（LibrarySink）をつなぐ部品（詳細設計§11.2。読み込みは M3-03b、取り込みは M3-04a、最終閲覧日時は M3-03d）。
 
 const BOOK_A = makeBook(bookIdOf('a'), '吾輩は猫である');
 const BOOK_B = makeBook(bookIdOf('b'), '坊っちゃん');
@@ -29,6 +29,7 @@ const ADDED_A: ImportOutcome = {
 const DUPLICATE_B: ImportOutcome = { status: 'duplicate', bookId: BOOK_B.id, fileName: 'b.epub' };
 const TOKEN_EXPIRED: AppError = { code: 'VALIDATION', detail: 'TOKEN_EXPIRED' };
 const BUSY_FAILURE: AppError = { code: 'BUSY', detail: 'IMPORT_IN_PROGRESS' };
+const OPENED_AT = '2026-12-12T03:00:00.000Z' as IsoDateTime;
 
 describe('libraryStore：読み込みの状態', () => {
   it('初期状態は、まだ読み込んでおらず（idle）、失敗もなく、本も進捗も空', () => {
@@ -424,5 +425,121 @@ describe('createLibrarySink：取り込み（M3-04a）', () => {
     sink.importFinished([ADDED_A]);
 
     expect(stores.ui.getState().notices).toStrictEqual([]);
+  });
+});
+
+describe('libraryStore：最終閲覧日時（M3-03d）', () => {
+  it('markBookOpened は、その本の lastOpenedAt だけを替える（ほかの本は、同じ参照のまま）', () => {
+    const store = createLibraryStore();
+    store.getState().finishLoading([BOOK_A, BOOK_B], progressOf());
+
+    store.getState().markBookOpened(BOOK_B.id, OPENED_AT);
+
+    const [first, second] = store.getState().books;
+    expect(first).toBe(BOOK_A);
+    expect(second).toStrictEqual({ ...BOOK_B, lastOpenedAt: OPENED_AT });
+    expect(second).not.toBe(BOOK_B);
+    expect(BOOK_B.lastOpenedAt, 'もとの本の値は、書き換えない').toBeNull();
+  });
+
+  it('markBookOpened は、蔵書（books）以外の状態には、触れない', () => {
+    const store = createLibraryStore();
+    const progress = progressOf([BOOK_A.id, 0.3]);
+    store.getState().finishLoading([BOOK_A, BOOK_B], progress);
+    store.getState().failLoading(IO_FAILURE);
+    store.setState({ filter: 'ねこ' });
+    store.getState().startImport(3);
+    store.getState().advanceImport(2);
+    store.setState({ lastImport: [ADDED_A] });
+
+    store.getState().markBookOpened(BOOK_A.id, OPENED_AT);
+
+    const state = store.getState();
+    expect(state.progress).toBe(progress);
+    expect(state.status).toBe('failed');
+    expect(state.error).toBe(IO_FAILURE);
+    expect(state.filter).toBe('ねこ');
+    expect(state.importing).toBe(true);
+    expect(state.importProgress).toStrictEqual({ current: 2, total: 3 });
+    expect(state.lastImport).toStrictEqual([ADDED_A]);
+  });
+
+  it('markBookOpened は、蔵書にない本のとき、状態を変えない（購読している側に、知らせない）', () => {
+    const store = createLibraryStore();
+    store.getState().finishLoading([BOOK_A], progressOf());
+    let notified = 0;
+    store.subscribe(() => {
+      notified += 1;
+    });
+    const before = store.getState();
+
+    store.getState().markBookOpened(BOOK_B.id, OPENED_AT);
+
+    expect(notified).toBe(0);
+    expect(store.getState()).toBe(before);
+  });
+
+  it('markBookOpened は、すでにその日時のとき、状態を変えない（購読している側に、知らせない）', () => {
+    const store = createLibraryStore();
+    store.getState().finishLoading([{ ...BOOK_A, lastOpenedAt: OPENED_AT }], progressOf());
+    let notified = 0;
+    store.subscribe(() => {
+      notified += 1;
+    });
+    const before = store.getState();
+
+    store.getState().markBookOpened(BOOK_A.id, OPENED_AT);
+
+    expect(notified).toBe(0);
+    expect(store.getState()).toBe(before);
+  });
+});
+
+describe('createLibrarySink：本を開いたことの記録（M3-03d）', () => {
+  it('opened は、蔵書の中のその本の最終閲覧日時を替える。通知帯には出さない', () => {
+    const stores = createStores();
+    stores.library.getState().finishLoading([BOOK_A, BOOK_B], progressOf());
+
+    createLibrarySink(stores).opened(BOOK_A.id, OPENED_AT);
+
+    expect(stores.library.getState().books.map((book) => book.lastOpenedAt)).toStrictEqual([
+      OPENED_AT,
+      null,
+    ]);
+    expect(stores.ui.getState().notices).toStrictEqual([]);
+  });
+
+  it('markOpenedFailed は、記録の失敗を、通知帯に出す（id は mark-opened-failed。再試行なし、閉じられる）。libraryStore は変えない', () => {
+    const stores = createStores();
+    stores.library.getState().finishLoading([BOOK_A], progressOf());
+    const before = stores.library.getState();
+
+    createLibrarySink(stores).markOpenedFailed(IO_FAILURE);
+
+    expect(stores.ui.getState().notices).toStrictEqual([
+      {
+        id: 'mark-opened-failed',
+        code: 'IO',
+        detail: '蔵書を読めない',
+        retryable: false,
+        dismissible: true,
+      },
+    ]);
+    expect(stores.library.getState()).toBe(before);
+  });
+
+  it('markOpenedFailed は、理由（detail）がない失敗なら、通知にも detail を入れない。続けて呼んでも、通知は 1 件（置き換わる）', () => {
+    const stores = createStores();
+    const sink = createLibrarySink(stores);
+
+    sink.markOpenedFailed(TOKEN_EXPIRED);
+    sink.markOpenedFailed({ code: 'DISK_FULL' });
+
+    const { notices } = stores.ui.getState();
+    expect(notices).toStrictEqual([
+      { id: 'mark-opened-failed', code: 'DISK_FULL', retryable: false, dismissible: true },
+    ]);
+    const [notice] = notices;
+    expect(notice !== undefined && 'detail' in notice).toBe(false);
   });
 });

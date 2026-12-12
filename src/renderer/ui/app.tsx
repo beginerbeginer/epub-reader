@@ -66,7 +66,17 @@ function App({ stores, readerService, libraryService, actions, coverUrl }: AppPr
     return <ReaderScreen stores={stores} readerService={readerService} actions={actions} />;
   }
   if (screen === 'library') {
-    return <LibraryScreen stores={stores} libraryService={libraryService} coverUrl={coverUrl} />;
+    return (
+      <LibraryScreen
+        stores={stores}
+        libraryService={libraryService}
+        coverUrl={coverUrl}
+        onOpenBook={(bookId) => {
+          // 結果は読まない：開けなかったときの失敗は、`openBook` が、通知にする
+          void actions.openBook(bookId);
+        }}
+      />
+    );
   }
   // データ管理（S-03）は、M3-16 が作る
   return <h1 data-testid="data-placeholder">データ管理</h1>;
@@ -91,11 +101,20 @@ export function mountApp(container: HTMLElement, deps: AppDeps): MountedApp {
       sink.failed(error);
     },
   });
-  const actions = createReaderActions({ stores, readerService, sink, flush: flushSync });
+  // 蔵書の窓口を、先に作る：本を開いたときの記録（`markOpened`）を、画面をまたぐ操作が呼ぶ（M3-03d）。
+  // 時計は、関数で包む（メソッドを、そのまま渡すと、`this` が外れる）
   const libraryService = createLibraryService({
     storage: deps.ports.storage,
     file: deps.ports.file,
     sink: createLibrarySink(stores),
+    clock: () => deps.ports.clock(),
+  });
+  const actions = createReaderActions({
+    stores,
+    readerService,
+    library: libraryService,
+    sink,
+    flush: flushSync,
   });
   // 起動時に、蔵書を1回読み込む。結果は、ストアに入る（描画は、ストアの `status` に従う）
   void libraryService.load();

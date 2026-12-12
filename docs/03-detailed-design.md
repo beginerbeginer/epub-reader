@@ -2195,6 +2195,7 @@ interface MemorySeed {
 interface LibraryService {
   load(): Promise<Result<Book[], AppError>>;
   import(sources: ImportSource[]): Promise<Result<ImportOutcome[], AppError>>;
+  markOpened(bookId: BookId): Promise<Result<void, AppError>>;      // 本を開けたとき、最終閲覧日時を、いまにする（M3-03d）
   delete(bookId: BookId): Promise<Result<void, AppError>>;
 }
 
@@ -2264,12 +2265,16 @@ interface LibrarySink {
   importProgress(current: number): void;                              // current 冊目（1 から数える）を始めた。2 冊目から
   importFinished(outcomes: ImportOutcome[]): void;                    // 取り込みが終わった（途中で止まったときも）。試した本の結果（試した順）
   importFailed(error: AppError): void;                                // 取り込みの呼び出し全体が失敗した。取り消し（CANCELLED）では呼ばない
+  opened(bookId: BookId, at: IsoDateTime): void;                      // 本を開いたことを、索引に記録できた（M3-03d）。蔵書の中のその本の最終閲覧日時を、at にする
+  markOpenedFailed(error: AppError): void;                            // 本を開いたことを、索引に記録できなかった（M3-03d）
 }
 
 declare function createLibraryService(deps: {
-  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData' | 'importBooks'>;
+  storage: Pick<StoragePort, 'loadLibrary' | 'loadUserData' | 'importBooks' | 'markOpened'>;
   file: Pick<FilePort, 'pickEpubs' | 'fromDroppedFiles'>;
   sink: LibrarySink;
+  /** いまの日時。`Ports.clock` を、関数で包んで渡す（取り出して呼ぶと、`this` が外れる。§11.1）。 */
+  clock: () => IsoDateTime;
 }): LibraryService;
 
 interface LibraryService {
@@ -2281,6 +2286,8 @@ interface LibraryService {
   pick(): Promise<Result<ImportOutcome[], AppError>>;
   /** ドロップされたファイルを、`import` する（M3-04a） */
   dropped(files: File[]): Promise<Result<ImportOutcome[], AppError>>;
+  /** 本を開けたことを、索引に記録する（その本の `lastOpenedAt` を、いまにする）。成功したら、蔵書の中のその本にも、同じ日時を入れる。失敗は、`sink` に知らせて、返す（M3-03d） */
+  markOpened(bookId: BookId): Promise<Result<void, AppError>>;
 }
 ```
 
@@ -2304,9 +2311,19 @@ interface LibraryService {
 
 **`pick()`・`dropped(files)` の規則（M3-04a）：** 1 の取り込み中の確認を、ダイアログを開く前（`dropped` は、`fromDroppedFiles` を呼ぶ前）にする。そのあと、`file.pickEpubs()`（`dropped` は `file.fromDroppedFiles(files)`）を呼ぶ。失敗のうち、取り消し（`CANCELLED`）は、`sink` を呼ばず、その失敗を返す（件数は変わらない）。ほかの失敗は、`sink.importFailed(error)` を呼んで返す。成功なら、その識別子で、`import` の 2 以降を行う。
 
+**`markOpened(bookId)` の規則（M3-03d）：**
+
+1. `at = clock()`（呼ぶたびに、読む）。
+2. `storage.markOpened(bookId, at)`。
+3. 失敗なら、`sink.markOpenedFailed(error)` を呼び、同じ失敗を返す（`sink.opened` は呼ばない）。
+4. 成功なら、`sink.opened(bookId, at)` を呼び、`ok(undefined)` を返す。蔵書の画面の並びは、`libraryStore` の本を、最終閲覧日時の順（§11.7）に並べるので、その本が先頭になる。
+5. 取り込み中（`import`・`pick`・`dropped`）でも、断らない（取り込み中は、ほかの操作ができる。UI設計書§3.1）。取り込み中の印（`busy`）を、見ない・変えない。蔵書を読み直す（`load`）ことも、しない。
+
 **libraryStore の状態（M3-03b。§11.3）：** `status`（`'idle'`〔まだ読み込んでいない〕→ `'loading'` → `'ready'` か `'failed'`）、`error`（`'failed'` のときの失敗。ほかは `null`）、`progress`（`ReadonlyMap<BookId, number>`）。`startLoading()`・`finishLoading(books, progress)`・`failLoading(error)`。`createLibrarySink(stores)` が、`loading`・`loaded`・`loadFailed` を、この 3 つの操作につなぐ。`'failed'` のときも、前に読み込んだ `books`・`progress` は、消さない（表示するかどうかは、画面が `status` で決める）。
 
 **取り込みの状態（M3-04a）：** `importing`（取り込み中）、`importProgress`（`{ current, total } | null`。UI設計書§3.1 の「3冊中2冊目」の、2 と 3）、`lastImport`（直近の取り込みの結果。D-01 に出す。結果が 0 件なら `null`）。`startImport(total)`（`importing` を真、`importProgress` を `{ current: 1, total }`、`lastImport` を `null` にする）・`advanceImport(current)`（`importProgress` の `current` だけを替える。取り込み中でなければ、何もしない）・`finishImport(outcomes)`（`importing` を偽、`importProgress` を `null`、`lastImport` を `outcomes`〔空なら `null`〕にする）・`dismissImportResult()`（`lastImport` を `null` にする。D-01 を閉じる。M3-04b2。ほかの状態は、変えない）。`createLibrarySink(stores)` は、`importStarted`・`importProgress`・`importFinished` を、この 3 つの操作につなぎ、`importFailed` を、通知帯に出す（`uiStore.pushNotice({ id: 'import-failed', code: error.code, detail?, retryable: false, dismissible: true })`。同じ `id` なので、続けて失敗しても、1 件に置き換わる）。引数は `Pick<Stores, 'library' | 'ui'>`。
+
+**最終閲覧日時（M3-03d）：** `markBookOpened(bookId, at)`：蔵書（`books`）の中の、その本の `lastOpenedAt` だけを、`at` にした新しい配列にする（ほかの本は、同じ値のまま。`progress`・読み込みの状態・取り込みの状態は、変えない）。その本がないとき、すでに `at` のときは、状態を変えない（購読している側に、知らせない）。`createLibrarySink(stores)` は、`opened` を、この操作につなぎ、`markOpenedFailed` を、通知帯に出す（`uiStore.pushNotice({ id: 'mark-opened-failed', code: error.code, detail?, retryable: false, dismissible: true })`。同じ `id` なので、続けて失敗しても、1 件に置き換わる）。
 
 **あえてやらなかったこと：**
 
@@ -2495,7 +2512,7 @@ UI設計書§4・§5 の色と文字を、CSS の変数で持ち、`<html data-t
 | 場所 | 中身 |
 |---|---|
 | `renderer/ui/app.tsx` | `mountApp(container, deps)`：ストア・窓口・設定の反映を組み立て、React の根を作って、`App` を描く。`App`：`uiStore.screen` が `reader` なら `ReaderScreen`。`library` なら `LibraryScreen`（§11.8。M3-03c）。`data` は、作るタスク（M3-16）まで、仮の表示（`data-testid="data-placeholder"` の見出し）。起動の直後の画面が出たことは、`library-screen` で確かめる（それまで目印にしていた `hello` の見出しは、M3-03c で、蔵書の画面に置き換えた） |
-| `renderer/ui/reader-actions.ts` | `createReaderActions({ stores, readerService, sink })`：画面をまたぐ操作。`openBook`・`backToLibrary` |
+| `renderer/ui/reader-actions.ts` | `createReaderActions({ stores, readerService, library, sink, flush })`：画面をまたぐ操作。`openBook`（開けたら、最終閲覧日時を記録する。M3-03d）・`backToLibrary` |
 | `renderer/ui/reader-screen.tsx` | `ReaderScreen`：S-02 の骨組み（上部バー、本文の領域、下部の進捗）。画面が出ている間だけ、キー操作（`installReaderKeys`）を受ける（M3-10b） |
 | `renderer/ui/reader-keys.ts` | `installReaderKeys`：`document` の `keydown` を受け、規則（§11.6）で操作を決め、窓口の `move` につなぐ。`keyInputOf`・`keyTargetOf`：イベントと要素から、規則への入力を作る（M3-10b） |
 | `renderer/styles/reader.css` | S-02 の配置と色。色は `var(--color-*)` だけ。`index.css` が読み込む |
@@ -2521,6 +2538,8 @@ declare function mountApp(container: HTMLElement, deps: AppDeps): MountedApp;
 interface ReaderActionsDeps {
   stores: Pick<Stores, 'ui'>;
   readerService: Pick<ReaderService, 'open' | 'close'>;
+  /** 蔵書の窓口。本を開けたときの、最終閲覧日時の記録（M3-03d）。 */
+  library: Pick<LibraryService, 'markOpened'>;
   sink: Pick<ReaderSink, 'failed'>;
   /** 渡した更新を、描画が終わるまで終えてから戻る。実物は React の `flushSync`。 */
   flush: (update: () => void) => void;
@@ -2534,8 +2553,8 @@ interface ReaderActions {
 declare function createReaderActions(deps: ReaderActionsDeps): ReaderActions;
 ```
 
-- **`mountApp` の組み立て：** ① `createStores({ settings })`。② `sink = createReaderSink(stores)`（§11.2）。③ `readerService = createReaderService({ ports, sink, renderSettings })`。`renderSettings` は、`settingsStore` の、いまの設定と外観から、`toRenderSettings`（§11.2）で作る。④ `startSettingsEffects({ stores, readerService, root, appearance, onFailure: sink.failed })`。⑤ `createReaderActions({ stores, readerService, sink, flush: flushSync })`。⑥ `libraryService = createLibraryService({ storage: ports.storage, sink: createLibrarySink(stores) })` を作り、`libraryService.load()` を 1 回呼ぶ（待たない。結果は、ストアに入る。M3-03b）。⑦ `createRoot(container).render(<App … />)`。`App` に、`stores`・`readerService`・`actions` を渡す。`MountedApp` は、`libraryService` も返す。
-- **`openBook(bookId)`（画面をまたぐ操作。蔵書の画面から呼ぶ）：** ① 画面を `reader` に切り替え、描画が終わるのを待つ（`flush` の中で `showScreen('reader')`。`ReaderScreen` が、`readerService.element()` を `reader-view` に置く）。② `readerService.open(bookId)`。エンジンは、置かれた場所から色の変数を読むので、置いたあとに開く（§11.2「UI が守る順序」）。③ 失敗したら、画面を `library` に戻し、失敗を `sink.failed` で通知にして、`Result` も返す（読書の画面を、空のまま残さない）。
+- **`mountApp` の組み立て：** ① `createStores({ settings })`。② `sink = createReaderSink(stores)`（§11.2）。③ `readerService = createReaderService({ ports, sink, renderSettings })`。`renderSettings` は、`settingsStore` の、いまの設定と外観から、`toRenderSettings`（§11.2）で作る。④ `startSettingsEffects({ stores, readerService, root, appearance, onFailure: sink.failed })`。⑤ `libraryService = createLibraryService({ storage: ports.storage, file: ports.file, sink: createLibrarySink(stores), clock: () => ports.clock() })` を作り、`libraryService.load()` を 1 回呼ぶ（待たない。結果は、ストアに入る。M3-03b）。`clock` は、関数で包む（`ports.clock` を取り出して渡すと、`this` が外れる。§11.1）。⑥ `createReaderActions({ stores, readerService, library: libraryService, sink, flush: flushSync })`（`libraryService` を、先に作る。M3-03d）。⑦ `createRoot(container).render(<App … />)`。`App` に、`stores`・`readerService`・`libraryService`・`actions` を渡す。`App` は、蔵書の画面に、`onOpenBook`（カードを押したとき。`actions.openBook(bookId)` を呼び、結果は読まない）を渡す。`MountedApp` は、`libraryService` も返す。
+- **`openBook(bookId)`（画面をまたぐ操作。蔵書の画面から呼ぶ）：** ① 画面を `reader` に切り替え、描画が終わるのを待つ（`flush` の中で `showScreen('reader')`。`ReaderScreen` が、`readerService.element()` を `reader-view` に置く）。② `readerService.open(bookId)`。エンジンは、置かれた場所から色の変数を読むので、置いたあとに開く（§11.2「UI が守る順序」）。③ 失敗したら、画面を `library` に戻し、失敗を `sink.failed` で通知にして、`Result` も返す（読書の画面を、空のまま残さない。最終閲覧日時は、記録しない）。④ 開けたら、`library.markOpened(bookId)` を呼んで、終わるのを待つ（M3-03d。読書の画面は、①で出ていて、本も開いているので、待っても、利用者は待たない）。結果は読まない：失敗は、窓口が、通知にする（`LibrarySink.markOpenedFailed`）。読書は続ける。返すのは、②の `Result`。
 - **`backToLibrary()`：** ① `readerService.close()`。② 失敗したら、`sink.failed` で通知にする（片付けは済んでいるので、戻る）。③ 画面を `library` に切り替える。閉じ終わってから切り替えるのは、`reader-view` が先に取り除かれると、エンジンの入れ物が、開いたまま外れるため。
 
 **`ReaderScreen`（S-02。UI設計書§3.2）：**
@@ -2776,7 +2795,7 @@ declare function altCoverText(title: string): string;
 
 ### 11.8 蔵書の画面（M3-03c）
 
-S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）を、窓口（`LibraryService.load`。§11.2）へ返す。取り込みの入口（［取り込む］・`Cmd+O`・進行表示。M3-04b1）は、この節の「取り込みの入口」。本を開く動き（M3-03d）、取り込みの結果（D-01。M3-04b2）、ドロップ（M3-04b3）、削除（M3-05）は、あとのタスクが足す。
+S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）を、窓口（`LibraryService.load`。§11.2）へ返す。取り込みの入口（［取り込む］・`Cmd+O`・進行表示。M3-04b1）は、この節の「取り込みの入口」。本を開く（カードを押す。M3-03d）は、この節の「本を開く」。取り込みの結果（D-01。M3-04b2）、ドロップ（M3-04b3）、削除（M3-05）は、あとのタスクが足す。
 
 | 場所 | 中身 |
 |---|---|
@@ -2821,6 +2840,8 @@ interface LibraryScreenProps {
   libraryService: Pick<LibraryService, 'load' | 'pick'>;
   /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
   coverUrl: (bookId: BookId) => string | null;
+  /** カードを押した（クリック・`Enter`）。その本を開く（`ReaderActions.openBook`。§11.5）。結果は読まない（失敗は、`openBook` が、通知にする）。M3-03d */
+  onOpenBook: (bookId: BookId) => void;
 }
 
 // src/renderer/ui/book-card.tsx
@@ -2834,6 +2855,8 @@ interface BookCardProps {
   tabStop: boolean;
   /** フォーカスが入った（`Tab`・クリック・矢印キー）。 */
   onSelect: () => void;
+  /** 押された（クリック・`Enter`・`Space`。ボタンの標準の動き）。その本を開く。M3-03d */
+  onOpen: () => void;
   /** ボタン本体。矢印キーで、フォーカスを移すために、画面が持つ。 */
   buttonRef: Ref<HTMLButtonElement>;
 }
@@ -2919,13 +2942,17 @@ interface ImportResultDialogProps {
   - **`Esc`：** ブラウザは、`<dialog>` に `cancel` イベントを出し、既定では、`<dialog>` を自分で閉じる。`onCancel` で、既定を止め（`preventDefault()`）、`onClose` を呼ぶ（親が、結果を消して、この部品を取り外す）。閉じる操作は、［閉じる］のクリック（`onClose` を直接呼ぶ）と、`Esc`（`cancel`）の 2 つ。どちらも、結果を消す。`close` イベントは、受けない：ブラウザが閉じたあとに届くので、開いているかを、ブラウザと `lastImport` の 2 か所で決めることになる。`Esc` で、ブラウザに閉じさせない（`preventDefault()`）のは、そのため。
   - **`Cmd+O`：** `startPick` が、`lastImport` を、ストアから読み直し、`null` でなければ、何もしない（取り込み中・ダイアログを開いている間と同じ扱い。`Cmd+O` の `preventDefault()` は、これまでどおり呼ぶ）。
   - **見た目：** `library.css`。ダイアログは、`[open]` のときだけ、縦に並べる（見出し、並び〔`overflow-y: auto`〕、［閉じる］）。後ろの覆いは、`::backdrop`（`--color-bg` を 70% に薄めた色）。値は、UI設計書§3.5。
+- **本を開く（M3-03d）：** UI設計書§3.1「S-01 から本を開く」の動き。窓口は、`onOpenBook`（`actions.openBook`。§11.5）。
+  - **カード（`BookCard`）：** `<button type="button">` の `onClick` に、`onOpen` をつなぐ（クリック・`Enter`・`Space`）。画面は、`onOpen` で、`onOpenBook(book.id)` を呼ぶ。本の ID は、カードごとに閉じ込める（選択〔`selectedId`〕を、読まない。選択とは別に、押したカードの本を開く）。
+  - **画面が替わる：** `openBook` が、最初に、画面を `reader` にして、描画を終えるまで待つ（§11.5）ので、カードを押した直後に、`LibraryScreen` は、画面から外れる。続けて届くクリック（押し直し・ダブルクリック）の相手の、カードは、もうない。
+  - **戻ったとき：** 蔵書の画面は、取り付け直される。選択は、先頭（`selectedId` の初期値）。先頭は、最後に開いた本（記録できていれば。§11.2 の `markOpened`）。取り込み中でも、押せる（`importing` を、見ない）。
 
-**`App` の組み立て（§11.5）：** `uiStore.screen` が `library` なら、`LibraryScreen` に、`stores`、`libraryService`、`coverUrl: (bookId) => ports.storage.coverUrl(bookId)` を渡す（`unbound-method` を避けるため、関数で包む）。
+**`App` の組み立て（§11.5）：** `uiStore.screen` が `library` なら、`LibraryScreen` に、`stores`、`libraryService`、`coverUrl: (bookId) => ports.storage.coverUrl(bookId)`、`onOpenBook: (bookId) => { void actions.openBook(bookId); }` を渡す（`unbound-method` を避けるため、関数で包む。`openBook` の結果は、読まない：失敗は、`openBook` が通知にする）。
 
 **あえてやらなかったこと：**
 
 - `messages.ts` に、UI設計書§8 の表の全部を入れること。表にない失敗の種類（`VALIDATION`・`NOT_FOUND`・`CANCELLED`・`IMPORT_REJECTED`）の文言は、決まっていない。通知帯（M3-15）が、表の全体と、表にない種類の扱いを決めるときに、まとめて作る。ここでは、蔵書の画面が使う文言だけ。
-- 選択を `libraryStore` に置くこと。選択は、この画面が出ているあいだだけの、見た目の状態。削除（M3-05）や、本を開く（M3-03d）が、選んだ本の ID を要るなら、そのときに、画面の中から渡す。
+- 選択を `libraryStore` に置くこと。選択は、この画面が出ているあいだだけの、見た目の状態。削除（M3-05）が、選んだ本の ID を要るなら、そのときに、画面の中から渡す。本を開く（M3-03d）は、押したカードの本を開くので、選択を読まない。
 - 矢印キーを、`document` で受けること。一覧の外（ツールバーの入力欄など）の矢印キーを横取りする。一覧の入れ物で受ければ、フォーカスが一覧の中にあるときだけ働く。
 - `Home`・`End`・`PageUp`・`PageDown`・`Cmd+A`（全選択）。UI設計書§6.2 にない。
 - カードの中の `<div>`。ボタンの中に置けるのは、文字の要素（`<span>`）だけ。ブロックの見た目は、CSS（`display`）で付ける。
@@ -2951,6 +2978,13 @@ interface ImportResultDialogProps {
 - 結果の集計の文（「3 冊中 2 冊を追加しました」など）。UI設計書§3.5 にない。ファイルごとの行で足りる（数十冊まで）。
 - フォーカスの戻り先を、ストア（`uiStore.focusReturn`）に置くこと。DOM の要素を、ストアに入れない（§11.3）。D-01 が、自分の開いている間だけ、控える。
 - 取り込みが途中で止まったとき（失敗の通知が出るとき）に、D-01 を出さないこと。止まる前に取り込めた本は、蔵書に入っている。どれが入ったかを、見せる。
+- 本を開くとき、`readerService.open` の前に、最終閲覧日時を記録すること（M3-03d）。開けなかった本（壊れた本・開けない本）が、先頭に来る。基本設計§7 の状態表（「開けた時点で `lastOpenedAt` を更新」）に反する。
+- 最終閲覧日時の記録を、`ReaderService.open` の中でやること。読書の窓口は、本を開く・閉じる・位置を保存することを持つ。蔵書の索引（別のファイル・別の書き手）まで書くと、読書の窓口が、蔵書の保存を知ることになる（依存が増える）。画面をまたぐ操作（`openBook`）が、2 つの窓口を呼ぶ順序を持つ。
+- 記録に失敗したとき、読書を止めること・開き直すこと。記録は、蔵書の並びのための、補助の情報。失敗は、通知にして（`markOpenedFailed`）、読書は続ける。
+- 戻るたびに、蔵書を読み直すこと（`load()`）。蔵書の全部の本の、読書データを読む（数百冊まで。§11.2）のに対し、替わるのは、開いた 1 冊の `lastOpenedAt` だけ。記録できたときに、ストアのその 1 冊を替える（`markBookOpened`）。本を読み進めたあとの、カードの進捗（「35%」）を、戻ったときに更新することは、この作業の外（M3-03e〔#257〕。位置を保存する側が、進捗を知らせるか、戻るときに読み直すか、費用と食い違いの危険を比べて決める）。
+- 読み込み（`load()`）の途中で記録できたとき、その読み込みの結果が、記録した日時を、古い値に戻すことの防止。起きるのは、取り込みのあとの読み込み（数十ミリ秒〜1 秒）の間に、カードを押したときだけで、索引（`library.json`）は正しい。蔵書の画面のストアが、次の読み込みまで、古いだけ。防ぐ仕組み（読み込みの結果の、再適用など）の費用に、見合わない。
+- 戻ったとき、先頭のカードに、フォーカスを入れること。「閉じたら、開いたときの要素にフォーカスを戻す」（UI設計書§6.4）は、パネル・ポップアップ・ダイアログの規則で、画面の切り替えは、含まない（M3-10c がフォーカスの規則を決めるとき、扱う）。
+- 押したカードを、「開いている」と見せること（押した直後の、薄い表示など）。画面は、すぐ読書の画面に替わる。
 
 ## 12. Markdown書き出し
 

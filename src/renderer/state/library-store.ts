@@ -1,10 +1,16 @@
 // libraryStore（詳細設計§11.3）：蔵書の一覧と、読み込み・取り込みの状態。
-// 読み込みの操作は M3-03b、取り込みの操作は M3-04a で足した。
+// 読み込みの操作は M3-03b、取り込みの操作は M3-04a、最終閲覧日時の操作は M3-03d で足した。
+//
+// あえてやらなかったこと（M3-03d）：
+// - 本を開いたとき、ストアの本を、並べ替えて持つこと。並べるのは画面（`sortBooks`。§11.7）で、ストアは、読み込んだ順のまま
+//   持つ。ストアが並べると、並べ方が 2 か所になる。
+// - 蔵書にない本の最終閲覧日時を、足す（蔵書に本を加える）こと。この操作は、いまある本の日時を替えるだけ。本を加えるのは、
+//   読み込み（`finishLoading`）。
 import { createStore } from 'zustand/vanilla';
 import type { StoreApi } from 'zustand/vanilla';
 import type { Book } from '../../shared/types/book.ts';
 import type { AppError } from '../../shared/types/errors.ts';
-import type { BookId } from '../../shared/types/ids.ts';
+import type { BookId, IsoDateTime } from '../../shared/types/ids.ts';
 import type { ImportOutcome } from '../../shared/types/import.ts';
 
 /** 蔵書の読み込みの状態。まだ読み込んでいない → 読み込み中 → 読み込めた、か、読み込めなかった。 */
@@ -47,6 +53,11 @@ export interface LibraryState {
   finishImport: (outcomes: ImportOutcome[]) => void;
   /** 取り込みの結果（D-01）を閉じる。`lastImport` を消す。ほかの状態は変えない。結果がなければ、何もしない。 */
   dismissImportResult: () => void;
+  /**
+   * 蔵書の中の、その本の最終閲覧日時を、`at` にする（本を開いたことを記録できたとき）。ほかの本・ほかの状態は変えない。
+   * その本がない、または、すでに `at` のときは、何もしない（購読している側に、知らせない）。
+   */
+  markBookOpened: (bookId: BookId, at: IsoDateTime) => void;
 }
 
 export function createLibraryStore(): StoreApi<LibraryState> {
@@ -88,6 +99,17 @@ export function createLibraryStore(): StoreApi<LibraryState> {
     dismissImportResult: () => {
       // 結果がなければ、同じ状態を返す（購読している側に、知らせない）
       set((state) => (state.lastImport === null ? state : { lastImport: null }));
+    },
+    markBookOpened: (bookId, at) => {
+      set((state) => {
+        const target = state.books.find((book) => book.id === bookId);
+        if (target === undefined || target.lastOpenedAt === at) return state;
+        return {
+          books: state.books.map((book) =>
+            book === target ? { ...book, lastOpenedAt: at } : book,
+          ),
+        };
+      });
     },
   }));
 }

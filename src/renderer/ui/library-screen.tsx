@@ -12,7 +12,7 @@ import { ImportResultDialog } from './import-result-dialog.tsx';
 import { installLibraryKeys } from './library-keys.ts';
 import { importProgressMessage, LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from './messages.ts';
 
-// S-01 蔵書の画面（UI設計書§3.1、詳細設計§11.8。M3-03c・M3-04b1・M3-04b2）：ツールバー（［取り込む］と進行表示）、読み込み中・
+// S-01 蔵書の画面（UI設計書§3.1、詳細設計§11.8。M3-03c・M3-04b1・M3-04b2・M3-03d）：ツールバー（［取り込む］と進行表示）、読み込み中・
 // 読み込み失敗・0 冊の表示、カードの並び（矢印キーで選ぶ）、取り込みの結果（D-01）。蔵書の状態（`libraryStore`）を読んで描き、
 // ［再試行］と、取り込みの入口（［取り込む］・`Cmd+O`）だけを、窓口へ返す。
 //
@@ -25,7 +25,14 @@ import { importProgressMessage, LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from 
 //   画面が読むと、同じ結果を、2 か所で扱う。
 // - 取り込みを始める印（ダイアログを開いている間）を、`useState` にすること。ダイアログを開いている間は、macOS のシートで、
 //   ウインドウが操作できない。見た目を変える必要がなく、描き直しも要らない（`useRef`）。
-// - カードを押して本を開くこと（M3-03d）、削除（M3-05）。Enter は、ボタンの動き（クリック）になるだけ。
+// - 削除（M3-05）。
+// - 本を開く動き（M3-03d）を、この画面が持つこと。画面は、押されたカードの本の ID を、`onOpenBook` で渡すだけ。開く順序（画面を
+//   切り替え、描画が終わってから開き、記録する）は、画面をまたぐ操作（`ReaderActions.openBook`。§11.5）が持つ。
+// - 押したカードの本を開くのに、選択（`selectedId`）を読むこと。選択は、フォーカスの見た目の状態で、押したカードとは限らない
+//   （フォーカスを動かさずに押されることもある）。カードごとに、その本の ID を閉じ込めて、渡す。
+// - `onOpenBook` の結果（`Result`）を、画面が読むこと。開けなかったときの失敗は、`openBook` が、通知にする。
+// - 押したあとに、カードの押し直しを、受けないようにすること。最初の押下で、画面が読書の画面に替わり（同期。`flushSync`）、
+//   この画面は、外れる。続けて届くクリックの相手は、もうない。
 // - 選択を `libraryStore` に置くこと。選択は、この画面が出ている間だけの、見た目の状態（`useState`）。
 // - 矢印キーを、`document` で受けること。ツールバーの入力欄など、一覧の外の矢印キーを、横取りしてしまう。
 //   一覧の入れ物の `keydown` で受ければ、フォーカスが一覧の中にあるときだけ働く。
@@ -39,6 +46,8 @@ export interface LibraryScreenProps {
   libraryService: Pick<LibraryService, 'load' | 'pick'>;
   /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
   coverUrl: (bookId: BookId) => string | null;
+  /** カードを押した（クリック・`Enter`・`Space`）。その本を開く（`ReaderActions.openBook`）。結果は読まない（M3-03d）。 */
+  onOpenBook: (bookId: BookId) => void;
 }
 
 /** カードの並び（CSS のグリッド）の、1 行のカードの数。計算済みのスタイルの、列のトラックの数。 */
@@ -50,6 +59,7 @@ export function LibraryScreen({
   stores,
   libraryService,
   coverUrl,
+  onOpenBook,
 }: LibraryScreenProps): ReactElement {
   const books = useStore(stores.library, (state) => state.books);
   const progress = useStore(stores.library, (state) => state.progress);
@@ -183,6 +193,9 @@ export function LibraryScreen({
                   tabStop={index === selectedIndex}
                   onSelect={() => {
                     setSelectedId(book.id);
+                  }}
+                  onOpen={() => {
+                    onOpenBook(book.id);
                   }}
                   buttonRef={(element) => {
                     if (element === null) {
