@@ -109,6 +109,11 @@ export interface LibraryAppHandle {
   importCalls: () => number;
   /** `call` 回目（1 から数える）の `importBooks` を、この失敗にする。`null` で、どれも失敗にしない。 */
   failImportAt: (call: number | null, error: AppError) => void;
+  /**
+   * 画面の［取り込む］・`Cmd+O` を通さずに、窓口（`LibraryService.import`）へ、取り込める本（`importable` の添字）を渡して、
+   * 取り込みを始める。ドロップ（M3-04b3）で始まる取り込みと同じ入口。結果は待たない（状態は、ストアと進行表示で見る）。
+   */
+  importThroughService: (indices: number[]) => void;
 }
 
 declare global {
@@ -378,6 +383,12 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
     failImportAt: (call, error) => {
       importFailure = call === null ? null : { call, error };
     },
+    importThroughService: (indices) => {
+      // 結果は読まない：取り込みの状態と失敗は、`LibrarySink` が、ストアに入れる（画面と同じ）
+      void mounted.libraryService.import(
+        indices.map((index) => ({ kind: 'token' as const, token: tokenOf(index) })),
+      );
+    },
   };
 }
 
@@ -590,6 +601,13 @@ export function failImportAt(page: Page, call: number, error: AppError): Promise
     },
     [call, error] as const,
   );
+}
+
+/** 画面の［取り込む］を通さずに、取り込める本（`importable` の添字）の取り込みを始める。結果は待たない。 */
+export function importOutsideScreen(page: Page, ...indices: number[]): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.importThroughService(next);
+  }, indices);
 }
 
 /** 通知帯に入っている通知の種類（入った順）。通知帯の描画は M3-15 なので、ストアの中身を見る。 */

@@ -8,6 +8,7 @@ import {
   holdImports,
   holdPick,
   importCalls,
+  importOutsideScreen,
   libraryBookId,
   libraryLocators,
   type LibraryBookSpec,
@@ -43,6 +44,8 @@ const TOOLBAR_GAP = 12;
 const EMPTY_GAP = 12;
 const UI_FONT_SIZE = '13px';
 const FOCUS_RING_WIDTH = '2px';
+/** フォーカス枠の線は、要素から 2px 離す（`outline-offset`。UI設計書§6.4）。 */
+const FOCUS_RING_OFFSET = '2px';
 /** 背景を透明にしたときの、計算済みの `background-color`。 */
 const TRANSPARENT = 'rgba(0, 0, 0, 0)';
 
@@ -256,6 +259,11 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
     await ui.importButton.click();
     expect(await pickCalls(page)).toBe(1);
 
+    // マウスで押したときも、フォーカス枠は消えない（UI設計書§6.4。キーのときだけの `:focus-visible` にしない）
+    await expect(ui.importButton).toBeFocused();
+    await expect(ui.importButton).toHaveCSS('outline-style', 'solid');
+    await expect(ui.importButton).toHaveCSS('outline-width', FOCUS_RING_WIDTH);
+
     // 取り消し（初めの結果）のあと、また開ける。取り消しは、失敗ではない：何も変わらない
     await pressUntilPicked(page, ui.importButton, 2);
     await expect(ui.cards).toHaveCount(EXISTING.length);
@@ -423,6 +431,11 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
     const ui = libraryLocators(page);
     await expect(ui.empty).toBeVisible();
 
+    // 押せる状態：カーソルは指（押せるものの目印）
+    for (const button of [ui.importButton, ui.emptyImportButton]) {
+      await expect(button).toHaveCSS('cursor', 'pointer');
+    }
+
     await ui.importButton.focus();
     await choose(page, 0, 1);
     await holdImports(page, true);
@@ -436,6 +449,9 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
       await expect(button).toHaveAttribute('aria-disabled', 'true');
       await expect(button).not.toHaveAttribute('disabled');
       await expect(button).toHaveCSS('color', textSub);
+      // カーソルは矢印（押せない）。薄くはしない：押せないことは、文字の色だけで示す（薄くすると、コントラストが下がる）
+      await expect(button).toHaveCSS('cursor', 'default');
+      await expect(button).toHaveCSS('opacity', '1');
     }
     await expect(ui.importButton).toBeFocused();
 
@@ -459,8 +475,42 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
     await expect(ui.cards).toHaveCount(2);
     await expect(ui.importButton).not.toHaveAttribute('aria-disabled', 'true');
     await expect(ui.importButton).toHaveCSS('color', toCssRgb(THEME_COLORS.light.text));
+    await expect(ui.importButton).toHaveCSS('cursor', 'pointer');
     await expect(ui.importButton).toBeFocused();
     await pressUntilPicked(page, ui.importButton, 2);
+  });
+
+  test('画面の外（ドロップなど）で始まった取り込みの間も、Cmd+O と［取り込む］は開かず、BUSY の通知も出ない。終わると、また開ける @AC-33', async ({
+    page,
+  }) => {
+    await bootLibraryApp(page, { books: [], importable: IMPORTABLE });
+    const ui = libraryLocators(page);
+    await expect(ui.empty).toBeVisible();
+
+    // 画面の［取り込む］を通さずに始める（ドロップの取り込みと同じ入口。M3-04b3）。ファイル選択を開いている間の印は、立たない：
+    // 取り込み中であることは、ストアの `importing` だけで分かる。このとき `Cmd+O` が、窓口まで届くと、`BUSY` の通知が出る
+    await holdImports(page, true);
+    await importOutsideScreen(page, 0, 1);
+    await expect(ui.importProgress).toHaveText('2冊中1冊目');
+    for (const button of [ui.importButton, ui.emptyImportButton]) {
+      await expect(button).toHaveAttribute('aria-disabled', 'true');
+    }
+
+    await page.keyboard.press('Meta+o');
+    await ui.importButton.click({ force: true });
+    await ui.emptyImportButton.click({ force: true });
+    expect(await pickCalls(page), '取り込み中は、開かない').toBe(0);
+    expect(await noticeCodes(page), 'BUSY の通知も出ない').toStrictEqual([]);
+    await expect(ui.importProgress).toHaveText('2冊中1冊目');
+
+    // 終わると、押せる状態に戻り、開ける
+    await releaseImport(page);
+    await expect(ui.importProgress).toHaveText('2冊中2冊目');
+    await releaseImport(page);
+    await expect(ui.importProgress).toHaveCount(0);
+    await expect(ui.cards).toHaveCount(2);
+    expect(await noticeCodes(page)).toStrictEqual([]);
+    await pressUntilPicked(page, ui.importButton, 1);
   });
 
   test('ダイアログを開いている間の、続けての押下（ボタンの連打と Cmd+O）は、ファイル選択を 1 回しか開かず、BUSY の通知も出ない。閉じれば、また開ける @AC-01', async ({
@@ -578,6 +628,7 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
         await expect(button, `${theme}：${name}の［取り込む］に Tab`).toBeFocused();
         await expect(button, `${theme}：${name}`).toHaveCSS('outline-style', 'solid');
         await expect(button, `${theme}：${name}`).toHaveCSS('outline-width', FOCUS_RING_WIDTH);
+        await expect(button, `${theme}：${name}`).toHaveCSS('outline-offset', FOCUS_RING_OFFSET);
         await expect(button, `${theme}：${name}`).toHaveCSS(
           'outline-color',
           toCssRgb(colors.accent),
