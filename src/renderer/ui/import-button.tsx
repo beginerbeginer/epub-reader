@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, Ref } from 'react';
 import { LIBRARY_MESSAGES } from './messages.ts';
 
 // ［取り込む］ボタン（UI設計書§3.1「S-01 の取り込みの入口」、詳細設計§11.8。M3-04b1）。ツールバーと、0 冊の案内で、同じ部品を
@@ -10,6 +10,8 @@ import { LIBRARY_MESSAGES } from './messages.ts';
 //   押されても何もしない。
 // - 取り込み中かどうかを、ボタンが、ストアから読むこと。ボタンは、見た目と押された知らせだけを持つ（ストアも窓口も知らない）。
 //   ツールバーと案内の 2 か所が、同じ値（`importing`）を、画面から受ける。
+// - ボタンの参照（`ref`）を、ボタンの中で作って、D-01 に渡すこと。D-01 が閉じたときの、フォーカスの行き先（ツールバーの［取り込む］）
+//   は、画面が決める。ボタンは、受けた参照を、`<button>` に付けるだけ。
 
 export interface ImportButtonProps {
   /** `data-testid`。ツールバーと、0 冊の案内で、別の値にする（UI設計書§7）。 */
@@ -18,11 +20,19 @@ export interface ImportButtonProps {
   busy: boolean;
   /** 押された。押せない状態のときは、呼ばない。 */
   onPress: () => void;
+  /** ボタン（`<button>`）の参照。D-01 を閉じたあとの、フォーカスの行き先にするために、画面が受ける（M3-04b2）。 */
+  buttonRef?: Ref<HTMLButtonElement>;
 }
 
-export function ImportButton({ testId, busy, onPress }: ImportButtonProps): ReactElement {
+export function ImportButton({
+  testId,
+  busy,
+  onPress,
+  buttonRef,
+}: ImportButtonProps): ReactElement {
   return (
     <button
+      ref={buttonRef}
       type="button"
       className="library-import"
       data-testid={testId}

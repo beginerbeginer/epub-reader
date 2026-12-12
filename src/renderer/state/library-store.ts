@@ -45,6 +45,8 @@ export interface LibraryState {
   advanceImport: (current: number) => void;
   /** 取り込みが終わった。進み具合を消して、結果を入れる（0 件なら null）。 */
   finishImport: (outcomes: ImportOutcome[]) => void;
+  /** 取り込みの結果（D-01）を閉じる。`lastImport` を消す。ほかの状態は変えない。結果がなければ、何もしない。 */
+  dismissImportResult: () => void;
 }
 
 export function createLibraryStore(): StoreApi<LibraryState> {
@@ -82,6 +84,10 @@ export function createLibraryStore(): StoreApi<LibraryState> {
         importProgress: null,
         lastImport: outcomes.length === 0 ? null : outcomes,
       });
+    },
+    dismissImportResult: () => {
+      // 結果がなければ、同じ状態を返す（購読している側に、知らせない）
+      set((state) => (state.lastImport === null ? state : { lastImport: null }));
     },
   }));
 }

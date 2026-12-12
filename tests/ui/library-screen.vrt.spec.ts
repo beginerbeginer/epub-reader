@@ -8,8 +8,10 @@ import {
   holdImports,
   type LibraryBookSpec,
   libraryBookId,
+  type LibraryImportOutcomeSpec,
   libraryLocators,
   releaseImport,
+  resultRowParts,
   setPick,
 } from './support/library-app.ts';
 import { APP_UNDER_TEST } from './support/reader-app.ts';
@@ -21,6 +23,8 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 // - 5 冊：表紙の画像 3 冊、代替表紙 2 冊、未読 2 冊、著者不明 1 冊、書名が 2 行を超える本 1 冊。`library-five-books-<テーマ>.png`。
 // - 取り込み中（M3-04b1）：5 冊の一覧に、進行表示「3冊中2冊目」と、押せない状態の［取り込む］が出る。ダークだけ。
 //   `library-importing-dark.png`。ツールバーの［取り込む］は、0 冊・5 冊の画像にも写る（0 冊の画像には、案内の［取り込む］も写る）。
+// - 取り込み結果（M3-04b2）：取り込みが終わって、結果のダイアログ（D-01）が、取り込めた 1 冊・すでにある 1 冊・DRM で取り込めない
+//   1 冊の 3 件を出す。後ろは、取り込んだ 1 冊が加わった 6 冊の一覧（覆いで薄くなる）。ダークだけ。`import-result-dark.png`。
 //
 // 基準画像（tests/ui/__screenshots__/）は、手元で作らない。CI の専用ジョブ（Update snapshots）が、macOS で作る
 // （テスト計画書§5.2）。手元の Linux では、基準画像が無いので、最後の画像の比較だけが落ちる。
@@ -41,6 +45,11 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 // - 選んでいるカードのフォーカス枠を、画像に写すこと。フォーカスの有無で、画像が変わる。枠は、UI試験が、3 つのテーマで
 //   計算済みスタイルを確かめている。ここでは、フォーカスのない状態を撮る。
 // - 絞り込み 0 件の状態。絞り込みは M4-08 が作るので、その状態の画像は、そのときに足す（UI設計書§9.1）。
+// - 結果のダイアログの画像を、ライトとセピアでも撮ること。色の変数の取り違えは、UI試験（library-import-result.spec.ts）が、
+//   3 つのテーマの計算済みスタイルと、後ろの覆いの色まで、確かめている。画像を増やすと、基準画像の更新と macOS の実行が、
+//   そのぶん増える。
+// - 結果のダイアログの、行が多いときのスクロールや、長いファイル名の折り返しを、画像にすること。これも UI試験の担当
+//   （位置と大きさ）。画像は、いちばんよくある形（3 件）の、見た目の一式。
 // - 試験の題名を、ループで作ること。題名が文字列の定数でないと、タグ（@AC-xx）を読めない（pnpm check:trace）。
 
 /** ツールバーの高さ（px）と、下の枠の太さ。UI設計書§3.1。 */
@@ -164,6 +173,20 @@ interface Box {
   width: number;
   height: number;
 }
+
+/** 結果のダイアログ（D-01）の画像で、ファイル選択が返す 3 件のうちの、取り込めない 2 件（番号は、取り込める本の続きの 3・4）。 */
+const RESULT_OUTCOMES: LibraryImportOutcomeSpec[] = [
+  { status: 'duplicate', fileName: 'duplicate.epub', ofBook: 0 },
+  { status: 'rejected', fileName: 'protected.epub', reason: 'DRM' },
+];
+/** 結果のダイアログの 3 件：取り込める本（`IMPORTABLE` の 0 番）、すでにある本（3 番）、取り込めない本（4 番）。 */
+const RESULT_PICK = [0, 3, 4];
+
+/** 結果のダイアログ（D-01）の幅と、枠と内側の余白を合わせた、端からの距離（px）。UI設計書§3.5。 */
+const RESULT_DIALOG_WIDTH_PX = 480;
+const RESULT_DIALOG_INSET_PX = 17;
+/** 結果のダイアログを、画面の中央に置いたときの、中心の位置の許容（px。高さが小数のときの丸め）。 */
+const CENTER_TOLERANCE_PX = 1;
 
 async function boxOf(locator: Locator): Promise<Box> {
   const box = await locator.boundingBox();
@@ -457,6 +480,101 @@ async function expectImportingProgress(page: Page, theme: Theme, text: string): 
   );
 }
 
+/**
+ * 結果のダイアログ（D-01）：画面の中央に、幅 480px。見出し・3 つの結果・［閉じる］が、上から並び、［閉じる］にフォーカスの枠が出ている。
+ * 色は、そのテーマの値（取り込めない行の結果だけ、危険の色）。後ろの一覧は、取り込んだ 1 冊が加わった 6 冊。
+ */
+async function expectImportResult(page: Page, theme: Theme): Promise<void> {
+  const ui = libraryLocators(page);
+  const screen = screenOf(page);
+  const colors = THEME_COLORS[theme];
+
+  // 3 件：取り込んだ順。文言と色
+  const expected = [
+    { fileName: '5.epub', message: '追加しました', status: 'imported', color: colors['text-sub'] },
+    {
+      fileName: 'duplicate.epub',
+      message: 'すでに蔵書にあります',
+      status: 'duplicate',
+      color: colors['text-sub'],
+    },
+    {
+      fileName: 'protected.epub',
+      message: '取り込めません：DRMで保護されたEPUBは開けません',
+      status: 'rejected',
+      color: colors.danger,
+    },
+  ] as const;
+  await expect(ui.importResultRows).toHaveCount(expected.length);
+  for (const [index, row] of expected.entries()) {
+    const locator = ui.importResultRows.nth(index);
+    const parts = resultRowParts(locator);
+    await expect(locator, `${String(index)} 行目の種類`).toHaveAttribute('data-status', row.status);
+    await expect(parts.name, `${String(index)} 行目のファイル名`).toHaveText(row.fileName);
+    await expect(parts.name, `${String(index)} 行目のファイル名の色`).toHaveCSS(
+      'color',
+      toCssRgb(colors.text),
+    );
+    await expect(parts.status, `${String(index)} 行目の結果`).toHaveText(row.message);
+    await expect(parts.status, `${String(index)} 行目の結果の色`).toHaveCSS(
+      'color',
+      toCssRgb(row.color),
+    );
+  }
+  await expect(ui.importResultTitle, '見出し').toHaveText('取り込み結果');
+  await expect(ui.importResultClose, '［閉じる］').toHaveText('閉じる');
+
+  // 位置：画面の中央、幅 480px。中は、左上から、枠と余白の分だけ内側。［閉じる］は、右下の隅
+  const dialog = await boxOf(ui.importResult);
+  expect(dialog.width, 'ダイアログの幅').toBeCloseTo(RESULT_DIALOG_WIDTH_PX, 0);
+  expect(
+    Math.abs(dialog.x + dialog.width / 2 - screen.width / 2),
+    'ダイアログは、画面の中央（横）',
+  ).toBeLessThanOrEqual(CENTER_TOLERANCE_PX);
+  expect(
+    Math.abs(dialog.y + dialog.height / 2 - screen.height / 2),
+    'ダイアログは、画面の中央（縦）',
+  ).toBeLessThanOrEqual(CENTER_TOLERANCE_PX);
+  const title = await boxOf(ui.importResultTitle);
+  expect(title.x - dialog.x, '見出しの左').toBeCloseTo(RESULT_DIALOG_INSET_PX, 0);
+  expect(title.y - dialog.y, '見出しの上').toBeCloseTo(RESULT_DIALOG_INSET_PX, 0);
+  const close = await boxOf(ui.importResultClose);
+  expect(dialog.x + dialog.width - (close.x + close.width), '［閉じる］の右').toBeCloseTo(
+    RESULT_DIALOG_INSET_PX,
+    0,
+  );
+  expect(dialog.y + dialog.height - (close.y + close.height), '［閉じる］の下').toBeCloseTo(
+    RESULT_DIALOG_INSET_PX,
+    0,
+  );
+
+  // 計算済みスタイル：ダイアログの背景・文字・枠、［閉じる］の文字・枠・フォーカスの枠（開いたとき、フォーカスは、ここにある）
+  await expect(ui.importResult, 'ダイアログの背景').toHaveCSS(
+    'background-color',
+    toCssRgb(colors.surface),
+  );
+  await expect(ui.importResult, 'ダイアログの文字').toHaveCSS('color', toCssRgb(colors.text));
+  await expect(ui.importResult, 'ダイアログの枠').toHaveCSS(
+    'border-top-color',
+    toCssRgb(colors.border),
+  );
+  await expect(ui.importResultClose, '［閉じる］の文字').toHaveCSS('color', toCssRgb(colors.text));
+  await expect(ui.importResultClose, '［閉じる］の背景').toHaveCSS('background-color', TRANSPARENT);
+  await expect(ui.importResultClose, '［閉じる］のフォーカスの枠の色').toHaveCSS(
+    'outline-color',
+    toCssRgb(colors.accent),
+  );
+  await expect(ui.importResultClose, '［閉じる］のフォーカスの枠の太さ').toHaveCSS(
+    'outline-width',
+    '2px',
+  );
+  await expect(ui.importResultClose, '［閉じる］は、フォーカスのある要素').toBeFocused();
+
+  // 後ろの一覧：取り込んだ 1 冊が加わって、6 冊
+  await expect(ui.cards, '後ろの一覧').toHaveCount(FIVE_BOOKS.length + 1);
+  await expectOnlyTestHostFonts(page, APP_UNDER_TEST);
+}
+
 test.describe('S-01 蔵書の画面の画像比較（0 冊）', () => {
   test('0 冊：案内が領域の中央に出る蔵書の画面が、ライトで、同梱のフォントで描かれ、基準画像と一致する @AC-33', async ({
     page,
@@ -537,5 +655,29 @@ test.describe('S-01 蔵書の画面の画像比較（取り込み中）', () => 
     await expectFrame(page, 'dark', 'busy');
 
     await expect(page).toHaveScreenshot('library-importing-dark.png');
+  });
+});
+
+test.describe('S-01 蔵書の画面の画像比較（取り込み結果）', () => {
+  test('取り込み結果：取り込めた・すでにある・DRM で取り込めない 3 件の結果のダイアログが、5 冊の一覧の上に出る蔵書の画面が、ダークで、同梱のフォントで描かれ、基準画像と一致する @AC-33', async ({
+    page,
+  }, testInfo) => {
+    await forceTestFonts(page, testInfo);
+    await bootLibraryApp(page, {
+      books: FIVE_BOOKS,
+      theme: 'dark',
+      importable: IMPORTABLE,
+      importOutcomes: RESULT_OUTCOMES,
+    });
+    const ui = libraryLocators(page);
+    await expectFiveBooksContents(page);
+
+    // キーで始める（［取り込む］を押すと、マウスの位置が画像に写りうる）。取り込みが終わると、結果が開く
+    await setPick(page, { kind: 'sources', indices: RESULT_PICK });
+    await page.keyboard.press('Meta+o');
+    await expect(ui.importResult).toBeVisible();
+    await expectImportResult(page, 'dark');
+
+    await expect(page).toHaveScreenshot('import-result-dark.png');
   });
 });
