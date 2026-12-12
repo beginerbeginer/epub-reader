@@ -20,8 +20,8 @@ import { expect, test, type ReaderApp } from './support/reader-app.ts';
 // 変わるので、期待する段落を決め打ちせず、進めたあとに見えている段落を、先に測る。
 //
 // あえてやらなかったこと：
-// - アプリを閉じる操作の途中で、待ち時間の中にある位置を書き切ること（終了時の保存待ち。M2-06）。この試験は、保存が
-//   ファイルに現れるのを待ってから閉じる。
+// - 最初の 2 つの試験は、アプリを閉じる操作の途中で、待ち時間の中にある位置を書き切ること（終了時の保存待ち。M2-06）を
+//   見ない。保存がファイルに現れるのを待ってから閉じる。終了の要求の途中で書き切ることは、最後の試験が見る（M2-06c）。
 // - 強制終了からの復元（AC-25。R2）、復元できなかったこと・保存に失敗したことの通知（M3-15）。
 // - 文字の大きさ・画面の幅を変えたあとの目印の保持（AC-13 の後半）。画面の試験とエンジン契約試験が、確かめている。
 // - 縦書きの本の復元。エンジン契約試験が、SP-02 の条件で確かめている。実アプリの縦書きは、M3-08 と M3-17。
@@ -284,6 +284,41 @@ test.describe('読書位置の保存と復元（実Electron）', () => {
 
       await openBook(reader, read.title);
       await expectPlace(reader, read, place, landmark);
+    });
+  });
+
+  test('読み進めた直後に、アプリの終了を頼んでも、最新の位置が書き切られ、開き直すと、同じ場所から読める @AC-13', async ({
+    launchReaderApp,
+  }) => {
+    await withSources([{ fixtureId: 'F-03', fileName: 'F-03.epub' }], async (source) => {
+      const read = await readExpected<Expected>('F-03');
+      const first = await launchReaderApp();
+      await importByDialog(first, ...source.paths);
+      await closeResult(first);
+      const readId = await bookIdOf(first, read.title);
+      await openBook(first, read.title);
+      const { place, landmark } = await readIntoSecondChapter(first, read);
+      const { userDataDir } = first;
+      const child = first.app.process();
+
+      // 保存が、ファイルに現れるのを、待たない：位置は、保存の待ち時間（1 秒。最長 5 秒）の中にある。終了の要求が、書き切らせる
+      const exited = new Promise<void>((settle) => {
+        child.once('exit', () => {
+          settle();
+        });
+      });
+      void first.app
+        .evaluate(({ app }) => {
+          app.quit();
+        })
+        .catch(() => undefined);
+      await exited;
+
+      const second = await launchReaderApp({ userDataDir });
+      const saved = await savedPosition(second, readId);
+      expect(saved?.chapterTitle, '終了のあとに、位置がファイルにある').toBe(place.chapterTitle);
+      await openBook(second, read.title);
+      await expectPlace(second, read, place, landmark);
     });
   });
 });
