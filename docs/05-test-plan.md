@@ -1621,3 +1621,9 @@ mainのファイル書き込みを包む関数に、試験用の失敗注入（`
 - **`tests/main/lifecycle-quit-flush.test.ts`（新規、MT）：** ① `createFlushCoordinator`：`requestId` が 1 から増える、`send` に届く、応え（同じ `requestId` の `lifecycle:flushDone`）で `'done'`、届かなければ `timeoutMs` で `'timeout'`、`send` が `false` なら `'no-window'`（待たない・時計を使わない）、古い `requestId` の応えは無視、応えが来たら時計を止める、`handlers` は成功を返す。② `createQuitGate`：`idle` で `preventDefault`・`flush` → `drain` → `proceed` の順、`flush` が時間切れでも・例外でも `drain` へ進む、`drain` が時間切れでも・例外でも `proceed`、例外は `onError` に渡る、`flushing` の間の 2 回目は `preventDefault` だけで `proceed` は 1 回、`done` のあとは `preventDefault` しない。時計は偽物（手で進める）。
 - **`tests/e2e/quit-flush.spec.ts`（新規、E2E。`@env`）：** 実 Electron で、画面が `onFlushRequest` に、時間のかかる保存（設定の書き込み）を登録し、アプリを終了させると、保存が終わるまで終了せず、終了後のデータフォルダに、その設定がある。画面が、応えない登録（永遠に終わらない）をしても、`FLUSH_TIMEOUT_MS` のあと（余裕を見た上限内）に終了する。ウインドウを閉じる操作でも、同じ。何も登録しなければ、すぐ終了する。
 
+### 5.45 終了時に、読んでいる位置を保存する試験（M2-06c）
+
+- **対象：** 本を読んでいる最中にアプリを閉じても、最新の位置が保存され、開き直すと同じ場所から読める（AC-13 の「通常終了」。FR-NAV-04。詳細設計§7.4「画面の側」）。
+- **`tests/unit/flush-handler.test.ts`（新規、UT）：`createFlushHandler`** ― `flush` が成功なら、`flush` を 1 回呼んで、何も返さずに終わる。失敗なら、例外を投げる（失敗の種類が、例外の文面に入る）。呼ぶたびに `flush` を呼ぶ（結果を使い回さない）。
+- **`tests/e2e/restore-position.spec.ts`（更新）：** 「通常終了」の試験を足す（`@AC-13`）。本を開いて、第 2 章の、先頭ではない場所まで進み（進み具合の表示が変わった時点。保存が、ファイルに現れるのは待たない）、すぐに終了の要求（`app.quit()`）を出す。終了のあと、同じデータフォルダで開き直し、同じ本を開くと、同じ章・同じ進み具合・同じ段落から読める。保存の待ち時間（最長 5 秒）の中にある位置が、終了のときに書き切られることを見る。
+

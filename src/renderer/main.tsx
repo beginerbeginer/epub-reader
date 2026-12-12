@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS } from '../shared/constants.ts';
 import { createElectronPorts } from './adapters/electron/electron-ports.ts';
+import { createFlushHandler } from './application/services/flush-handler.ts';
 import { FoliateEngine } from './adapters/foliate/foliate-engine.ts';
 import { createMemoryPorts } from './adapters/memory/memory-ports.ts';
 import './styles/index.css';
@@ -23,7 +24,7 @@ if (container === null) {
 const createEngine = (): FoliateEngine => new FoliateEngine();
 const readerApi = window.readerApi;
 
-mountApp(container, {
+const mounted = mountApp(container, {
   ports:
     readerApi === undefined
       ? createMemoryPorts({ createEngine })
@@ -32,3 +33,7 @@ mountApp(container, {
   root: document.documentElement,
   appearance: window.matchMedia(DARK_APPEARANCE_QUERY),
 });
+
+// 終了時の保存依頼（詳細設計§7.4「画面の側」）：アプリを閉じるとき、main が頼む。読んでいる本の位置は、保存の待ち時間（最長 5 秒）の
+// 中にありうるので、ここで書き切らせる。窓口がない（Vite 開発サーバー上の UI 試験・`pnpm dev:web`）ときは、頼まれないので、登録しない。
+readerApi?.lifecycle.onFlushRequest(createFlushHandler(mounted.readerService));
