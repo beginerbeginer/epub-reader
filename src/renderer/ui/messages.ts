@@ -1,3 +1,4 @@
+import type { ImportOutcome, ImportRejectReason } from '../../shared/types/import.ts';
 import type { ImportProgress } from '../state/library-store.ts';
 
 // 画面に出す文言（UI設計書§3.1・§8）。いまは、蔵書の画面（M3-03c・M3-04b1）が使う分だけ。
@@ -27,4 +28,39 @@ export const SCHEMA_UNKNOWN_MESSAGE =
  */
 export function importProgressMessage(progress: ImportProgress): string {
   return `${String(progress.total)}冊中${String(progress.current)}冊目`;
+}
+
+/** D-01 取り込み結果の、見出しと［閉じる］の文言（UI設計書§3.5）。 */
+export const IMPORT_RESULT_MESSAGES = {
+  title: '取り込み結果',
+  close: '閉じる',
+} as const;
+
+/** 取り込めなかった理由ごとの文言（UI設計書§8）。理由の 10 種類のすべてに、文言がある（型が、過不足を許さない）。 */
+export const IMPORT_REJECT_MESSAGES: Readonly<Record<ImportRejectReason, string>> = {
+  NOT_EPUB: 'EPUBファイルではありません',
+  CORRUPT: 'EPUBが壊れているか、構造を読み取れません',
+  UNSUPPORTED_VERSION: '対応していない版のEPUBです（EPUB 3だけに対応しています）',
+  INVALID_VERSION: 'EPUBの版の指定が正しくありません',
+  FIXED_LAYOUT: '固定レイアウトのEPUBには対応していません',
+  DRM: 'DRMで保護されたEPUBは開けません',
+  UNKNOWN_PROTECTION: '対応していない方法で保護されたEPUBです',
+  TOO_LARGE: 'ファイルが大きすぎます',
+  DISK_FULL: 'ディスクの空き容量が足りません',
+  PERMISSION_DENIED: 'ファイルを読み書きする権限がありません',
+};
+
+/**
+ * D-01 の 1 行の結果の文言（UI設計書§3.5）。取り込めた（`imported`）：「追加しました」。すでにある（`duplicate`）：
+ * 「すでに蔵書にあります」。取り込めなかった（`rejected`）：「取り込めません：」に、理由の文言を続ける。
+ */
+export function importOutcomeMessage(outcome: ImportOutcome): string {
+  switch (outcome.status) {
+    case 'imported':
+      return '追加しました';
+    case 'duplicate':
+      return 'すでに蔵書にあります';
+    case 'rejected':
+      return `取り込めません：${IMPORT_REJECT_MESSAGES[outcome.reason]}`;
+  }
 }

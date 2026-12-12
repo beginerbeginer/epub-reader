@@ -210,6 +210,52 @@ describe('libraryStore：取り込みの状態と操作（M3-04a）', () => {
     expect(store.getState().importing).toBe(false);
   });
 
+  it('dismissImportResult は、結果（lastImport）を消す（D-01 を閉じる）', () => {
+    const store = createLibraryStore();
+    store.getState().startImport(2);
+    store.getState().finishImport([ADDED_A, DUPLICATE_B]);
+    expect(store.getState().lastImport).toStrictEqual([ADDED_A, DUPLICATE_B]);
+
+    store.getState().dismissImportResult();
+
+    expect(store.getState().lastImport).toBeNull();
+  });
+
+  it('dismissImportResult は、取り込み中の状態・本・読み込みの状態・絞り込みには、触れない', () => {
+    const store = createLibraryStore();
+    const progress = progressOf([BOOK_A.id, 0.3]);
+    store.getState().finishLoading([BOOK_A], progress);
+    store.setState({ filter: 'ねこ' });
+    store.getState().startImport(3);
+    store.getState().advanceImport(2);
+    // 結果（前の取り込みの分）が残っている状態を作る。`startImport` は結果を消すので、あとから入れる：この状態で閉じても、
+    // 結果だけが消え、ほかは、そのまま
+    store.setState({ lastImport: [ADDED_A] });
+
+    store.getState().dismissImportResult();
+
+    expect(store.getState().lastImport).toBeNull();
+    expect(store.getState().importing).toBe(true);
+    expect(store.getState().importProgress).toStrictEqual({ current: 2, total: 3 });
+    expect(store.getState().books).toStrictEqual([BOOK_A]);
+    expect(store.getState().progress).toBe(progress);
+    expect(store.getState().status).toBe('ready');
+    expect(store.getState().filter).toBe('ねこ');
+  });
+
+  it('dismissImportResult は、結果がないとき、状態を変えない（購読している側に、知らせない）', () => {
+    const store = createLibraryStore();
+    let notified = 0;
+    store.subscribe(() => {
+      notified += 1;
+    });
+
+    store.getState().dismissImportResult();
+
+    expect(notified).toBe(0);
+    expect(store.getState().lastImport).toBeNull();
+  });
+
   it('取り込みの操作は、本・進捗・読み込みの状態・失敗・絞り込みには、触れない', () => {
     const store = createLibraryStore();
     const progress = progressOf([BOOK_A.id, 0.3]);

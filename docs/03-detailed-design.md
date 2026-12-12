@@ -2301,7 +2301,7 @@ interface LibraryService {
 
 **libraryStore の状態（M3-03b。§11.3）：** `status`（`'idle'`〔まだ読み込んでいない〕→ `'loading'` → `'ready'` か `'failed'`）、`error`（`'failed'` のときの失敗。ほかは `null`）、`progress`（`ReadonlyMap<BookId, number>`）。`startLoading()`・`finishLoading(books, progress)`・`failLoading(error)`。`createLibrarySink(stores)` が、`loading`・`loaded`・`loadFailed` を、この 3 つの操作につなぐ。`'failed'` のときも、前に読み込んだ `books`・`progress` は、消さない（表示するかどうかは、画面が `status` で決める）。
 
-**取り込みの状態（M3-04a）：** `importing`（取り込み中）、`importProgress`（`{ current, total } | null`。UI設計書§3.1 の「3冊中2冊目」の、2 と 3）、`lastImport`（直近の取り込みの結果。D-01 に出す。結果が 0 件なら `null`）。`startImport(total)`（`importing` を真、`importProgress` を `{ current: 1, total }`、`lastImport` を `null` にする）・`advanceImport(current)`（`importProgress` の `current` だけを替える。取り込み中でなければ、何もしない）・`finishImport(outcomes)`（`importing` を偽、`importProgress` を `null`、`lastImport` を `outcomes`〔空なら `null`〕にする）。`createLibrarySink(stores)` は、`importStarted`・`importProgress`・`importFinished` を、この 3 つの操作につなぎ、`importFailed` を、通知帯に出す（`uiStore.pushNotice({ id: 'import-failed', code: error.code, detail?, retryable: false, dismissible: true })`。同じ `id` なので、続けて失敗しても、1 件に置き換わる）。引数は `Pick<Stores, 'library' | 'ui'>`。
+**取り込みの状態（M3-04a）：** `importing`（取り込み中）、`importProgress`（`{ current, total } | null`。UI設計書§3.1 の「3冊中2冊目」の、2 と 3）、`lastImport`（直近の取り込みの結果。D-01 に出す。結果が 0 件なら `null`）。`startImport(total)`（`importing` を真、`importProgress` を `{ current: 1, total }`、`lastImport` を `null` にする）・`advanceImport(current)`（`importProgress` の `current` だけを替える。取り込み中でなければ、何もしない）・`finishImport(outcomes)`（`importing` を偽、`importProgress` を `null`、`lastImport` を `outcomes`〔空なら `null`〕にする）・`dismissImportResult()`（`lastImport` を `null` にする。D-01 を閉じる。M3-04b2。ほかの状態は、変えない）。`createLibrarySink(stores)` は、`importStarted`・`importProgress`・`importFinished` を、この 3 つの操作につなぎ、`importFailed` を、通知帯に出す（`uiStore.pushNotice({ id: 'import-failed', code: error.code, detail?, retryable: false, dismissible: true })`。同じ `id` なので、続けて失敗しても、1 件に置き換わる）。引数は `Pick<Stores, 'library' | 'ui'>`。
 
 **あえてやらなかったこと：**
 
@@ -2442,7 +2442,7 @@ declare function startSettingsEffects(deps: {
 | `readerStore` | `book: Book \| null`（`null`）、`toc: TocItem[]`（`[]`）、`position: Relocation \| null`（`null`。最後に届いた位置の通知。保存の対象かどうかは `cause`。§5.4）、`section: SectionInfo \| null`（`null`。表示中の文書の組み方向とページ進行方向）、`selection: EngineSelection \| null`（`null`）、`panel: ReaderPanel \| null`（`null`）、`unresolvedHighlightIds: AnnotationId[]`（`[]`） | `open(book, toc)`：本と目次を入れ、ほかを初期値に戻す。`close()`：すべて初期値に戻す。`setPosition`・`setSection`・`setSelection`・`setUnresolvedHighlightIds`：値を置き換える。`openPanel(panel)`：別のパネルが開いていれば、置き換える（同時に開くのは1つ。UI設計書§3.2）。`closePanel()`。`togglePanel(panel)`：開いているパネルと同じなら閉じ、違えば開く |
 | `settingsStore` | `settings: Settings`（`DEFAULT_SETTINGS` の複製）、`appearance: 'light' \| 'dark'`（`'light'`。OS の外観） | `setSettings(settings)`・`setAppearance(appearance)`：置き換える |
 | `uiStore` | `screen: 'library' \| 'reader' \| 'data'`（`'library'`）、`notices: Notice[]`（`[]`） | `showScreen(screen)`。`pushNotice(notice)`：同じ `id` があれば、同じ位置で置き換える。なければ、末尾に足す。`dismissNotice(id)`：消す。`id` がなければ、何もしない |
-| `libraryStore` | `books: Book[]`（`[]`。読み込んだ順）、`progress: ReadonlyMap<BookId, number>`（空。読書位置のある本の進捗。M3-03b）、`status: 'idle' \| 'loading' \| 'ready' \| 'failed'`（`'idle'`。M3-03b）、`error: AppError \| null`（`null`。`'failed'` のときの失敗。M3-03b）、`filter: string`（`''`）、`importing: boolean`（`false`。M3-04a）、`importProgress: { current: number; total: number } \| null`（`null`。取り込み中の進み具合。M3-04a）、`lastImport: ImportOutcome[] \| null`（`null`。M3-04a） | `startLoading()`：`status` を `'loading'`、`error` を `null` にする。`finishLoading(books, progress)`：`books`・`progress` を置き換え、`status` を `'ready'`、`error` を `null` にする。`failLoading(error)`：`status` を `'failed'`、`error` を渡された失敗にする（`books`・`progress` は、そのまま）。`startImport(total)`・`advanceImport(current)`・`finishImport(outcomes)`：取り込みの状態を替える（M3-04a。規則は §11.2）。ほかは、M3-04 の残りで足す |
+| `libraryStore` | `books: Book[]`（`[]`。読み込んだ順）、`progress: ReadonlyMap<BookId, number>`（空。読書位置のある本の進捗。M3-03b）、`status: 'idle' \| 'loading' \| 'ready' \| 'failed'`（`'idle'`。M3-03b）、`error: AppError \| null`（`null`。`'failed'` のときの失敗。M3-03b）、`filter: string`（`''`）、`importing: boolean`（`false`。M3-04a）、`importProgress: { current: number; total: number } \| null`（`null`。取り込み中の進み具合。M3-04a）、`lastImport: ImportOutcome[] \| null`（`null`。M3-04a） | `startLoading()`：`status` を `'loading'`、`error` を `null` にする。`finishLoading(books, progress)`：`books`・`progress` を置き換え、`status` を `'ready'`、`error` を `null` にする。`failLoading(error)`：`status` を `'failed'`、`error` を渡された失敗にする（`books`・`progress` は、そのまま）。`startImport(total)`・`advanceImport(current)`・`finishImport(outcomes)`：取り込みの状態を替える（M3-04a。規則は §11.2）。`dismissImportResult()`：`lastImport` を `null` にする（M3-04b2）。ほかは、M3-04 の残りで足す |
 | `annotationStore`（形だけ） | `bookmarks: Bookmark[]`（`[]`）、`highlights: Highlight[]`（`[]`） | なし（M4 で足す。保存待ち・未保存の項目も、そのときに足す） |
 | `searchStore`（形だけ） | `query: string`（`''`）、`generation: number`（`0`）、`progress: { done: number; total: number } \| null`（`null`） | なし（M5 で足す。結果と選択中の結果は、`SearchHit`（§10.1）を作るときに足す） |
 
@@ -2461,7 +2461,7 @@ interface Notice {
 }
 ```
 
-`uiStore` の `dialog`（D-01〜D-04）と `focusReturn`（フォーカスの戻り先）は、ダイアログとパネルを作るタスク（M3-04・M3-05・M3-10）で、必要な形を決めて足す（DOM の要素そのものは、ストアに入れない）。
+`uiStore` の `dialog`（D-01〜D-04）と `focusReturn`（フォーカスの戻り先）は、ダイアログとパネルを作るタスク（M3-04・M3-05・M3-10）で、必要な形を決めて足す（DOM の要素そのものは、ストアに入れない）。D-01 は、`uiStore.dialog` を使わない（M3-04b2）：開いているかは、`libraryStore.lastImport` が空でないか、で決まる。2 か所に持つと、食い違う（結果があるのに閉じている、結果がないのに開いている）。フォーカスの戻り先は、ダイアログが、自分が開いている間だけ控える（§11.8）。D-02〜D-04 は、作るタスクが決める。
 
 ### 11.4 テーマ（M3-02）
 
@@ -2787,6 +2787,9 @@ S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`lib
 | `renderer/ui/import-button.tsx`（新規。M3-04b1） | `ImportButton`：［取り込む］。ツールバーと、0 冊の案内で、同じ部品 |
 | `renderer/ui/messages.ts`（足す。M3-04b1） | `LIBRARY_MESSAGES.importButton`（「取り込む」）と、`importProgressMessage`（進行表示の文言） |
 | `renderer/ui/library-screen.tsx`・`renderer/styles/library.css`（足す。M3-04b1） | ツールバーの［取り込む］と進行表示、0 冊の案内の［取り込む］、`Cmd+O`。配置と色 |
+| `renderer/ui/import-result-dialog.tsx`（新規。M3-04b2） | `ImportResultDialog`：D-01 取り込み結果（ファイルごとの結果の並びと、［閉じる］。フォーカスの出入り） |
+| `renderer/ui/messages.ts`（足す。M3-04b2） | `IMPORT_RESULT_MESSAGES`（見出し、［閉じる］）、`IMPORT_REJECT_MESSAGES`（取り込めなかった理由ごとの文言。UI設計書§8）、`importOutcomeMessage`（1 行の結果の文言） |
+| `renderer/ui/import-button.tsx`・`renderer/ui/library-screen.tsx`・`renderer/styles/library.css`・`renderer/state/library-store.ts`（足す。M3-04b2） | ［取り込む］に、要素への参照（`buttonRef`）。画面が、`lastImport` のとき D-01 を出し、閉じると `dismissImportResult()`。`Cmd+O` は、D-01 が開いている間、何もしない。D-01 の配置と色。`dismissImportResult` |
 
 ```ts
 // src/renderer/domain/book-label.ts（足す）
@@ -2850,6 +2853,29 @@ interface ImportButtonProps {
   busy: boolean;
   /** 押された。押せない状態のときは、呼ばない。 */
   onPress: () => void;
+  /** ボタンの要素（M3-04b2）。D-01 を閉じたときの、フォーカスの戻り先に使う。 */
+  buttonRef?: Ref<HTMLButtonElement>;
+}
+
+// src/renderer/ui/messages.ts（M3-04b2）
+/** D-01 の見出しと、［閉じる］の文言（UI設計書§3.5）。 */
+declare const IMPORT_RESULT_MESSAGES: { title: string; close: string };
+/** 取り込めなかった理由ごとの文言（UI設計書§8）。10 の種類のすべてに、文言がある。 */
+declare const IMPORT_REJECT_MESSAGES: Readonly<Record<ImportRejectReason, string>>;
+/**
+ * D-01 の 1 行の結果の文言。`imported`：「追加しました」、`duplicate`：「すでに蔵書にあります」、
+ * `rejected`：「取り込めません：」に、理由の文言を続ける。
+ */
+declare function importOutcomeMessage(outcome: ImportOutcome): string;
+
+// src/renderer/ui/import-result-dialog.tsx（M3-04b2）
+interface ImportResultDialogProps {
+  /** 1 件以上。取り込んだ順（`libraryStore.lastImport`）。 */
+  outcomes: readonly ImportOutcome[];
+  /** 閉じた（［閉じる］・`Esc`）。結果を消す（`dismissImportResult`）。 */
+  onClose: () => void;
+  /** 開く前にフォーカスのあった要素が、なくなっていたときの、フォーカスの戻り先（ツールバーの［取り込む］）。 */
+  fallbackFocus: RefObject<HTMLElement | null>;
 }
 ```
 
@@ -2880,6 +2906,14 @@ interface ImportButtonProps {
   - **`Cmd+O`：** この画面が出ている間だけ、`installLibraryKeys(document, startPick)` で受ける（`useEffect` で付けて、外す）。`installLibraryKeys` は、`document` の `keydown` で、`event.isComposing`（変換の途中）なら、手を出さない。`defaultPrevented`（ほかが処理済み）は、見ない（読書のキー〔§11.5〕と違う。理由は、下の「あえてやらなかったこと」）。それ以外で、`isImportKey` が真なら、`preventDefault()`（取り込み中も呼ぶ。キーを、ブラウザに渡さない）して、`onImport`（`startPick`）を呼ぶ。配線を、`ui/library-keys.ts` に分けるのは、`installReaderKeys` と同じ理由：作り物の `document` で、`preventDefault()` を呼んだかと、外したあとに受けないことを、ブラウザなしで確かめられる。
   - **進行表示：** `importProgress` が `null` でなければ、`<span className="library-import-progress" data-testid="import-progress" role="status">` に、`importProgressMessage(importProgress)` を出す。`null` なら、要素を出さない。
   - **0 冊の案内：** 入れ物（`library-empty`。`<div>`）の中に、案内の文（`library-empty-message`。`<p>`）と、［取り込む］を、この順で置く。読み込み中（`library-loading`）には、［取り込む］を置かない（読み込みが終わるまで、0 冊かどうか分からない）。ツールバーの［取り込む］は、状態によらず、いつも出す（読み込み中・読み込み失敗でも）。
+- **D-01 取り込み結果（M3-04b2）：** UI設計書§3.5「D-01 取り込み結果の作り」の動き。
+  - **開いているか：** `lastImport` が `null` でないとき、`ImportResultDialog` を描く（`outcomes` は `lastImport` そのもの）。`null` なら、描かない。`uiStore` には、持たない（§11.3）。取り込みを始めると（`startImport`）、`lastImport` は `null` に戻り、閉じる。
+  - **閉じる：** `onClose` は、`libraryStore.dismissImportResult()` を呼ぶ（`stores.library.getState()` から）。窓口（`LibraryService`）は通さない：取り込みの処理でなく、画面の状態を消すだけ。
+  - **`ImportResultDialog`：** `<dialog className="import-result" data-testid="import-result" aria-labelledby=見出しの id onCancel=…>` の中に、見出し（`<h2>`。`import-result-title`）、並び（`<ul>`。`import-result-list`）、［閉じる］（`<button type="button">`。`import-result-close`）。行は `<li data-testid="import-result-row" data-status=… data-reject-reason=…>`（`data-reject-reason` は、`rejected` のときだけ）で、中に、ファイル名（`<span>`。`import-result-name`）と、結果（`<span>`。`import-result-status`。文言は `importOutcomeMessage`）。ファイル名は、`outcome.fileName`。
+  - **フォーカスの出入り：** 取り付けられたとき、1 回：①`document.activeElement` を、戻り先として控える。②`showModal()` で開く（すでに開いていれば、呼ばない）。③［閉じる］に `focus()` する（`showModal()` も、最初の操作できる要素に、フォーカスを当てるが、決まり〔UI設計書§6.4〕を、ブラウザの実装に任せない。並びがスクロールするときは、`showModal()` は、スクロールする並びのほうに当てる）。取り外されるとき：④戻り先に `focus()` する：控えた要素が、いまも画面につながっていて、`body` でないとき。そうでなければ `fallbackFocus`（ツールバーの［取り込む］。画面が、`ImportButton` の `buttonRef` で渡す）。取り外しの時点で、ダイアログは、画面からすでに外れていて、後ろの画面を押せない状態は、ブラウザが解いている。だから、`close()` は、呼ばない。
+  - **`Esc`：** ブラウザは、`<dialog>` に `cancel` イベントを出し、既定では、`<dialog>` を自分で閉じる。`onCancel` で、既定を止め（`preventDefault()`）、`onClose` を呼ぶ（親が、結果を消して、この部品を取り外す）。閉じる操作は、［閉じる］のクリック（`onClose` を直接呼ぶ）と、`Esc`（`cancel`）の 2 つ。どちらも、結果を消す。`close` イベントは、受けない：ブラウザが閉じたあとに届くので、開いているかを、ブラウザと `lastImport` の 2 か所で決めることになる。`Esc` で、ブラウザに閉じさせない（`preventDefault()`）のは、そのため。
+  - **`Cmd+O`：** `startPick` が、`lastImport` を、ストアから読み直し、`null` でなければ、何もしない（取り込み中・ダイアログを開いている間と同じ扱い。`Cmd+O` の `preventDefault()` は、これまでどおり呼ぶ）。
+  - **見た目：** `library.css`。ダイアログは、`[open]` のときだけ、縦に並べる（見出し、並び〔`overflow-y: auto`〕、［閉じる］）。後ろの覆いは、`::backdrop`（`--color-bg` を 70% に薄めた色）。値は、UI設計書§3.5。
 
 **`App` の組み立て（§11.5）：** `uiStore.screen` が `library` なら、`LibraryScreen` に、`stores`、`libraryService`、`coverUrl: (bookId) => ports.storage.coverUrl(bookId)` を渡す（`unbound-method` を避けるため、関数で包む）。
 
@@ -2903,6 +2937,15 @@ interface ImportButtonProps {
 - `pick()` の結果（`Result`）を、画面が読むこと。成功の結果は `lastImport`（D-01。M3-04b2）、失敗は通知（M3-15）に、`LibrarySink` が入れる。画面が読むと、同じ結果を、2 か所で扱う。
 - `KeyboardEvent.repeat`（押し続け）の間引き。最初の押下でダイアログが開き、フォーカスがシートに移る。続けて届く分は、印が捨てる。
 - 進行表示を、棒グラフや動きのある表示にすること。冊数は、多くて数十冊。文言で足りる。
+- D-01 を、`uiStore.dialog` で開け閉めすること（M3-04b2）。結果は `libraryStore.lastImport` にあり、別の場所にも「開いている」を持つと、食い違う（§11.3）。開いているかは、結果があるか、で決まる。
+- D-01 を、`<dialog>` でなく、`<div role="dialog">` で作ること。モーダル（後ろの画面を操作させない）、`Esc` で閉じる、フォーカスをダイアログの中に閉じ込める、を、自前で作ることになる。`<dialog>` の `showModal()` が、3 つとも、ブラウザの働きで備える。
+- D-01 の外（覆い）を押して閉じること。結果を、見ないまま消してしまう（取り込めなかった理由は、ここでしか見えない）。
+- 閉じたことを、`<dialog>` の `close` イベントで受けること。`close` は、ブラウザが閉じたあとに届く。開いているかを、ブラウザと `lastImport` の 2 か所で決めることになり、食い違うと、見えないダイアログが、取り込みを止め続ける（`startPick` は、`lastImport` が `null` でないと、何もしない）。`Esc` は、その手前の `cancel` で受ける。
+- 取り外すときに、`close()` を呼ぶこと。取り外しの時点で、ダイアログは画面から外れていて、ブラウザが、最前面から外し、後ろの画面を押せる状態に戻している。呼んでも、何も起きない。
+- 閉じたあとの結果を残して、開き直せるようにすること。取り込めた本は、蔵書にある。取り込めなかった理由は、その場で読むもので、残す要件（FR-LIB-05）がない。
+- 結果の集計の文（「3 冊中 2 冊を追加しました」など）。UI設計書§3.5 にない。ファイルごとの行で足りる（数十冊まで）。
+- フォーカスの戻り先を、ストア（`uiStore.focusReturn`）に置くこと。DOM の要素を、ストアに入れない（§11.3）。D-01 が、自分の開いている間だけ、控える。
+- 取り込みが途中で止まったとき（失敗の通知が出るとき）に、D-01 を出さないこと。止まる前に取り込めた本は、蔵書に入っている。どれが入ったかを、見せる。
 
 ## 12. Markdown書き出し
 

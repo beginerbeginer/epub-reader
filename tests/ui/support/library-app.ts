@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import type { FilePort } from '../../../src/renderer/application/ports/file-port.ts';
 import type { Ports } from '../../../src/renderer/application/ports/ports.ts';
 import type { LibraryStatus } from '../../../src/renderer/state/library-store.ts';
@@ -8,7 +8,7 @@ import { DEFAULT_SETTINGS, SCHEMA_VERSION } from '../../../src/shared/constants.
 import type { Book } from '../../../src/shared/types/book.ts';
 import type { AppError, AppErrorCode } from '../../../src/shared/types/errors.ts';
 import type { BookId, Cfi, IsoDateTime } from '../../../src/shared/types/ids.ts';
-import type { ImportOutcome } from '../../../src/shared/types/import.ts';
+import type { ImportOutcome, ImportRejectReason } from '../../../src/shared/types/import.ts';
 import type { Settings, Theme } from '../../../src/shared/types/settings.ts';
 import { APP_UNDER_TEST } from './reader-app.ts';
 
@@ -29,6 +29,11 @@ import { APP_UNDER_TEST } from './reader-app.ts';
 //   決める仕掛け。メモリ用のポート（製品のコード）に、試験のためだけの仕組みを足さず、この足場が、ページの中で包む。
 // - 取り込める本（`importable`）。蔵書の本の続きの番号で、`pickEpubs` が返す識別子（token）に結びつけ、メモリ用の保存先の
 //   種（`imports`）に入れる。
+//
+// 取り込み結果（D-01）の試験（M3-04b2。テスト計画書§5.38）のために、足したもの：
+// - 取り込める本のほかの結果（すでにある本、取り込めない本と理由。`importOutcomes`）。`importable` の続きの番号（添字）で、
+//   同じ `imports` に入れる。`setPick` の番号は、`importable`、`importOutcomes` の順に、続けて数える。
+// - D-01 の部品（`importResult*`）と、行の中の部品（`resultRowParts`）。
 
 /** Vite の root（src/renderer）から見た、アプリの部品の場所。 */
 const APP_URL = '/ui/app.tsx';
@@ -52,6 +57,11 @@ export interface LibraryBookSpec {
   cover?: LibraryCoverKind;
 }
 
+/** 取り込める本でない結果。`duplicate`：蔵書の本（`ofBook`。`books` の添字）と同じ本。`rejected`：取り込めない（理由つき）。 */
+export type LibraryImportOutcomeSpec =
+  | { status: 'duplicate'; fileName: string; ofBook: number }
+  | { status: 'rejected'; fileName: string; reason: ImportRejectReason };
+
 export interface LibraryBootOptions {
   /** 蔵書に入れる本（入れた順）。 */
   books: LibraryBookSpec[];
@@ -66,6 +76,11 @@ export interface LibraryBootOptions {
    * 蔵書の本（`books`）の続きの番号が付く。表紙は付かない。
    */
   importable?: LibraryBookSpec[];
+  /**
+   * ファイル選択で選べる、取り込める本でない結果（M3-04b2）。`setPick` の番号は、`importable` の続き
+   * （`importable.length` から）。取り込んでも、蔵書は変わらない。
+   */
+  importOutcomes?: LibraryImportOutcomeSpec[];
 }
 
 /** ファイル選択のダイアログ（`pickEpubs`）が返す結果。`cancel`：取り消し。`sources`：選んだ、取り込める本の番号（`importable` の添字）。 */
@@ -125,6 +140,7 @@ declare global {
 interface InstallArguments {
   books: LibraryBookSpec[];
   importable: LibraryBookSpec[];
+  importOutcomes: LibraryImportOutcomeSpec[];
   failure: AppError | null;
   holdLoad: boolean;
   settings: Settings;
@@ -183,6 +199,12 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
   for (const [index, spec] of args.importable.entries()) {
     const book = bookOf(spec, args.books.length + index);
     imports[tokenOf(index)] = { status: 'imported', book, fileName: book.originalFileName };
+  }
+  for (const [offset, spec] of args.importOutcomes.entries()) {
+    imports[tokenOf(args.importable.length + offset)] =
+      spec.status === 'duplicate'
+        ? { status: 'duplicate', bookId: idOf(spec.ofBook), fileName: spec.fileName }
+        : { status: 'rejected', reason: spec.reason, fileName: spec.fileName };
   }
 
   const memoryPorts = memory.createMemoryPorts({
@@ -399,6 +421,7 @@ export async function bootLibraryApp(page: Page, options: LibraryBootOptions): P
   await page.evaluate(installLibraryApp, {
     books: options.books,
     importable: options.importable ?? [],
+    importOutcomes: options.importOutcomes ?? [],
     failure: options.libraryFailure ?? null,
     holdLoad: options.holdLibraryLoad ?? false,
     settings,
@@ -439,6 +462,13 @@ export interface LibraryLocators {
   error: Locator;
   errorGuidance: Locator;
   retry: Locator;
+  /** D-01 取り込み結果のダイアログ（M3-04b2）。結果がないときは、ない。 */
+  importResult: Locator;
+  importResultTitle: Locator;
+  /** 行の並び。 */
+  importResultList: Locator;
+  importResultRows: Locator;
+  importResultClose: Locator;
 }
 
 export function libraryLocators(page: Page): LibraryLocators {
@@ -459,6 +489,26 @@ export function libraryLocators(page: Page): LibraryLocators {
     error: root.getByTestId('library-error'),
     errorGuidance: root.getByTestId('library-error-guidance'),
     retry: root.getByTestId('library-retry'),
+    importResult: root.getByTestId('import-result'),
+    importResultTitle: root.getByTestId('import-result-title'),
+    importResultList: root.getByTestId('import-result-list'),
+    importResultRows: root.getByTestId('import-result-row'),
+    importResultClose: root.getByTestId('import-result-close'),
+  };
+}
+
+/** D-01 の 1 行の中の部品（UI設計書§7）。 */
+export interface ResultRowParts {
+  /** ファイル名。 */
+  name: Locator;
+  /** 結果の文言（「追加しました」など）。 */
+  status: Locator;
+}
+
+export function resultRowParts(row: Locator): ResultRowParts {
+  return {
+    name: row.getByTestId('import-result-name'),
+    status: row.getByTestId('import-result-status'),
   };
 }
 
@@ -574,6 +624,44 @@ export function pickCalls(page: Page): Promise<number> {
   return page.evaluate(() => window.libraryApp.pickCalls());
 }
 
+/** 画面の中の、要素の位置と大きさ（CSS の px）。 */
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 要素の位置と大きさ。画面にない（表示されていない）要素は、位置が取れないので、失敗にする。 */
+export async function boxOf(locator: Locator): Promise<Box> {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error('要素が、画面にない（位置が取れない）');
+  return box;
+}
+
+export const centerX = (box: Box): number => box.x + box.width / 2;
+export const centerY = (box: Box): number => box.y + box.height / 2;
+
+/**
+ * ボタンを押して、ファイル選択を開いた回数が `expected` になるまで、押し直す。前の操作（ダイアログを開いている間）が
+ * 終わるまで、押しても、開かない（続けての押下は、1 回にまとめる）ので、「また開ける」を、状態で待つ。
+ */
+export async function pressUntilPicked(
+  page: Page,
+  button: Locator,
+  expected: number,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        await button.click();
+        return pickCalls(page);
+      },
+      { message: `［取り込む］を押して、ファイル選択を開いた回数が ${String(expected)} になる` },
+    )
+    .toBe(expected);
+}
+
 /** `true` なら、以降の `importBooks` を、1 回ごとに保留にする。 */
 export function holdImports(page: Page, hold: boolean): Promise<void> {
   return page.evaluate((next) => {
@@ -608,6 +696,58 @@ export function importOutsideScreen(page: Page, ...indices: number[]): Promise<v
   return page.evaluate((next) => {
     window.libraryApp.importThroughService(next);
   }, indices);
+}
+
+/**
+ * 蔵書から、本を 1 冊、取り除く（番号は、`libraryBookId` の番号）。蔵書の状態（`libraryStore`）を、読み直した結果と同じ形で入れ替える：
+ * 画面の外から蔵書が変わったときの、画面の動きを確かめるため。製品のコードは、通さない。
+ */
+export function removeBookFromStore(page: Page, bookIndex: number): Promise<void> {
+  return page.evaluate((id) => {
+    const state = window.libraryApp.mounted.stores.library.getState();
+    state.finishLoading(
+      state.books.filter((book) => book.id !== id),
+      state.progress,
+    );
+  }, libraryBookId(bookIndex));
+}
+
+/** `stubDismissImportResult` が返す、差し替えの操作盤。 */
+export interface DismissStub {
+  /** 差し替えてから、結果を消す操作（`dismissImportResult`）が呼ばれた回数。 */
+  calls(): Promise<number>;
+  /** もとの操作に戻す。 */
+  restore(): Promise<void>;
+}
+
+/**
+ * 結果（D-01）を消す操作（`libraryStore.dismissImportResult`）を、何もしない（呼ばれた回数を数えるだけの）ものに差し替える。
+ * 画面が、閉じる操作を、この操作だけに任せていること（ブラウザが勝手に閉じないこと）を確かめるため。製品のコードは、通さない。
+ */
+export async function stubDismissImportResult(page: Page): Promise<DismissStub> {
+  const handle = await page.evaluateHandle(() => {
+    const store = window.libraryApp.mounted.stores.library;
+    const original = store.getState().dismissImportResult;
+    const stub = {
+      calls: 0,
+      restore: () => {
+        store.setState({ dismissImportResult: original });
+      },
+    };
+    store.setState({
+      dismissImportResult: () => {
+        stub.calls += 1;
+      },
+    });
+    return stub;
+  });
+  return {
+    calls: () => handle.evaluate((stub) => stub.calls),
+    restore: () =>
+      handle.evaluate((stub) => {
+        stub.restore();
+      }),
+  };
 }
 
 /** 通知帯に入っている通知の種類（入った順）。通知帯の描画は M3-15 なので、ストアの中身を見る。 */

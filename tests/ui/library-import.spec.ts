@@ -4,6 +4,9 @@ import { contrastRatio, toCssRgb } from '../unit/support/contrast.ts';
 import { THEME_COLORS, THEMES } from '../unit/support/theme-values.ts';
 import {
   bootLibraryApp,
+  boxOf,
+  centerX,
+  centerY,
   failImportAt,
   holdImports,
   holdPick,
@@ -14,6 +17,7 @@ import {
   type LibraryBookSpec,
   noticeCodes,
   pickCalls,
+  pressUntilPicked,
   releaseImport,
   releaseLibraryLoad,
   releasePick,
@@ -90,22 +94,6 @@ const IMPORTABLE: LibraryBookSpec[] = [
   },
 ];
 
-interface Box {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box = await locator.boundingBox();
-  if (box === null) throw new Error('要素が、画面にない（位置が取れない）');
-  return box;
-}
-
-const centerX = (box: Box): number => box.x + box.width / 2;
-const centerY = (box: Box): number => box.y + box.height / 2;
-
 /** 先に作ったカードの並びの順で、本の番号を取る。 */
 function bookIdsOf(cards: Locator): Promise<(string | null)[]> {
   return cards.evaluateAll((elements) =>
@@ -128,22 +116,6 @@ async function startHeldImport(page: Page, ...indices: number[]): Promise<void> 
   await holdImports(page, true);
   await ui.importButton.click();
   await expect(ui.importProgress).toHaveText(`${String(indices.length)}冊中1冊目`);
-}
-
-/**
- * ボタンを押して、ファイル選択を開いた回数が `expected` になるまで、押し直す。前の操作（ダイアログを開いている間）が
- * 終わるまで、押しても、開かない（続けての押下は、1 回にまとめる）ので、「また開ける」を、状態で待つ。
- */
-async function pressUntilPicked(page: Page, button: Locator, expected: number): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        await button.click();
-        return pickCalls(page);
-      },
-      { message: `［取り込む］を押して、ファイル選択を開いた回数が ${String(expected)} になる` },
-    )
-    .toBe(expected);
 }
 
 test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
@@ -476,11 +448,15 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
     await expect(ui.importButton).not.toHaveAttribute('aria-disabled', 'true');
     await expect(ui.importButton).toHaveCSS('color', toCssRgb(THEME_COLORS.light.text));
     await expect(ui.importButton).toHaveCSS('cursor', 'pointer');
+    // 結果（D-01。M3-04b2）が開く。閉じると、フォーカスは、取り込みを始めた［取り込む］に戻る（取り込み中も、そのままだった）
+    await expect(ui.importResult).toBeVisible();
+    await ui.importResultClose.click();
+    await expect(ui.importResult).toHaveCount(0);
     await expect(ui.importButton).toBeFocused();
     await pressUntilPicked(page, ui.importButton, 2);
   });
 
-  test('画面の外（ドロップなど）で始まった取り込みの間も、Cmd+O と［取り込む］は開かず、BUSY の通知も出ない。終わると、また開ける @AC-33', async ({
+  test('画面の外（ドロップなど）で始まった取り込みの間も、Cmd+O と［取り込む］は開かず、BUSY の通知も出ない。終わって、結果を閉じると、また開ける @AC-33', async ({
     page,
   }) => {
     await bootLibraryApp(page, { books: [], importable: IMPORTABLE });
@@ -503,13 +479,18 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
     expect(await noticeCodes(page), 'BUSY の通知も出ない').toStrictEqual([]);
     await expect(ui.importProgress).toHaveText('2冊中1冊目');
 
-    // 終わると、押せる状態に戻り、開ける
+    // 終わると、押せる状態に戻る。結果（D-01）が開いている間は、`Cmd+O` も、開かない。閉じると、開ける
     await releaseImport(page);
     await expect(ui.importProgress).toHaveText('2冊中2冊目');
     await releaseImport(page);
     await expect(ui.importProgress).toHaveCount(0);
     await expect(ui.cards).toHaveCount(2);
+    await expect(ui.importResult).toBeVisible();
+    await page.keyboard.press('Meta+o');
+    expect(await pickCalls(page), '結果を開いている間は、開かない').toBe(0);
     expect(await noticeCodes(page)).toStrictEqual([]);
+    await ui.importResultClose.click();
+    await expect(ui.importResult).toHaveCount(0);
     await pressUntilPicked(page, ui.importButton, 1);
   });
 
@@ -563,7 +544,11 @@ test.describe('蔵書の画面の、取り込みの入口（M3-04b1）', () => {
     expect(await importCalls(page)).toBe(2);
     await expect(ui.importButton).not.toHaveAttribute('aria-disabled', 'true');
 
-    // また押せる
+    // そこまでの結果（D-01）が開く。閉じると、また押せる
+    await expect(ui.importResult).toBeVisible();
+    await expect(ui.importResultRows).toHaveCount(1);
+    await ui.importResultClose.click();
+    await expect(ui.importResult).toHaveCount(0);
     await setPick(page, { kind: 'cancel' });
     await pressUntilPicked(page, ui.importButton, 2);
   });

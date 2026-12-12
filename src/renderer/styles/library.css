@@ -1,5 +1,5 @@
 /*
- * S-01 蔵書の画面の配置と色（UI設計書§3.1・§4・§5、詳細設計書§11.8）。色は、`tokens.css` の変数
+ * S-01 蔵書の画面の配置と色（UI設計書§3.1・§3.5・§4・§5、詳細設計書§11.8）。色は、`tokens.css` の変数
  * （`var(--color-*)`）だけを使い、色の値を直接書かない（CLAUDE.md の必ず守ること10）。
  *
  * ツールバー（40px）と、一覧の領域（残り。縦にスクロールする）を、縦に並べる。カードは、幅 160px 以上で、できるだけ
@@ -18,6 +18,15 @@
  *   補足の色（`--color-text-sub`）に変えて、読める濃さを保つ。
  * - 進捗の棒の地を、`--color-border` にすること。進んだ分（`--color-accent`）との差が、3:1 に届かない。地は
  *   `--color-surface`、枠が `--color-border` で、進んだ分との差を確保する。
+ * - 取り込み結果（D-01）の後ろの覆いを、黒の半透明の固定色にすること。色を直接書くことになり、ライトやセピアでは、後ろの画面が、
+ *   テーマに合わない暗さで沈む。`--color-bg` を `color-mix` で薄めて、テーマの色のまま、後ろへ退かせる。
+ * - D-01 の幅を、480px に固定すること。狭いウインドウで、はみ出す。`max-width` で、左右に余白（24px）を残す。高さも同じ。
+ * - D-01 の全体をスクロールすること。見出しと［閉じる］が、行といっしょに流れて、見えなくなる。並びだけをスクロールする
+ *   （`overflow-y: auto`。スクロールする `flex` の子は、自動の最小の高さが 0 なので、中身の高さより縮められる）。
+ * - D-01 の見出し・行・［閉じる］に、`flex: none` を付けること。`overflow` が `visible` の `flex` の子は、自動の最小の高さが、
+ *   中身の高さなので、付けなくても、縮まない。
+ * - D-01 の文字の大きさを、ダイアログに書くこと。画面から受ける（`--font-size-ui`）値と、同じになる。
+ * - D-01 の閉じる操作を、ダイアログの外（覆い）を押すことにも付けること。結果を、見ないまま消す（UI設計書§3.5）。
  */
 
 .library-screen {
@@ -124,8 +133,9 @@
   outline-offset: 2px;
 }
 
-/* ［取り込む］（ツールバーと、0 冊の案内。同じ部品）。見た目は、［再試行］と同じ（M3-04b1） */
-.library-import {
+/* ［取り込む］（ツールバーと、0 冊の案内。同じ部品）と、D-01 の［閉じる］。見た目は、［再試行］と同じ（M3-04b1・M3-04b2） */
+.library-import,
+.import-result-close {
   padding: 4px 10px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
@@ -135,7 +145,8 @@
   cursor: pointer;
 }
 
-.library-import:focus {
+.library-import:focus,
+.import-result-close:focus {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
@@ -149,6 +160,78 @@
 /* 取り込み中の進行表示（ツールバーの［取り込む］の右。文字の大きさは、ツールバーから受ける） */
 .library-import-progress {
   color: var(--color-text-sub);
+}
+
+/*
+ * 取り込み結果（D-01。M3-04b2）：モーダルの `<dialog>`（`showModal()`）。上から、見出し、ファイルの並び、［閉じる］。
+ * 余白は、ウインドウの端から 24px（高さも幅も、その内に収める）。開いているときだけ、縦に並べる
+ * （`display` を、開いていないときまで変えると、閉じていても出る）。
+ */
+.import-result {
+  --import-result-margin: 24px;
+
+  box-sizing: border-box;
+  width: 480px;
+  max-width: calc(100% - var(--import-result-margin) * 2);
+  max-height: calc(100% - var(--import-result-margin) * 2);
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.import-result[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 後ろの画面：テーマの背景色を 70% に薄めて、覆う */
+.import-result::backdrop {
+  background-color: color-mix(in srgb, var(--color-bg) 70%, transparent);
+}
+
+.import-result-title {
+  margin: 0 0 12px;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+/* ファイルの並び：ここだけが、縦にスクロールする（長ければ、行は縮まず、並びがスクロールする） */
+.import-result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.import-result-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 長いファイル名は、折り返す（切れ目のない英数字も、横にあふれさせない） */
+.import-result-name,
+.import-result-status {
+  overflow-wrap: anywhere;
+}
+
+.import-result-status {
+  color: var(--color-text-sub);
+  font-size: var(--font-size-sub);
+}
+
+.import-result-row[data-status='rejected'] .import-result-status {
+  color: var(--color-danger);
+}
+
+.import-result-close {
+  align-self: flex-end;
+  margin-top: 16px;
 }
 
 /* カードの並び */
