@@ -5,12 +5,19 @@ export const CSP_HEADER_NAME = 'Content-Security-Policy';
 
 /**
  * アプリの文書（画面と本文）に付ける CSP（詳細設計§7.2）。1つ緩めると、本文のスクリプトが動く道が増える（CLAUDE.md 6）。
- * `style-src` の `'unsafe-inline'` は、書籍の CSS に必要（SP-05 で、なくても表示できるか確かめる）。
+ *
+ * `style-src` の `'unsafe-inline'` は、foliate-js が差し込む `<style>` と、本のインラインのスタイルに要る（SP-05 ⑨で、
+ * いまは外せないと確かめた）。`blob:` は、本の CSS を読み込む道。foliate-js が、本の CSS を `blob:` の URL の `<link>` にするので、
+ * 無いと本の CSS が止まる（SP-05 ⑤。M1-05f、#85。利用者に確かめて足した）。
+ *
+ * あえてやらなかったこと：`blob:` を、`style-src` 以外（特に `script-src`）へ足すこと。本の CSS を `<style>` に埋め込んで、
+ * `blob:` を足さずに済ませること（変換が大きい。`'unsafe-inline'` が元からあるので、`blob:` を足しても、本が使える書式の力は
+ * 増えない）。
  */
 export const APP_CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline' blob:",
   "img-src 'self' blob: data: app:",
   "font-src 'self' blob: data: app:",
   "connect-src 'self' app: blob:",

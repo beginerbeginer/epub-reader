@@ -8,20 +8,19 @@ import { expect, test } from './support/reader-app.ts';
 // （docs/06 §3 SP-01 の「併せて記録すること」、SP-05 ④のルビの分。テスト計画書§6「M1-01d」、詳細設計§7.1）。
 // F-04 を、確認用のページ（`app://ui/adapters/foliate/e2e-host.html`）で開き、ルビ5つを、本文のフレームの中で測る。
 //   ① ルビの表示：5つのすべてで、親文字と読みが期待どおり、`rt` が `ruby-text` として、空でない矩形で出て、`rp`（括弧）は出ない。
-//   ② 現状の記録：本の CSS が、CSP の `style-src` に止められ、縦書きにならない。`rt` は、親文字の上に出る。
-//   ③ 切り分け：本の CSS を `<style>` に写すと、縦書きになり、`rt` が親文字の右に出る。
-//   ④ 期待する失敗（`test.fail`）：本の CSS が、そのまま効いて、縦書きになり、`rt` が親文字の右に出る。
+//   ② 縦書きの配置：本の CSS が、そのまま効いて、縦書きになり、`rt` が親文字の右に出る。CSP の違反の報告は、出ない。
 //
 // ②で見つかったこと：F-04 の縦書き（`html` の `writing-mode`）は、本の CSS（`css/book.css`）にあり、foliate-js が
-// `blob:` の URL の `<link>` にするので、F-09 と同じ理由（SP-05 ⑤）で、いまの CSP に止められる。ルビの表示（①）は、
-// 本の CSS に頼らないので、止められても成り立つ。縦書きの配置（右）は、CSS が効いたときだけ成り立つ（③）。
-// CSP は CLAUDE.md 6 の守る設定なので、緩めるかどうかは利用者が決める（M1-05f、#85）。それまで、②の記録と、④の期待する失敗で残す。
-// #85 が通ったら、②を消し、④の `test.fail` を外す（外し忘れても、通ってしまえば、Playwright が失敗にする）。
+// `blob:` の URL の `<link>` にするので、`style-src` に `blob:` が無いと、F-09 と同じ理由（SP-05 ⑤）で、止められた。
+// ルビの表示（①）は、本の CSS に頼らないので、止められても成り立った。縦書きの配置（右）は、CSS が効いたときだけ成り立つ。
+// CSP は CLAUDE.md 6 の守る設定なので、利用者に確かめ、「足してよい」の回答を受けて、`style-src` に `blob:` を足した（M1-05f、#85）。
+// M1-01d の時点では、②を、現状の記録・切り分け（本の CSS を `<style>` に写す）・期待する失敗（`test.fail`）の3つに分けてあった。
 //
 // あえてやらなかったこと：
 // - 縦中横・段落の並び・進む向きの確認。エンジンの描画は、エンジン契約試験（SP-01 ①〜⑥）で確かめた。実際の画面での確認は、
 //   アダプタ（M3-06）のあとの M3-08・M3-09 の仕事。ここは、SP-05 ④に残っていたルビの分だけを、実Electronで確かめる。
-// - CSP を緩めて④を通すこと。緩めるかどうかは、利用者が決める（上のとおり）。切り分け（③）は、CSP が許す `<style>` の書き込みだけを使う。
+// - 本の CSS を `<style>` に写す切り分け。`blob:` を足す前は、CSP を変えずに、縦書きの配置が Electron の Chromium で動くことを確かめる
+//   唯一の道だった。いまは、本の CSS がそのまま効く②が、同じことを確かめる。写す切り分けは、本の CSS が効かない原因を、取り違えさせる。
 // - 本の CSS が止められたかどうかを、`<link>` の `sheet` で見ること。止められた `<link>` にも `sheet` は付き、読み出しが
 //   `SecurityError` になるだけで、null にならない（M1-05c で確かめた）。違反の報告（コンソールのエラー）と、描画の結果で見る。
 // - ルビの位置を、ピクセル数で断定すること。位置は、左右・上下の関係だけで見る。ピクセル数は、フォントで変わる。
@@ -37,7 +36,6 @@ const TOLERANCE = 1;
 
 /** 本文のフレームの中で、本の CSS が効いて縦書きになったときの `writing-mode`。 */
 const VERTICAL = 'vertical-rl';
-const HORIZONTAL = 'horizontal-tb';
 
 /** 試験データ F-04 の期待値のうち、この試験が使う部分（テスト計画書§3.8）。 */
 interface F04Expected {
@@ -92,14 +90,10 @@ interface FrameRange {
 interface FrameGlobals {
   readonly document: {
     readonly body: object;
-    readonly head: { append(element: object): void };
     getElementById(id: string): FrameElement | null;
     createRange(): FrameRange;
-    createElement(tag: string): { textContent: string };
-    querySelectorAll(selector: string): ArrayLike<{ readonly href: string }>;
   };
   getComputedStyle(element: object): { readonly display: string; readonly writingMode: string };
-  fetch(url: string): Promise<{ text(): Promise<string> }>;
 }
 
 /** ルビ（`<ruby id="…">`）を、本文のフレームの中で測る。 */
@@ -146,25 +140,6 @@ function baseTextRect(frame: Frame, id: string): Promise<Rect> {
     textRange.selectNodeContents(text);
     return JSON.parse(JSON.stringify(textRange.getBoundingClientRect())) as Rect;
   }, id);
-}
-
-/**
- * 本の CSS（blob: の URL の `<link>`）の中身を、同じ文書の `<style>` に写す。返すのは、写した数。
- * CSP が `style-src 'unsafe-inline'` を許すので、`<style>` の書き込みは止まらない。CSP を変えずに、本の CSS が効いたときの
- * 描画を調べるための切り分けで、アプリの動きを変えるものではない。sp05-book-display.spec.ts に同じものがある。
- * 3つ目の試験が使うようになったら、support/ に取り出す。
- */
-function copyBookStylesheets(frame: Frame): Promise<number> {
-  return frame.evaluate(async () => {
-    const page = globalThis as unknown as FrameGlobals;
-    const links = Array.from(page.document.querySelectorAll('link[rel="stylesheet"]'));
-    for (const link of links) {
-      const style = page.document.createElement('style');
-      style.textContent = await (await page.fetch(link.href)).text();
-      page.document.head.append(style);
-    }
-    return links.length;
-  });
 }
 
 /** 矩形が、空でない（幅も高さもある）。 */
@@ -298,7 +273,7 @@ test.describe('SP-01 ⑦ 実Electronでの F-04 のルビの表示（確認用�
     }
   });
 
-  test('② 現状の記録：本の CSS が CSP の style-src に止められ、縦書きにならない。rt は、親文字の上に出る', async ({
+  test('② 縦書きの配置：本の CSS が、そのまま効いて、縦書きになり、rt が親文字の右に出る。CSP の違反の報告は出ない', async ({
     launchReaderApp,
   }) => {
     const expected = await readExpected<F04Expected>('F-04');
@@ -309,62 +284,17 @@ test.describe('SP-01 ⑦ 実Electronでの F-04 のルビの表示（確認用�
     const frame = await frameOfRuby(reader.window, expected, ruby);
 
     await expect
-      .poll(() => log.count(/Content Security Policy/i), {
-        message: 'CSP の違反の報告が、コンソールに出る',
-      })
-      .toBeGreaterThan(0);
-    // 止まったのは、本の CSS の1つだけ（第1章の `<link>`）。ほかの読み込みは、止まっていない
-    const violations = log.texts().filter((text) => /Content Security Policy/i.test(text));
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toContain('blob:');
-    expect(violations[0]).toContain('style-src');
-
-    const measure = await measureRuby(frame, ruby.id);
-    expect(measure.writingMode, '縦書きにならない').toBe(HORIZONTAL);
-    expect(isAboveBase(measure), 'rt は、親文字の上にある（横書きの配置）').toBe(true);
-    expect(isRightOfBase(measure), 'rt は、親文字の右にない').toBe(false);
-  });
-
-  test('③ 切り分け：本の CSS を <style> に写すと、縦書きになり、rt が親文字の右に出る', async ({
-    launchReaderApp,
-  }) => {
-    const expected = await readExpected<F04Expected>('F-04');
-    const ruby = firstRuby(expected);
-    const reader = await launchReaderApp();
-    await openBookInHost(reader, generatedBook('F-04'));
-    const frame = await frameOfRuby(reader.window, expected, ruby);
-
-    // F-04 は、CSS を1つだけ読み込む
-    expect(await copyBookStylesheets(frame), '写した CSS の数').toBe(1);
-
-    await expect
       .poll(async () => (await measureRuby(frame, ruby.id)).writingMode, {
-        message: '写した CSS が効いて、本文ルートが縦書きになる',
+        message: '本の CSS が効いて、本文ルートが縦書きになる',
       })
       .toBe(VERTICAL);
     const measure = await measureRuby(frame, ruby.id);
     expect(isRightOfBase(measure), 'rt は、親文字の右にある（縦書きの配置）').toBe(true);
     expect(isAboveBase(measure), 'rt は、親文字の上にない').toBe(false);
-  });
-
-  test('④ 期待する失敗：本の CSS が、そのまま効いて、縦書きになり、rt が親文字の右に出る（M1-05f、#85 が通す）', async ({
-    launchReaderApp,
-  }) => {
-    test.fail(
-      true,
-      '本の CSS が CSP の style-src に止められる。利用者の判断のあと、M1-05f（#85）が通す',
-    );
-    const expected = await readExpected<F04Expected>('F-04');
-    const ruby = firstRuby(expected);
-    const reader = await launchReaderApp();
-    await openBookInHost(reader, generatedBook('F-04'));
-    const frame = await frameOfRuby(reader.window, expected, ruby);
-
-    await expect
-      .poll(async () => (await measureRuby(frame, ruby.id)).writingMode, {
-        message: '本の CSS が効いて、本文ルートが縦書きになる',
-      })
-      .toBe(VERTICAL);
-    expect(isRightOfBase(await measureRuby(frame, ruby.id)), 'rt は、親文字の右にある').toBe(true);
+    // 数えるのは、縦書きになると分かってから。本の CSS の読み込みが止められていれば、縦書きにならず、ここへ来ない
+    expect(
+      log.texts().filter((message) => /Content Security Policy/i.test(message)),
+      'CSP の違反の報告',
+    ).toEqual([]);
   });
 });

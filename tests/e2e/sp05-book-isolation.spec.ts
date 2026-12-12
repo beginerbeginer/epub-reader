@@ -17,6 +17,8 @@ import { expect, PLATFORM_ARGS, test, type ReaderApp } from './support/reader-ap
 //      main の遮断（通信・遷移・新規窓）が、受け口へ届く前に止める。main が止めた記録（reader.security）で確かめる。
 //   ③ 本物の経路（app://book → foliate-js → blob: の iframe）：何も動かず、何も届かない。止めたもの（CSP、sandbox）が出す
 //      コンソールの報告を、「攻撃が試みられ、止められた」ことの印として、待つ。待ち時間では待たない。
+//      第2章の外部のフォント（本の CSS の `@font-face`）は、M1-05f（#85）で、`style-src` に `blob:` を足して、本の CSS が
+//      止められなくなってから確かめられる（それまでは、本の CSS 自体が止められ、フォントの宣言まで読まれなかった）。
 //
 // あえてやらなかったこと：
 //   ・③で、攻撃ごとに「どの層（CSP・sandbox・main）が止めたか」を、1つに決めて確かめること。本物の経路では、CSP や sandbox が、
@@ -27,8 +29,6 @@ import { expect, PLATFORM_ARGS, test, type ReaderApp } from './support/reader-ap
 //     通知・位置情報の要求で、拒否を確かめる。
 //   ・preconnect を、受け口への接続として観測すること。守りのない Chromium（ヘッドレス）でも、接続として現れなかった。
 //     守りのある側は、「要求が0件、接続も0件」で確かめ、対照の宛先の一覧からは、preconnect を外した（requestedBy）。
-//   ・本物の経路での、外部のフォント（font.woff2）の確認。本の CSS 自体が、CSP の style-src に止められ、フォントの宣言まで
-//     読まれない（M1-05c）。#85 の判断のあとで足す。対照と、CSP のない窓では、確かめてある。
 //   ・守りを緩めた変異（CSP・通信の遮断・権限・遷移の拒否を外す変異）で、試験の感度を確かめること。CLAUDE.md の6が、
 //     試験を通すためでなくても、緩めることを禁じている。代わりに、同じ検査（目印・受け口・main の記録）が、①の対照と②の窓で、
 //     実際に攻撃を捉えることを示し、③の「何も起きない」が、見逃しではないことの根拠にした。
@@ -608,6 +608,11 @@ test.describe('SP-05 悪意のある本の封じ込め @spike', () => {
           log,
           '外部の音声',
           new RegExp(`Loading media from\\s+'${origin}/f10/audio.mp3' violates`),
+        );
+        await expectReported(
+          log,
+          '外部のフォント（本の CSS の @font-face。本の CSS は、読み込まれている）',
+          new RegExp(`Loading the font '${origin}/f10/font.woff2' violates`),
         );
         await expectReported(
           log,
