@@ -2,18 +2,19 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Locator, type Page, test } from '@playwright/test';
 import { parseHex, toCssRgb } from '../unit/support/contrast.ts';
 import { THEME_COLORS, THEMES } from '../unit/support/theme-values.ts';
-import type { ImportOutcome, ImportRejectReason } from '../../src/shared/types/import.ts';
+import type { ImportRejectReason } from '../../src/shared/types/import.ts';
 import {
   boxOf,
   bootLibraryApp,
   centerX,
   centerY,
+  expectRows,
   failImportAt,
   type LibraryBookSpec,
   type LibraryImportOutcomeSpec,
-  type LibraryLocators,
   libraryLocators,
   noticeCodes,
+  parseComputedColor,
   pickCalls,
   pressUntilPicked,
   removeBookFromStore,
@@ -113,38 +114,6 @@ function duplicates(count: number): LibraryImportOutcomeSpec[] {
   }));
 }
 
-/** 並んだ行の、ファイル名・結果の文言・`data-status`・`data-reject-reason` を確かめる。 */
-interface ExpectedRow {
-  fileName: string;
-  message: string;
-  status: ImportOutcome['status'];
-  reason?: ImportRejectReason;
-}
-
-async function expectRows(ui: LibraryLocators, expected: readonly ExpectedRow[]): Promise<void> {
-  await expect(ui.importResultRows).toHaveCount(expected.length);
-  for (const [index, row] of expected.entries()) {
-    const locator = ui.importResultRows.nth(index);
-    const parts = resultRowParts(locator);
-    await expect(parts.name, `${String(index)} 行目のファイル名`).toHaveText(row.fileName);
-    await expect(parts.status, `${String(index)} 行目の結果`).toHaveText(row.message);
-    await expect(locator, `${String(index)} 行目の data-status`).toHaveAttribute(
-      'data-status',
-      row.status,
-    );
-    if (row.reason === undefined) {
-      await expect(locator, `${String(index)} 行目の data-reject-reason`).not.toHaveAttribute(
-        'data-reject-reason',
-      );
-    } else {
-      await expect(locator, `${String(index)} 行目の data-reject-reason`).toHaveAttribute(
-        'data-reject-reason',
-        row.reason,
-      );
-    }
-  }
-}
-
 /** ツールバーの［取り込む］を、マウスで押して、結果（D-01）が開くまで待つ。 */
 async function importWithMouse(page: Page, ...indices: number[]): Promise<void> {
   const ui = libraryLocators(page);
@@ -161,25 +130,6 @@ function focusPlace(page: Page): Promise<string> {
     if (active.closest('[data-testid="import-result"]') !== null) return 'ダイアログの中';
     return `外：${active.getAttribute('data-testid') ?? active.tagName}`;
   });
-}
-
-/** `rgba(r, g, b, a)` か `color(srgb r g b / a)` の計算済みの色を、0〜255 の 3 つと、アルファに分ける。 */
-function parseComputedColor(value: string): { rgb: number[]; alpha: number } {
-  const srgb = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/.exec(value);
-  if (srgb !== null) {
-    return {
-      rgb: [srgb[1], srgb[2], srgb[3]].map((channel) => Math.round(Number(channel) * 255)),
-      alpha: srgb[4] === undefined ? 1 : Number(srgb[4]),
-    };
-  }
-  const legacy = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(value);
-  if (legacy !== null) {
-    return {
-      rgb: [legacy[1], legacy[2], legacy[3]].map(Number),
-      alpha: legacy[4] === undefined ? 1 : Number(legacy[4]),
-    };
-  }
-  throw new Error(`読めない色の形：${value}`);
 }
 
 test.describe('取り込み結果（D-01）（M3-04b2）', () => {
