@@ -1136,11 +1136,19 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 呼ぶたびに、今の状態を見る：`pending` のあとで `open` になると、使える。`open` のあとで `unavailable` になる状態は、本番では起きない（開く処理は 1 回）が、失敗を返す。
   - 開けなかったとき（`unavailable`）：`IO`・`SCHEMA_UNKNOWN`・`DISK_FULL`・`PERMISSION_DENIED` が、`detail`・`rejectReason` も含めて、そのまま返る。返す失敗は写しで、受け取った側が書き換えても、次の呼び出しの結果は変わらない。
   - 索引への書き込みは、有効世代の `library.json` に届く（作業領域や、データフォルダの根ではない）。
-- **`tests/main/ipc-library-handlers.test.ts`（新規、MT）：** `library:load`。束は、試験が差し込む。
+- **`tests/main/ipc-library-handlers.test.ts`（新規、MT）：** `library:load` と、`library:markOpened`（M2-10c）。束は、試験が差し込む。
   - 使えないとき：束の失敗が、そのまま返る。
   - 索引の本を、並びのまま返す。空の蔵書は、空の配列。
   - 索引が変わったあと（`store.transact` で本を足したあと）の呼び出しは、新しい索引を返す（呼ぶたびに読む）。
   - 返した配列を書き換えても、索引は変わらない。
+  - **`library:markOpened`（M2-10c）：** 索引は本物（`createLibraryStore`）を、一時フォルダの有効世代に置き、`library.json` の中身で確かめる。
+    - 使えないとき：束の失敗が、そのまま返り、`library.json` に触れない。
+    - 蔵書にない本：`NOT_FOUND`（`detail` は `BOOK_NOT_IN_LIBRARY`）。索引（メモリ）も、`library.json` も、変わらない。
+      失敗の値は、呼ぶたびに新しい（受け取った側が `detail` を書き換えても、次の呼び出しの結果に響かない）。
+    - その本の `lastOpenedAt` だけが `at` に変わる（メモリの索引と、`library.json` の両方）。ほかの項目・ほかの本・並びは、変わらない。成功は `ok(undefined)`。一時ファイルが残らない。
+    - すでに値のある本は、新しい `at` に置き換わる（`null` → 値 → 別の値）。同じ値の再送は、成功で、結果は同じ。いまより古い `at` でも、置き換わる。
+    - 索引の更新が、直列になる：取り込み（`store.transact`）の途中で呼ぶと、その終わりまで待ち、足された本を残したまま、変わる。削除（`store.transact`）の途中で呼ぶと、その終わりまで待ち、削除されたあとの索引で確かめる（`NOT_FOUND`。削除された本は、戻らない）。2 つの本を同時に呼んでも、両方が変わる（片方が、もう一方を、上書きして消さない）。同じ本を同時に 2 回呼ぶと、あとの `at` が残る。
+    - 書き込みに失敗したとき（`ENOSPC` で `library.json` の置き換えが失敗）：`DISK_FULL`。索引（メモリ）も `library.json` も、変わらない。失敗は 1 回だけで、同じ呼び出しを、もう一度すると、成功する（キューが詰まらない）。
 - **`tests/main/ipc-import-handlers.test.ts`（新規、MT）：** 取り込みの 3 経路。token の登録簿は本物（時計と乱数は固定）、ダイアログは、結果を返す偽物、`importBooks` は、呼ばれた引数を記録して結果を返す偽物（つないだ流れの試験だけ、本物）。
   - `import:pick`：使えないときは、束の失敗を返し、ダイアログを開かず、token を発行しない。取り消された、または 0 件が選ばれたときは `CANCELLED`（token を発行しない）。選ばれたファイルごとに、選んだ順に token を発行する。返す値の文字列に、パスもファイル名も入らない。発行した token は、用途 `import` だけで消費でき、`restore`・`backup-save`・`markdown-save` では消費できない。
   - `import:fromPaths`：使えないときは、束の失敗を返し、token を発行しない。パスごとに、渡された順に token を発行する。
@@ -1277,7 +1285,7 @@ IPC の受け口（詳細設計§6.5）を、`src/main/index.ts` で、起動の
   - 蔵書にない本（形は正しい `bookId`）への 6 経路の呼び出しは、すべて `NOT_FOUND`（`detail` は `BOOK_NOT_IN_LIBRARY`）。経路がつながっていないときの `IO`（「ハンドラがない」）と区別できる。`userdata/` に何も書かれず、main の例外の記録（`reader.ipc.errors()`）は空。
   - ダイアログで選んだ EPUB（F-03）を取り込むと、`userdata:load` は空の読書データ（位置なし・しおりなし・ハイライトなし）を返す。位置・しおり・ハイライトを保存すると、読み直した値と `userdata/<bookId>.json` の両方に出る。しおり・ハイライトを削除すると（もう 1 回呼んでも成功する）、位置だけが残る。`userdata/` には、`<bookId>.json` だけが残る（一時ファイルがない）。
   - 実 Electron で、再起動をまたぐ保存と、地点での強制終了を確かめる試験は、M2-10d（#248）。
-- **ここでは確かめないこと：** 設定の保存（M2-10a）、`library:markOpened`（M2-10c）、実 Electron の再起動をまたぐ保存と強制終了（M2-10d）、画面からの保存（M3-12b）、削除との競合（M2-09）、電源断（NFR-09 の対象外）。
+- **ここでは確かめないこと：** 設定の保存（M2-10a）、`library:markOpened`（M2-10c。§5.30 の `ipc-library-handlers.test.ts`）、実 Electron の再起動をまたぐ保存と強制終了（M2-10d）、画面からの保存（M3-12b）、削除との競合（M2-09）、電源断（NFR-09 の対象外）。
 
 ### 5.37 取り込みの入口の試験（M3-04b1）
 

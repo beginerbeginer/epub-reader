@@ -4,6 +4,7 @@ import type { AppError } from '../../shared/types/errors.ts';
 import type { BookId } from '../../shared/types/ids.ts';
 import type { DataSessionSource } from '../storage/data-session.ts';
 import type { UserDataStore } from '../storage/userdata-store.ts';
+import { notInLibrary } from './not-in-library.ts';
 import type { IpcHandlers } from './register.ts';
 
 // 読書データの 6 経路（`userdata:*`）の処理（詳細設計§6.5「読書データの経路の処理」。M2-10b）。Electron に依存しない。
@@ -16,9 +17,6 @@ import type { IpcHandlers } from './register.ts';
 // - 書き手が返す値の複製。書き手は、呼ぶたびに、読んで作った新しい値を返す。
 // - 書き込みの成功を、画面に先に返して、あとで書くこと。成功は、置き換えが済んだことを表す（NFR-09。画面が「保存した」と
 //   表示してよいのは、強制終了のあとも残る、確定のあと）。
-
-/** 蔵書の索引にない本への呼び出しの失敗（§5.2 の契約）。受け取った側が書き換えても、次の結果に響かないよう、呼ぶたびに作る。 */
-const notInLibrary = (): AppError => ({ code: 'NOT_FOUND', detail: 'BOOK_NOT_IN_LIBRARY' });
 
 export type UserDataChannel =
   | 'userdata:load'
