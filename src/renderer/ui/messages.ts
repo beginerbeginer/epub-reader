@@ -16,6 +16,7 @@ export const LIBRARY_MESSAGES = {
   loadFailed: '蔵書を読み込めませんでした',
   retry: '再試行',
   importButton: '取り込む',
+  dropHere: 'ドロップして取り込む',
 } as const;
 
 /** 保存形式の版が新しいとき（`SCHEMA_UNKNOWN`）の案内（UI設計書§8）。 */

@@ -43,9 +43,15 @@ import { APP_UNDER_TEST } from './reader-app.ts';
 // - 時計（`Ports.clock`）の日時（`now`・`setNow`）。最終閲覧日時を、決めた日時で確かめる。
 // - 保存先の `markOpened` の失敗（`failMarkOpened`）と、渡された本の ID・日時の記録（`markOpenedAsked`）。`bookUrl` を
 //   問い合わせた本の ID の記録（`bookUrlAsked`。開いた本を確かめる）。偽エンジンの `open` が呼ばれた回数（`engineOpenCalls`）。
+// ドロップの枠の試験（M3-04b3。テスト計画書§5.42）のために、足したもの：
+// - ドラッグのイベント（`dragenter`・`dragover`・`dragleave`・`drop`）1 回分を、画面の要素へ送る仕掛け（`drag`）。本物の OS の
+//   ドラッグは使えないので、ページの中で、`DataTransfer` に `File` を入れて作る。`File` の名前は、取り込める本の識別子（token）。
+//   メモリ用の `fromDroppedFiles` が、名前をそのまま識別子にするので、`setPick` と同じ番号の本が取り込まれる。
+// - `fromDroppedFiles` の呼び出しの回数・渡された名前の記録・保留（`pickEpubs` と同じ門）。
 // あえてやらなかったこと：
 // - 本物のエンジン（foliate-js）と合成EPUBで開くこと。本文の表示は、読書の画面の試験（reader-*.spec.ts）が確かめる。ここで
 //   確かめるのは、蔵書のカードと、読書の画面の切り替え・並びの更新で、本文は要らない。
+// - メモリ用のポートの `fromDroppedFiles` に、試験のためだけの仕組み（記録・保留）を足すこと。この足場が、ページの中で包む。
 
 /** Vite の root（src/renderer）から見た、アプリの部品の場所。 */
 const APP_URL = '/ui/app.tsx';
@@ -103,6 +109,30 @@ export interface LibraryBootOptions {
 /** ファイル選択のダイアログ（`pickEpubs`）が返す結果。`cancel`：取り消し。`sources`：選んだ、取り込める本の番号（`importable` の添字）。 */
 export type PickResult = { kind: 'cancel' } | { kind: 'sources'; indices: number[] };
 
+/** ドラッグのイベントの種類（M3-04b3）。 */
+export type DragType = 'dragstart' | 'dragenter' | 'dragover' | 'dragleave' | 'drop';
+
+/**
+ * ドラッグが運ぶ中身（M3-04b3）。`files`：取り込める本のファイル（`setPick` と同じ番号。`File` の名前が識別子になる）。`text`：文字列。
+ * `link`：リンク。`empty-files`：種類は「ファイル」だが、ファイルは 0 件。
+ */
+export type DragPayload =
+  | { kind: 'files'; indices: number[] }
+  | { kind: 'text' }
+  | { kind: 'link' }
+  | { kind: 'empty-files' };
+
+/** ドラッグのイベントを送る先（M3-04b3）。`screen`：蔵書の画面の一番外の要素。`page`：試験のアプリの外（ページの `body`）。`selector`：試験のアプリの中の要素（CSS セレクタ）。 */
+export type DragTarget = 'screen' | 'page' | { selector: string };
+
+/** ドラッグのイベントを送ったあとの様子（M3-04b3）。 */
+export interface DragResult {
+  /** アプリが、ブラウザの既定の動き（落としたファイルを開くなど）を止めたか。 */
+  defaultPrevented: boolean;
+  /** アプリが、カーソルの示す動きとして決めた値（`copy`・`none` など）。アプリが何も決めなかったときは `null`。 */
+  dropEffect: string | null;
+}
+
 /** `window` まで届いた、矢印キーと Home の keydown 1 回分（アプリの処理のあとの様子）。 */
 export interface KeydownRecord {
   key: string;
@@ -158,6 +188,16 @@ export interface LibraryAppHandle {
   markOpenedAsked: () => { bookId: string; at: string }[];
   /** 保存先に `bookUrl` を問い合わせた、本の ID（問い合わせた順。本を開くたびに 1 回。M3-03d）。 */
   bookUrlAsked: () => string[];
+  /** `fromDroppedFiles`（ドロップされたファイルを、識別子に変える）が呼ばれた回数（保留の間も数える。M3-04b3）。 */
+  dropCalls: () => number;
+  /** `fromDroppedFiles` に渡された、ファイルの名前（呼ばれた順。1 回の呼び出しが、1 つの配列。M3-04b3）。 */
+  droppedNames: () => string[][];
+  /** `true` なら、以降の `fromDroppedFiles` を、`releaseDrop` が呼ばれるまで保留にする。`false` で、保留の分も、すべて進める（M3-04b3）。 */
+  holdDrops: (hold: boolean) => void;
+  /** 保留にした `fromDroppedFiles` を、先頭から 1 つ進める。保留がまだなければ、1 回分を取っておく（M3-04b3）。 */
+  releaseDrop: () => void;
+  /** ドラッグのイベント 1 回分を、`target` へ送る。送ったあとの様子を返す（M3-04b3）。 */
+  drag: (type: DragType, payload: DragPayload, target: DragTarget) => DragResult;
 }
 
 declare global {
@@ -343,6 +383,9 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
         release = resolve;
       })
     : null;
+  const dropGate = createGate();
+  let dropCalls = 0;
+  const droppedNames: string[][] = [];
   const file: FilePort = {
     ...memoryPorts.file,
     pickEpubs: async () => {
@@ -359,6 +402,12 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
               })),
             };
       return result;
+    },
+    fromDroppedFiles: async (files) => {
+      dropCalls += 1;
+      droppedNames.push(files.map((dropped) => dropped.name));
+      await dropGate.pass();
+      return memoryPorts.file.fromDroppedFiles(files);
     },
   };
   const ports: Ports = {
@@ -494,6 +543,53 @@ async function installLibraryApp(args: InstallArguments): Promise<void> {
     },
     markOpenedAsked: () => markOpenedAsked,
     bookUrlAsked: () => bookUrlAsked,
+    dropCalls: () => dropCalls,
+    droppedNames: () => droppedNames,
+    holdDrops: (hold) => {
+      dropGate.hold(hold);
+    },
+    releaseDrop: () => {
+      dropGate.release();
+    },
+    drag: (type, payload, target) => {
+      const root = document.querySelector(`[data-testid="${args.containerTestId}"]`);
+      if (root === null) throw new Error('試験のアプリの入れ物が、ページにない');
+      const element =
+        target === 'page'
+          ? document.body
+          : root.querySelector(
+              target === 'screen' ? '[data-testid="library-screen"]' : target.selector,
+            );
+      if (element === null) throw new Error('ドラッグを送る先の要素が、画面にない');
+      const transfer = new DataTransfer();
+      // 手で作った `DataTransfer` は、ドラッグ用ではないので、`dropEffect` を決めても、ブラウザが捨てる。アプリが決めた値を、
+      // 自分で受け取る（何も決めなかったときは `null`）
+      let dropEffect: string | null = null;
+      Object.defineProperty(transfer, 'dropEffect', {
+        configurable: true,
+        get: () => dropEffect ?? 'none',
+        set: (value: string) => {
+          dropEffect = value;
+        },
+      });
+      if (payload.kind === 'files') {
+        for (const index of payload.indices) transfer.items.add(new File(['x'], tokenOf(index)));
+      } else if (payload.kind === 'text') {
+        transfer.setData('text/plain', 'ドラッグした文字列');
+      } else if (payload.kind === 'link') {
+        transfer.setData('text/uri-list', 'https://example.com/');
+      } else {
+        // 種類は「ファイル」だが、ファイルは 0 件（`DataTransfer` を作っただけでは、種類に `Files` が入らない）
+        Object.defineProperty(transfer, 'types', { value: ['Files'] });
+      }
+      const event = new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+      });
+      element.dispatchEvent(event);
+      return { defaultPrevented: event.defaultPrevented, dropEffect };
+    },
   };
 }
 
@@ -555,6 +651,12 @@ export interface LibraryLocators {
   importResultList: Locator;
   importResultRows: Locator;
   importResultClose: Locator;
+  /** ドロップの枠の覆い（M3-04b3）。ファイルのドラッグを受けているときだけ、ある。 */
+  dropZone: Locator;
+  /** 覆いの中の、点線の枠。 */
+  dropZoneFrame: Locator;
+  /** 点線の枠の中の文言「ドロップして取り込む」。 */
+  dropZoneMessage: Locator;
 }
 
 export function libraryLocators(page: Page): LibraryLocators {
@@ -580,6 +682,9 @@ export function libraryLocators(page: Page): LibraryLocators {
     importResultList: root.getByTestId('import-result-list'),
     importResultRows: root.getByTestId('import-result-row'),
     importResultClose: root.getByTestId('import-result-close'),
+    dropZone: root.getByTestId('drop-zone'),
+    dropZoneFrame: root.getByTestId('drop-zone-frame'),
+    dropZoneMessage: root.getByTestId('drop-zone-message'),
   };
 }
 
@@ -836,6 +941,60 @@ export async function stubDismissImportResult(page: Page): Promise<DismissStub> 
   };
 }
 
+/** 並んだ行の、ファイル名・結果の文言・`data-status`・`data-reject-reason` を確かめる。 */
+export interface ExpectedRow {
+  fileName: string;
+  message: string;
+  status: ImportOutcome['status'];
+  reason?: ImportRejectReason;
+}
+
+export async function expectRows(
+  ui: LibraryLocators,
+  expected: readonly ExpectedRow[],
+): Promise<void> {
+  await expect(ui.importResultRows).toHaveCount(expected.length);
+  for (const [index, row] of expected.entries()) {
+    const locator = ui.importResultRows.nth(index);
+    const parts = resultRowParts(locator);
+    await expect(parts.name, `${String(index)} 行目のファイル名`).toHaveText(row.fileName);
+    await expect(parts.status, `${String(index)} 行目の結果`).toHaveText(row.message);
+    await expect(locator, `${String(index)} 行目の data-status`).toHaveAttribute(
+      'data-status',
+      row.status,
+    );
+    if (row.reason === undefined) {
+      await expect(locator, `${String(index)} 行目の data-reject-reason`).not.toHaveAttribute(
+        'data-reject-reason',
+      );
+    } else {
+      await expect(locator, `${String(index)} 行目の data-reject-reason`).toHaveAttribute(
+        'data-reject-reason',
+        row.reason,
+      );
+    }
+  }
+}
+
+/** `rgba(r, g, b, a)` か `color(srgb r g b / a)` の計算済みの色を、0〜255 の 3 つと、アルファに分ける。 */
+export function parseComputedColor(value: string): { rgb: number[]; alpha: number } {
+  const srgb = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/.exec(value);
+  if (srgb !== null) {
+    return {
+      rgb: [srgb[1], srgb[2], srgb[3]].map((channel) => Math.round(Number(channel) * 255)),
+      alpha: srgb[4] === undefined ? 1 : Number(srgb[4]),
+    };
+  }
+  const legacy = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(value);
+  if (legacy !== null) {
+    return {
+      rgb: [legacy[1], legacy[2], legacy[3]].map(Number),
+      alpha: legacy[4] === undefined ? 1 : Number(legacy[4]),
+    };
+  }
+  throw new Error(`読めない色の形：${value}`);
+}
+
 /** 通知帯に入っている通知の種類（入った順）。通知帯の描画は M3-15 なので、ストアの中身を見る。 */
 export function noticeCodes(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -884,4 +1043,48 @@ export function markOpenedAsked(page: Page): Promise<{ bookId: string; at: strin
 /** 保存先に `bookUrl` を問い合わせた本の ID（問い合わせた順。本を開くたびに 1 回）。 */
 export function bookUrlAskedBookIds(page: Page): Promise<string[]> {
   return page.evaluate(() => window.libraryApp.bookUrlAsked());
+}
+
+/** ドロップしたファイルの名前（`fromDroppedFiles` に渡る名前）。`setPick` の番号の本の識別子（ページの中の `tokenOf` と同じ）。 */
+export function droppedFileName(index: number): string {
+  return index.toString(16).padStart(32, '0');
+}
+
+/** ドラッグのイベント 1 回分を、`target`（省略は、蔵書の画面）へ送る。送ったあとの様子を返す。 */
+export function drag(
+  page: Page,
+  type: DragType,
+  payload: DragPayload,
+  target: DragTarget = 'screen',
+): Promise<DragResult> {
+  return page.evaluate(
+    ([nextType, nextPayload, nextTarget]) => {
+      return window.libraryApp.drag(nextType, nextPayload, nextTarget);
+    },
+    [type, payload, target] as const,
+  );
+}
+
+/** `fromDroppedFiles` が呼ばれた回数（保留の間も数える）。 */
+export function dropCalls(page: Page): Promise<number> {
+  return page.evaluate(() => window.libraryApp.dropCalls());
+}
+
+/** `fromDroppedFiles` に渡された、ファイルの名前（呼ばれた順。1 回の呼び出しが、1 つの配列）。 */
+export function droppedNames(page: Page): Promise<string[][]> {
+  return page.evaluate(() => window.libraryApp.droppedNames());
+}
+
+/** `true` なら、以降の `fromDroppedFiles` を保留にする（ドロップを受け取っている間を作る）。 */
+export function holdDrops(page: Page, hold: boolean): Promise<void> {
+  return page.evaluate((next) => {
+    window.libraryApp.holdDrops(next);
+  }, hold);
+}
+
+/** 保留にした `fromDroppedFiles` を、1 つ進める。呼ばれる前でも、1 回分を取っておく。 */
+export function releaseDrop(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    window.libraryApp.releaseDrop();
+  });
 }

@@ -1,15 +1,17 @@
 import { expect, type Locator, type Page, test, type TestInfo } from '@playwright/test';
 import type { Theme } from '../../src/shared/types/settings.ts';
-import { toCssRgb } from '../unit/support/contrast.ts';
+import { parseHex, toCssRgb } from '../unit/support/contrast.ts';
 import { THEME_COLORS } from '../unit/support/theme-values.ts';
 import {
   bootLibraryApp,
   cardParts,
+  drag,
   holdImports,
   type LibraryBookSpec,
   libraryBookId,
   type LibraryImportOutcomeSpec,
   libraryLocators,
+  parseComputedColor,
   releaseImport,
   resultRowParts,
   setPick,
@@ -25,6 +27,8 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 //   `library-importing-dark.png`。ツールバーの［取り込む］は、0 冊・5 冊の画像にも写る（0 冊の画像には、案内の［取り込む］も写る）。
 // - 取り込み結果（M3-04b2）：取り込みが終わって、結果のダイアログ（D-01）が、取り込めた 1 冊・すでにある 1 冊・DRM で取り込めない
 //   1 冊の 3 件を出す。後ろは、取り込んだ 1 冊が加わった 6 冊の一覧（覆いで薄くなる）。ダークだけ。`import-result-dark.png`。
+// - ドラッグ中（M3-04b3）：5 冊の一覧の上に、ファイルのドラッグの枠（ウインドウ全体の覆い、縁から 12px 内側の点線の枠、中央の
+//   「ドロップして取り込む」）が出る。ダークだけ。`library-dragging-dark.png`。
 //
 // 基準画像（tests/ui/__screenshots__/）は、手元で作らない。CI の専用ジョブ（Update snapshots）が、macOS で作る
 // （テスト計画書§5.2）。手元の Linux では、基準画像が無いので、最後の画像の比較だけが落ちる。
@@ -50,6 +54,8 @@ import { expectOnlyTestHostFonts, forceTestFonts } from './support/vrt-fonts.ts'
 //   そのぶん増える。
 // - 結果のダイアログの、行が多いときのスクロールや、長いファイル名の折り返しを、画像にすること。これも UI試験の担当
 //   （位置と大きさ）。画像は、いちばんよくある形（3 件）の、見た目の一式。
+// - ドラッグ中の画像を、ライトとセピアでも撮ること。色の変数の取り違えは、UI試験（library-drop.spec.ts）が、3 つのテーマの
+//   計算済みスタイルと、覆いの色まで、確かめている。
 // - 試験の題名を、ループで作ること。題名が文字列の定数でないと、タグ（@AC-xx）を読めない（pnpm check:trace）。
 
 /** ツールバーの高さ（px）と、下の枠の太さ。UI設計書§3.1。 */
@@ -181,6 +187,20 @@ const RESULT_OUTCOMES: LibraryImportOutcomeSpec[] = [
 ];
 /** 結果のダイアログの 3 件：取り込める本（`IMPORTABLE` の 0 番）、すでにある本（3 番）、取り込めない本（4 番）。 */
 const RESULT_PICK = [0, 3, 4];
+
+/** ドラッグ中の枠（M3-04b3。UI設計書§3.1）：縁からの距離、線の太さ、角の丸み。文言の入れ物の線の太さ、角の丸み、内側の余白（縦・横）。 */
+const DROP_FRAME_INSET_PX = 12;
+const DROP_FRAME_BORDER_PX = 2;
+const DROP_FRAME_RADIUS_PX = 8;
+const DROP_MESSAGE_BORDER_PX = 1;
+const DROP_MESSAGE_RADIUS_PX = 4;
+const DROP_MESSAGE_PADDING_Y_PX = 12;
+const DROP_MESSAGE_PADDING_X_PX = 24;
+/** ドラッグ中の覆いの濃さ（`--color-bg` を、この割合で出す）と、枠の中の文言。 */
+const DROP_SCRIM_ALPHA = 0.7;
+const DROP_MESSAGE_TEXT = 'ドロップして取り込む';
+/** 中央の許容（px。文言の幅が小数のときの丸め）。 */
+const DROP_CENTER_TOLERANCE_PX = 1;
 
 /** 結果のダイアログ（D-01）の幅と、枠と内側の余白を合わせた、端からの距離（px）。UI設計書§3.5。 */
 const RESULT_DIALOG_WIDTH_PX = 480;
@@ -575,6 +595,89 @@ async function expectImportResult(page: Page, theme: Theme): Promise<void> {
   await expectOnlyTestHostFonts(page, APP_UNDER_TEST);
 }
 
+/**
+ * ドラッグ中：覆いがウインドウ全体を覆い、点線の枠が縁から 12px 内側に、4 辺とも 2px の点線（アクセントの色）で、角は 8px。
+ * 文言は、枠の左右・上下の中央で、文字・背景・枠の色がそのテーマの値。覆いは `--color-bg` を 70% に薄めた色。後ろの一覧は、そのまま。
+ */
+async function expectDragging(page: Page, theme: Theme): Promise<void> {
+  const ui = libraryLocators(page);
+  const screen = screenOf(page);
+  const colors = THEME_COLORS[theme];
+
+  await expect(ui.dropZoneMessage, '枠の中の文言').toHaveText(DROP_MESSAGE_TEXT);
+
+  const zone = await boxOf(ui.dropZone);
+  expect(zone.x, '覆いは、左端から').toBeCloseTo(0, 0);
+  expect(zone.y, '覆いは、上端から').toBeCloseTo(0, 0);
+  expect(zone.width, '覆いの幅は、画面の幅').toBeCloseTo(screen.width, 0);
+  expect(zone.height, '覆いの高さは、画面の高さ').toBeCloseTo(screen.height, 0);
+  const scrim = parseComputedColor(
+    await ui.dropZone.evaluate((element) => getComputedStyle(element).backgroundColor),
+  );
+  expect(scrim.rgb, '覆いの色は、`--color-bg`').toStrictEqual([...parseHex(colors.bg)]);
+  expect(scrim.alpha, '覆いの濃さ').toBeCloseTo(DROP_SCRIM_ALPHA, 2);
+
+  const frame = await boxOf(ui.dropZoneFrame);
+  expect(frame.x, '点線の枠は、左の縁から').toBeCloseTo(DROP_FRAME_INSET_PX, 0);
+  expect(frame.y, '点線の枠は、上の縁から').toBeCloseTo(DROP_FRAME_INSET_PX, 0);
+  expect(frame.width, '点線の枠の幅').toBeCloseTo(screen.width - 2 * DROP_FRAME_INSET_PX, 0);
+  expect(frame.height, '点線の枠の高さ').toBeCloseTo(screen.height - 2 * DROP_FRAME_INSET_PX, 0);
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    await expect(ui.dropZoneFrame, `点線の枠の ${side} の線の種類`).toHaveCSS(
+      `border-${side}-style`,
+      'dashed',
+    );
+    await expect(ui.dropZoneFrame, `点線の枠の ${side} の線の太さ`).toHaveCSS(
+      `border-${side}-width`,
+      `${String(DROP_FRAME_BORDER_PX)}px`,
+    );
+    await expect(ui.dropZoneFrame, `点線の枠の ${side} の線の色`).toHaveCSS(
+      `border-${side}-color`,
+      toCssRgb(colors.accent),
+    );
+  }
+  await expect(ui.dropZoneFrame, '点線の枠の角').toHaveCSS(
+    'border-top-left-radius',
+    `${String(DROP_FRAME_RADIUS_PX)}px`,
+  );
+
+  const message = await boxOf(ui.dropZoneMessage);
+  expect(
+    Math.abs(message.x + message.width / 2 - (frame.x + frame.width / 2)),
+    '文言は、枠の左右の中央',
+  ).toBeLessThanOrEqual(DROP_CENTER_TOLERANCE_PX);
+  expect(
+    Math.abs(message.y + message.height / 2 - (frame.y + frame.height / 2)),
+    '文言は、枠の上下の中央',
+  ).toBeLessThanOrEqual(DROP_CENTER_TOLERANCE_PX);
+  await expect(ui.dropZoneMessage, '文言の色').toHaveCSS('color', toCssRgb(colors.text));
+  await expect(ui.dropZoneMessage, '文言の入れ物の背景').toHaveCSS(
+    'background-color',
+    toCssRgb(colors.surface),
+  );
+  await expect(ui.dropZoneMessage, '文言の入れ物の枠の色').toHaveCSS(
+    'border-top-color',
+    toCssRgb(colors.border),
+  );
+  await expect(ui.dropZoneMessage, '文言の入れ物の枠の太さ').toHaveCSS(
+    'border-top-width',
+    `${String(DROP_MESSAGE_BORDER_PX)}px`,
+  );
+  await expect(ui.dropZoneMessage, '文言の入れ物の角').toHaveCSS(
+    'border-top-left-radius',
+    `${String(DROP_MESSAGE_RADIUS_PX)}px`,
+  );
+  await expect(ui.dropZoneMessage, '文言の入れ物の上の余白').toHaveCSS(
+    'padding-top',
+    `${String(DROP_MESSAGE_PADDING_Y_PX)}px`,
+  );
+  await expect(ui.dropZoneMessage, '文言の入れ物の左の余白').toHaveCSS(
+    'padding-left',
+    `${String(DROP_MESSAGE_PADDING_X_PX)}px`,
+  );
+  await expectOnlyTestHostFonts(page, APP_UNDER_TEST);
+}
+
 test.describe('S-01 蔵書の画面の画像比較（0 冊）', () => {
   test('0 冊：案内が領域の中央に出る蔵書の画面が、ライトで、同梱のフォントで描かれ、基準画像と一致する @AC-33', async ({
     page,
@@ -679,5 +782,27 @@ test.describe('S-01 蔵書の画面の画像比較（取り込み結果）', () 
     await expectImportResult(page, 'dark');
 
     await expect(page).toHaveScreenshot('import-result-dark.png');
+  });
+});
+
+test.describe('S-01 蔵書の画面の画像比較（ドラッグ中）', () => {
+  test('ドラッグ中：5 冊の一覧の上に、点線の枠と「ドロップして取り込む」が出る蔵書の画面が、ダークで、同梱のフォントで描かれ、基準画像と一致する @AC-33', async ({
+    page,
+  }, testInfo) => {
+    await openLibrary(page, testInfo, 'dark', FIVE_BOOKS);
+    const ui = libraryLocators(page);
+    await expectFiveBooksContents(page);
+
+    // ファイルのドラッグが、画面に入った状態（ドラッグのイベントだけを送る。マウスの位置が、画像に写らない）
+    await drag(page, 'dragenter', { kind: 'files', indices: [0] });
+    await expect(ui.dropZone).toBeVisible();
+    await expectDragging(page, 'dark');
+
+    // 後ろの一覧は、そのまま（覆いで薄くなる）
+    await expectFiveBooksPositions(page);
+    await expectFiveBooksColors(page, 'dark');
+    await expectFrame(page, 'dark');
+
+    await expect(page).toHaveScreenshot('library-dragging-dark.png');
   });
 });

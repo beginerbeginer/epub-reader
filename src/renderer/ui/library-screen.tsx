@@ -7,24 +7,29 @@ import { sortBooks } from '../domain/ordering.ts';
 import type { LibraryService } from '../application/services/library-service.ts';
 import type { Stores } from '../state/stores.ts';
 import { BookCard } from './book-card.tsx';
+import { DropZone, useFileDrop } from './drop-zone.tsx';
 import { ImportButton } from './import-button.tsx';
 import { ImportResultDialog } from './import-result-dialog.tsx';
 import { installLibraryKeys } from './library-keys.ts';
 import { importProgressMessage, LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from './messages.ts';
 
-// S-01 蔵書の画面（UI設計書§3.1、詳細設計§11.8。M3-03c・M3-04b1・M3-04b2・M3-03d）：ツールバー（［取り込む］と進行表示）、読み込み中・
-// 読み込み失敗・0 冊の表示、カードの並び（矢印キーで選ぶ）、取り込みの結果（D-01）。蔵書の状態（`libraryStore`）を読んで描き、
-// ［再試行］と、取り込みの入口（［取り込む］・`Cmd+O`）だけを、窓口へ返す。
+// S-01 蔵書の画面（UI設計書§3.1、詳細設計§11.8。M3-03c・M3-04b1・M3-04b2・M3-03d・M3-04b3）：ツールバー（［取り込む］と進行表示）、
+// 読み込み中・読み込み失敗・0 冊の表示、カードの並び（矢印キーで選ぶ）、取り込みの結果（D-01）、ファイルのドラッグの枠。蔵書の状態
+// （`libraryStore`）を読んで描き、［再試行］と、取り込みの入口（［取り込む］・`Cmd+O`・ドロップ）だけを、窓口へ返す。
 //
 // あえてやらなかったこと：
 // - ツールバーの［データ管理］と絞り込み欄。［データ管理］は M3-16、絞り込み欄は M4-08 が置く。
-// - ドロップの枠（M3-04b3）。ここは、取り込みの入口と、取り込み中の表示と、結果（D-01）まで。
 // - D-01 を開くかどうかを、`uiStore`（`dialog`）に持つこと。開くかどうかは、`lastImport` が空かどうかで決まる（同じことを、2 か所に
 //   持たない）。閉じる操作は、`libraryStore.dismissImportResult()` だけ。
 // - `pick()` の結果（`Result`）を、画面が読むこと。成功は `lastImport`（D-01）、失敗は通知（M3-15）に、`LibrarySink` が入れる。
 //   画面が読むと、同じ結果を、2 か所で扱う。
-// - 取り込みを始める印（ダイアログを開いている間）を、`useState` にすること。ダイアログを開いている間は、macOS のシートで、
-//   ウインドウが操作できない。見た目を変える必要がなく、描き直しも要らない（`useRef`）。
+// - 取り込みを始める印（ダイアログを開いている間、ドロップを受け取っている間）を、`useState` にすること。見た目を変える必要が
+//   なく、描き直しも要らない（`useRef`）。ファイル選択と、ドロップは、同じ印を見る（どちらかが続いている間は、もう一方を始めない）。
+// - ドロップを、取り込みの窓口（`dropped`）の `BUSY` に任せること。取り込めないとき（取り込み中・結果を開いている間）は、ドラッグの
+//   時点で、枠を出さず、カーソルを「落とせない」にして、ドロップも渡さない。渡すと、通知（`BUSY`）が出る。
+// - ドロップの受け口（`useFileDrop`）を、`document` に置くこと（drop-zone.tsx に、理由）。この画面の一番外の要素に置く。
+// - 画面の中からのドラッグ（表紙の画像など）を、許すこと。画像のドラッグは、種類に `Files` が入ることがあり、ファイルのドラッグと
+//   見分けられない。表紙をドラッグして、自分の画面に落とし、取り込みの失敗（`NOT_EPUB`）の結果を出すことになる。始めさせない。
 // - 削除（M3-05）。
 // - 本を開く動き（M3-03d）を、この画面が持つこと。画面は、押されたカードの本の ID を、`onOpenBook` で渡すだけ。開く順序（画面を
 //   切り替え、描画が終わってから開き、記録する）は、画面をまたぐ操作（`ReaderActions.openBook`。§11.5）が持つ。
@@ -43,7 +48,7 @@ import { importProgressMessage, LIBRARY_MESSAGES, SCHEMA_UNKNOWN_MESSAGE } from 
 
 export interface LibraryScreenProps {
   stores: Pick<Stores, 'library'>;
-  libraryService: Pick<LibraryService, 'load' | 'pick'>;
+  libraryService: Pick<LibraryService, 'load' | 'pick' | 'dropped'>;
   /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
   coverUrl: (bookId: BookId) => string | null;
   /** カードを押した（クリック・`Enter`・`Space`）。その本を開く（`ReaderActions.openBook`）。結果は読まない（M3-03d）。 */
@@ -70,27 +75,46 @@ export function LibraryScreen({
   const lastImport = useStore(stores.library, (state) => state.lastImport);
   const [selectedId, setSelectedId] = useState<BookId | null>(null);
   const cardElements = useRef(new Map<BookId, HTMLButtonElement>());
-  // ファイル選択のダイアログを開く呼び出し（`pick()`）が、終わっていないあいだ、真
-  const picking = useRef(false);
+  // ファイル選択のダイアログを開く呼び出し（`pick()`）か、ドロップされたファイルの取り込みを始める呼び出し（`dropped()`）が、
+  // 終わっていないあいだ、真
+  const starting = useRef(false);
   // ツールバーの［取り込む］。D-01 を閉じたとき、戻り先がなくなっていれば、ここにフォーカスを戻す
   const importButtonRef = useRef<HTMLButtonElement>(null);
 
-  // 取り込みを始める（［取り込む］と `Cmd+O` から）。押した時点の `importing` と `lastImport`（D-01 を開いている間は、空でない）を、
-  // ストアから読み直す：キーの受け口は、描き直しの前の値を握っていることがある。取り込み中も、結果（D-01）を開いている間も、
-  // 何もしない（ファイル選択は 1 つしか開かない。2 つめを、`BUSY` の通知にしない）。結果は読まない：取り込みの状態と失敗の通知は、
-  // `LibrarySink` が、ストアに入れる
-  const startPick = useCallback((): void => {
+  // 取り込みを始められるか。そのときの `importing` と `lastImport`（D-01 を開いている間は、空でない）を、ストアから読み直す：
+  // キーの受け口は、描き直しの前の値を握っていることがある。取り込み中も、結果（D-01）を開いている間も、ファイル選択かドロップの
+  // 呼び出しが続いている間も、始めない（取り込みは 1 つしか動かさない。2 つめを、`BUSY` の通知にしない）
+  const canStartImport = useCallback((): boolean => {
     const state = stores.library.getState();
-    if (state.importing || state.lastImport !== null || picking.current) return;
-    picking.current = true;
+    return !state.importing && state.lastImport === null && !starting.current;
+  }, [stores]);
+
+  // 取り込みを始める（［取り込む］と `Cmd+O` から）。結果は読まない：取り込みの状態と失敗の通知は、`LibrarySink` が、ストアに入れる
+  const startPick = useCallback((): void => {
+    if (!canStartImport()) return;
+    starting.current = true;
     // 例外は、捨てない（`finally` は、印を下ろすだけ）。ポートの不具合を、隠さない
     void libraryService.pick().finally(() => {
-      picking.current = false;
+      starting.current = false;
     });
-  }, [stores, libraryService]);
+  }, [canStartImport, libraryService]);
+
+  // ドロップされたファイルを取り込む。受けられるかは、受け口（`useFileDrop`）が、渡す前に決めている
+  const startDrop = useCallback(
+    (files: File[]): void => {
+      starting.current = true;
+      void libraryService.dropped(files).finally(() => {
+        starting.current = false;
+      });
+    },
+    [libraryService],
+  );
 
   // `Cmd+O`：この画面が出ている間だけ受ける
   useEffect(() => installLibraryKeys(document, startPick), [startPick]);
+
+  // ファイルのドラッグ：この画面の一番外の要素で受ける（この画面が出ている間だけ働く）。枠は、受けられる間だけ出る
+  const drop = useFileDrop({ canDrop: canStartImport, onFiles: startDrop });
 
   const sorted = useMemo(() => sortBooks(books), [books]);
   // 選んでいる本がなければ（最初、または、一覧から消えたとき）、先頭
@@ -125,7 +149,15 @@ export function LibraryScreen({
   };
 
   return (
-    <div className="library-screen" data-testid="library-screen">
+    <div
+      className="library-screen"
+      data-testid="library-screen"
+      {...drop.handlers}
+      onDragStart={(event) => {
+        // 画面の中のドラッグ（表紙の画像など）は、始めさせない（ファイルのドラッグと、見分けられない）
+        event.preventDefault();
+      }}
+    >
       <header className="library-toolbar" data-testid="library-toolbar">
         <ImportButton
           testId="import-button"
@@ -219,6 +251,7 @@ export function LibraryScreen({
           fallbackFocus={importButtonRef}
         />
       )}
+      {drop.active ? <DropZone /> : null}
     </div>
   );
 }

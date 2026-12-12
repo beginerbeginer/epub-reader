@@ -2796,7 +2796,7 @@ declare function altCoverText(title: string): string;
 
 ### 11.8 蔵書の画面（M3-03c）
 
-S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）を、窓口（`LibraryService.load`。§11.2）へ返す。取り込みの入口（［取り込む］・`Cmd+O`・進行表示。M3-04b1）は、この節の「取り込みの入口」。本を開く（カードを押す。M3-03d）は、この節の「本を開く」。取り込みの結果（D-01。M3-04b2）、ドロップ（M3-04b3）、削除（M3-05）は、あとのタスクが足す。
+S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`libraryStore`。§11.3）を読んで描き、読み込み直し（［再試行］）を、窓口（`LibraryService.load`。§11.2）へ返す。取り込みの入口（［取り込む］・`Cmd+O`・進行表示。M3-04b1）は、この節の「取り込みの入口」。本を開く（カードを押す。M3-03d）は、この節の「本を開く」。取り込みの結果（D-01。M3-04b2）は、この節の「D-01 取り込み結果」。ドロップ（M3-04b3）は、この節の「ドロップの枠」。削除（M3-05）は、あとのタスクが足す。
 
 | 場所 | 中身 |
 |---|---|
@@ -2815,6 +2815,9 @@ S-01（UI設計書§3.1「S-01 の作り」）の部品。蔵書の状態（`lib
 | `renderer/ui/import-result-dialog.tsx`（新規。M3-04b2） | `ImportResultDialog`：D-01 取り込み結果（ファイルごとの結果の並びと、［閉じる］。フォーカスの出入り） |
 | `renderer/ui/messages.ts`（足す。M3-04b2） | `IMPORT_RESULT_MESSAGES`（見出し、［閉じる］）、`IMPORT_REJECT_MESSAGES`（取り込めなかった理由ごとの文言。UI設計書§8）、`importOutcomeMessage`（1 行の結果の文言） |
 | `renderer/ui/import-button.tsx`・`renderer/ui/library-screen.tsx`・`renderer/styles/library.css`・`renderer/state/library-store.ts`（足す。M3-04b2） | ［取り込む］に、要素への参照（`buttonRef`）。画面が、`lastImport` のとき D-01 を出し、閉じると `dismissImportResult()`。`Cmd+O` は、D-01 が開いている間、何もしない。D-01 の配置と色。`dismissImportResult` |
+| `renderer/ui/drop-zone.tsx`（新規。M3-04b3） | `useFileDrop`：ファイルのドラッグの受け口（画面の一番外の要素につなぐ）。`DropZone`：点線の枠と「ドロップして取り込む」 |
+| `renderer/ui/messages.ts`（足す。M3-04b3） | `LIBRARY_MESSAGES.dropHere`（「ドロップして取り込む」） |
+| `renderer/ui/library-screen.tsx`・`renderer/styles/library.css`（足す。M3-04b3） | 画面が、`useFileDrop` をつなぎ、枠を出す。`startPick` と同じ「取り込みを始められるか」を、ドロップも使う。画面の中からのドラッグは、始めさせない（`onDragStart`）。枠の配置と色 |
 
 ```ts
 // src/renderer/domain/book-label.ts（足す）
@@ -2838,7 +2841,7 @@ declare function moveSelection(
 // src/renderer/ui/library-screen.tsx
 interface LibraryScreenProps {
   stores: Pick<Stores, 'library'>;
-  libraryService: Pick<LibraryService, 'load' | 'pick'>;
+  libraryService: Pick<LibraryService, 'load' | 'pick' | 'dropped'>;
   /** 表紙の画像の URL（`StoragePort.coverUrl`）。`coverPath` が `null` の本には、呼ばない。 */
   coverUrl: (bookId: BookId) => string | null;
   /** カードを押した（クリック・`Enter`）。その本を開く（`ReaderActions.openBook`。§11.5）。結果は読まない（失敗は、`openBook` が、通知にする）。M3-03d */
@@ -2906,6 +2909,28 @@ interface ImportResultDialogProps {
   /** 開く前にフォーカスのあった要素が、なくなっていたときの、フォーカスの戻り先（ツールバーの［取り込む］）。 */
   fallbackFocus: RefObject<HTMLElement | null>;
 }
+
+// src/renderer/ui/messages.ts（M3-04b3）
+// LIBRARY_MESSAGES.dropHere = 'ドロップして取り込む'
+
+// src/renderer/ui/drop-zone.tsx（M3-04b3）
+interface FileDropOptions {
+  /** いま、ドロップを受けられるか。ドラッグの途中でも変わるので、イベントのたびに呼ぶ（描画で握った値を使わない）。 */
+  canDrop: () => boolean;
+  /** ファイルが落とされた（受けられる状態で、1 件以上）。 */
+  onFiles: (files: File[]) => void;
+}
+/** `useFileDrop` が返す、画面の一番外の要素につなぐ受け口。 */
+interface FileDropHandlers {
+  onDragEnter: (event: DragEvent<HTMLElement>) => void;
+  onDragOver: (event: DragEvent<HTMLElement>) => void;
+  onDragLeave: (event: DragEvent<HTMLElement>) => void;
+  onDrop: (event: DragEvent<HTMLElement>) => void;
+}
+/** ファイルのドラッグの受け口。`active`：枠を出す間（受けられる状態で、ファイルのドラッグが画面の上にある）。 */
+declare function useFileDrop(options: FileDropOptions): { active: boolean; handlers: FileDropHandlers };
+/** 覆いと、点線の枠と、「ドロップして取り込む」。マウスの相手にならず（`pointer-events: none`）、読み上げに入れない（`aria-hidden`）。 */
+declare function DropZone(): ReactElement;
 ```
 
 **`isImportKey` の規則**（UI設計書§6.1）：`metaKey` が真で、`shiftKey`・`ctrlKey`・`altKey` がすべて偽で、`key` が、大文字・小文字を区別せず `o` のとき、真。それ以外は偽。`key` で決める（`code` を使わない。配列が違っても、刻印の文字で覚える。§11.6 と同じ）。大文字・小文字を区別しないのは、Caps Lock のときに、`O` になりうるため。
@@ -2943,6 +2968,17 @@ interface ImportResultDialogProps {
   - **`Esc`：** ブラウザは、`<dialog>` に `cancel` イベントを出し、既定では、`<dialog>` を自分で閉じる。`onCancel` で、既定を止め（`preventDefault()`）、`onClose` を呼ぶ（親が、結果を消して、この部品を取り外す）。閉じる操作は、［閉じる］のクリック（`onClose` を直接呼ぶ）と、`Esc`（`cancel`）の 2 つ。どちらも、結果を消す。`close` イベントは、受けない：ブラウザが閉じたあとに届くので、開いているかを、ブラウザと `lastImport` の 2 か所で決めることになる。`Esc` で、ブラウザに閉じさせない（`preventDefault()`）のは、そのため。
   - **`Cmd+O`：** `startPick` が、`lastImport` を、ストアから読み直し、`null` でなければ、何もしない（取り込み中・ダイアログを開いている間と同じ扱い。`Cmd+O` の `preventDefault()` は、これまでどおり呼ぶ）。
   - **見た目：** `library.css`。ダイアログは、`[open]` のときだけ、縦に並べる（見出し、並び〔`overflow-y: auto`〕、［閉じる］）。後ろの覆いは、`::backdrop`（`--color-bg` を 70% に薄めた色）。値は、UI設計書§3.5。
+- **ドロップの枠（M3-04b3）：** UI設計書§3.1「S-01 のドロップの枠」の動き。窓口は `libraryService.dropped(files)`（§11.2）。
+  - **取り込みを始められるか（`canStartImport`）：** `importing` が偽、`lastImport` が `null`、取り込みを始める呼び出し（`pick()`・`dropped()`）が終わっていない間でない（画面の中の印〔`useRef`〕。M3-04b1 の `picking` を、ドロップも含めて、`starting` に改める）。3 つとも、呼ばれた時点の `libraryStore.getState()` と印から読む（描画で握った値を、使わない）。`startPick` と、`useFileDrop` の `canDrop` が、同じ関数を使う。
+  - **`startDrop(files)`：** 印を立てて、`libraryService.dropped(files)` を呼び、終わったら（成功・失敗のどちらでも）印を下ろす。結果は読まない（`startPick` と同じ：状態と失敗の通知は、`LibrarySink` が、ストアに入れる）。`dropped` が例外を投げたときは、捨てずに出す。
+  - **`useFileDrop`：** 画面の一番外の要素（`library-screen`）に、`onDragEnter`・`onDragOver`・`onDragLeave`・`onDrop` をつなぐ（`document` や `window` で受けない。下の「あえてやらなかったこと」）。D-01 の `<dialog>` は、この要素の子孫なので、その上のドラッグも、ここへ届く。どのイベントも、先に、ファイルのドラッグか（`dataTransfer.types` に `Files`）を見る。違えば、何もしない（`preventDefault()` も呼ばない）。
+    - `dragenter`：イベントの相手（`target`）を、相手の集合に足し、`dragover` と同じに受ける。
+    - `dragover`（と `dragenter`）の受け方：`preventDefault()`。`dropEffect` を、`canDrop()` が真なら `copy`、偽なら `none` にする。`active` も、`canDrop()` の値にする（ドラッグの途中で、取り込みが終われば、枠が出る。始まれば、消える）。
+    - `dragleave`：相手を集合から除き、画面につながっていない相手（ドラッグの途中で、画面から消えた部品。`isConnected` が偽）も除く。集合が空なら、`active` を偽にする。
+    - `drop`：`preventDefault()`。ファイルは、この場で配列にする（`Array.from(dataTransfer.files)`。イベントの処理が終わると、`DataTransfer` は、中身を渡さなくなる）。集合を空にして、`active` を偽にする。`canDrop()` が真で、ファイルが 1 件以上なら、`onFiles(files)`。
+  - **画面の中からのドラッグ：** 画面の一番外の要素に、`onDragStart` をつなぎ、`preventDefault()` する（`useFileDrop` の受け口には入れない。受け口は、外から入るドラッグを受ける部品）。表紙の画像など、画面の中のものを、つかんでも、ドラッグが始まらない。
+  - **`DropZone`：** `active` のときだけ、画面の最後の子として描く（D-01 の後ろ）。`<div className="library-drop-zone" data-testid="drop-zone" aria-hidden="true">`（覆い）の中に、点線の枠（`<div className="library-drop-zone-frame" data-testid="drop-zone-frame">`）、その中に、文言（`<p className="library-drop-zone-message" data-testid="drop-zone-message">`。`LIBRARY_MESSAGES.dropHere`）。配置と色は、`library.css`（UI設計書§3.1）。
+  - **読書の画面：** `LibraryScreen` の部品なので、読書の画面（S-02）には、ない。画面が替わると、取り外され、`active` は、捨てられる。
 - **本を開く（M3-03d）：** UI設計書§3.1「S-01 から本を開く」の動き。窓口は、`onOpenBook`（`actions.openBook`。§11.5）。
   - **カード（`BookCard`）：** `<button type="button">` の `onClick` に、`onOpen` をつなぐ（クリック・`Enter`・`Space`）。画面は、`onOpen` で、`onOpenBook(book.id)` を呼ぶ。本の ID は、カードごとに閉じ込める（選択〔`selectedId`〕を、読まない。選択とは別に、押したカードの本を開く）。
   - **画面が替わる：** `openBook` が、最初に、画面を `reader` にして、描画を終えるまで待つ（§11.5）ので、カードを押した直後に、`LibraryScreen` は、画面から外れる。続けて届くクリック（押し直し・ダブルクリック）の相手の、カードは、もうない。
@@ -2963,6 +2999,16 @@ interface ImportResultDialogProps {
 - 失敗の案内に、失敗の種類ごとの文言（`IO`・`PERMISSION_DENIED` など）を出すこと。見出しと［再試行］で足りる。版が新しいときだけは、UI設計書§8 が専用の案内を決めている。
 - ツールバーの［データ管理］と絞り込み欄。［データ管理］は M3-16、絞り込み欄は M4-08 が置く。
 - `Cmd+O` を、Electron のメニューの項目にすること。メニュー全体の設計が、まだない。決まったら、項目から、同じ操作（`startPick` に当たるもの）を呼ぶ。いまは、画面が `keydown` を受ける。
+- ドロップの枠について（M3-04b3）：
+  - ドラッグを、`document`（や `window`）で受けること。UI 試験のページには、`main.tsx` のアプリも残り、同じイベントを、2 つの画面が受ける。画面の一番外の要素で受ければ、その画面のイベントだけが届く。
+  - `dragenter`・`dragleave` を、数で数えること（入れ子の部品ごとに、足して、引く）。ドラッグの途中で、部品が画面から消えると（例：読み込み中の表示が、一覧に替わる）、`dragleave` が届かず、数が合わなくなり、枠が消えない。相手の集合を持ち、画面につながっていない相手を、そのたびに除く。
+  - 枠を、ドラッグの相手にすること（マウスを受ける）。枠が出た瞬間に、`dragenter` と `dragleave` が、枠と後ろの部品の間を行き来して、枠が点滅する。`pointer-events: none` にして、後ろの部品が、相手のままにする。
+  - ドラッグの途中で、ファイルの種類（拡張子 `.epub`）を見分けること。ブラウザは、ドロップの前に、ファイルの名前も種類も渡さない。見分けは、取り込み（main の判定。D-01 の理由）が行う。
+  - 取り込めない状態のドラッグで、枠を出して、「いまは取り込めません」と書くこと。［取り込む］と同じに、何も出さず、「落とせない」のカーソルだけで示す。
+  - ファイル以外のドラッグで、`preventDefault()` を呼ぶこと。呼ぶと、「ここに落とせる」とブラウザに答え、文字列やリンクの、ドロップの既定の動きを、アプリが受けることになる。
+  - 画面の中からのドラッグ（表紙の画像など）を、許すこと。画像のドラッグは、画像のファイル（`Files`）を運ぶことがあり（Chromium の `dragstart` の中身で確かめた）、ファイルのドラッグと見分けられない。自分の画面に落として、取り込みの失敗（`NOT_EPUB`）を出すことになる。画像を、`draggable="false"` にする方法は、画像だけを守る：ほかの要素（選んだ文字など）が、あとで、同じことを起こす。画面の一番外の要素で、`dragstart` を止めれば、中のものを、まとめて守れる。
+  - 読書の画面（S-02）で、ファイルのドラッグを受け止めること。ドロップ領域は S-01 だけ（UI設計書§7）。既定の動き（ファイルを開く）は、遷移の拒否（基本設計§8.1）が止める。
+  - フォルダのドロップを、画面で展開して、中の EPUB を探すこと。フォルダは、そのまま main に渡し、`NOT_EPUB` で断られる（§9.2）。中身を探す機能は、要件にない。
 - `Cmd+O` で、ほかが処理済み（`defaultPrevented`）のキーを、見送ること。`Cmd+O` を処理するほかの部品はなく、見る理由がない。見ると、画面の試験のページ（試験用のアプリと、本体の起動処理〔`main.tsx`〕のアプリの、2 つの蔵書の画面が、`document` に付く）で、先に受けた側が `preventDefault()` し、後ろの側が手を引いて、試験用のアプリに、キーが届かなくなる。
 - 読書の画面でも `Cmd+O` を受けること。進行表示と結果（D-01）は、蔵書の画面にあり、読書中に始めると、進み具合が見えない。
 - ［取り込む］を、`disabled` 属性で押せなくすること。フォーカスが外れ、D-01 を閉じたあとの戻る先（UI設計書§6.4）が、なくなる。

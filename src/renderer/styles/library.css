@@ -27,6 +27,13 @@
  *   中身の高さなので、付けなくても、縮まない。
  * - D-01 の文字の大きさを、ダイアログに書くこと。画面から受ける（`--font-size-ui`）値と、同じになる。
  * - D-01 の閉じる操作を、ダイアログの外（覆い）を押すことにも付けること。結果を、見ないまま消す（UI設計書§3.5）。
+ * - ドロップの枠（M3-04b3）の覆いを、`<dialog>` にして、`showModal()` で出すこと。ドラッグの間だけの表示で、フォーカスを奪い、
+ *   閉じるときにフォーカスを戻す仕組みが、要らない。枠は、`position: fixed` の飾りで、マウスの相手にならない。
+ * - ドロップの枠に、`z-index` を付けること。画面の最後の子で、ほかに位置を決めた要素の `z-index` も、正の値にしていない。
+ *   描く順（文書の順）で、一覧の上に載る。付けると、あとで足す要素との、重なりの順の取り決めが要る。
+ * - ドロップの枠の覆いを、黒の半透明の固定色にすること。D-01 の後ろの覆いと同じ理由で、`--color-bg` を `color-mix` で薄める。
+ * - ドロップの枠を、`transition` で、ふわっと出すこと。ドラッグの出入りは短く、点滅が気になる。動かさない（動きを減らす設定を
+ *   読む仕組みも要らない）。
  */
 
 .library-screen {
@@ -232,6 +239,40 @@
 .import-result-close {
   align-self: flex-end;
   margin-top: 16px;
+}
+
+/*
+ * ドロップの枠（M3-04b3）：ファイルをドラッグしている間だけ、ウインドウ全体を覆う。覆いは、テーマの背景色を 70% に薄めた色
+ * （D-01 の後ろと同じ）。点線の枠は、縁から 12px 内側。文言は、枠の中央。すべて、マウスの相手にならない（後ろの部品への、ドラッグの
+ * 出入りが、そのまま届く）。
+ */
+.library-drop-zone {
+  position: fixed;
+  inset: 0;
+  background-color: color-mix(in srgb, var(--color-bg) 70%, transparent);
+  pointer-events: none;
+}
+
+.library-drop-zone-frame {
+  position: absolute;
+  inset: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border: 2px dashed var(--color-accent);
+  border-radius: 8px;
+}
+
+.library-drop-zone-message {
+  margin: 0;
+  padding: 12px 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 600;
 }
 
 /* カードの並び */
