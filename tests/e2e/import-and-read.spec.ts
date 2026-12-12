@@ -1,10 +1,14 @@
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import type { ImportRejectReason } from '../../src/shared/types/import.ts';
 import { importOutcomeMessage } from '../../src/renderer/ui/messages.ts';
 import { bookFrameWith } from './support/book-host.ts';
-import { generatedBook, readExpected } from './support/book-store.ts';
+import { readExpected } from './support/book-store.ts';
+import {
+  REMOVE_OPTIONS,
+  closeResult,
+  importByDialog,
+  withSources,
+} from './support/library-flow.ts';
 import { expect, test, type ReaderApp } from './support/reader-app.ts';
 
 // 蔵書の画面から、本を取り込んで、読むところまでを、実Electronで確かめる（M3-04c）。本物のウインドウの、本物の画面
@@ -37,9 +41,6 @@ interface Expected {
 /** 取り込み元のファイルの名前。日本語の名前でも、取り込める（ダイアログの試験は、main の Node.js が読む）。 */
 const SOURCE_NAME = '吾輩は猫である.epub';
 
-/** 一時フォルダを消すときの設定（reader-app.ts の REMOVE_OPTIONS と同じ）。 */
-const REMOVE_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
-
 /** F-03・F-09 の、最初の段落の目印（テスト計画書§3.3）。 */
 const FIRST_PARAGRAPH_ID = 'p-1-1';
 
@@ -56,53 +57,6 @@ const REJECTED_BOOKS: readonly {
   { fixtureId: 'F-11-fixed-all', reason: 'FIXED_LAYOUT' },
   { fixtureId: 'F-11-adobe-drm', reason: 'DRM' },
 ];
-
-interface Source {
-  /** 元のファイルを置いた一時フォルダ。 */
-  readonly directory: string;
-  /** 元のファイル（1 冊ずつ）のパス。 */
-  readonly paths: readonly string[];
-}
-
-/** 生成した本（`F-03` など）を、1 つの一時フォルダに、元のファイルとして置く（取り込んだあとで、消せるように）。 */
-async function placeSources(
-  books: readonly { readonly fixtureId: string; readonly fileName: string }[],
-): Promise<Source> {
-  const directory = await mkdtemp(join(tmpdir(), 'reader-e2e-source-'));
-  const paths: string[] = [];
-  for (const book of books) {
-    const path = join(directory, book.fileName);
-    await copyFile(generatedBook(book.fixtureId), path);
-    paths.push(path);
-  }
-  return { directory, paths };
-}
-
-/** 元のファイルを置いて、`body` を行い、一時フォルダを消す。 */
-async function withSources<T>(
-  books: readonly { readonly fixtureId: string; readonly fileName: string }[],
-  body: (source: Source) => Promise<T>,
-): Promise<T> {
-  const source = await placeSources(books);
-  try {
-    return await body(source);
-  } finally {
-    await rm(source.directory, REMOVE_OPTIONS);
-  }
-}
-
-/** 蔵書の画面で、ダイアログから取り込む。D-01（取り込みの結果）が出るところまで進める。 */
-async function importByDialog(reader: ReaderApp, ...paths: string[]): Promise<void> {
-  await reader.dialogs.queueOpen({ selected: paths });
-  await reader.window.getByTestId('import-button').click();
-  await expect(reader.window.getByTestId('import-result')).toBeVisible();
-}
-
-/** D-01 を閉じる。閉じたあと、蔵書の画面が操作できる。 */
-async function closeResult(reader: ReaderApp): Promise<void> {
-  await reader.window.getByTestId('import-result-close').click();
-  await expect(reader.window.getByTestId('import-result')).toHaveCount(0);
-}
 
 /** 読書の画面で、本文の最初の段落が、画面内に出て、本の文字どおりであるのを待つ。 */
 async function expectFirstParagraphInView(reader: ReaderApp, expected: Expected): Promise<void> {
